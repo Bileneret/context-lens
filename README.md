@@ -1,8 +1,15 @@
+<div align="center">
+
 # Context Lens
 
 [![CI](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Bileneret/context-lens)](https://github.com/Bileneret/context-lens/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Stand With Ukraine](https://raw.githubusercontent.com/vshymanskyy/StandWithUkraine/main/badges/StandWithUkraine.svg)](https://vshymanskyy.github.io/StandWithUkraine/)
+
+**English** · [Русский](README.ru.md)
+
+</div>
 
 **Official MCP App (`ui://`) context window & prompt-cache monitor — Zero-RPC, Zero-OAuth, Zero-CDP, Zero-Python.**
 
