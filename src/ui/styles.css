@@ -231,7 +231,6 @@ body {
     gap: 6px;
   }
 
-  .lens-legend,
   .lens-bar__head {
     display: none;
   }
@@ -511,6 +510,18 @@ body {
   opacity: 1;
 }
 
+.lens-grid[data-highlight] .lens-grid__cell {
+  opacity: 0.25;
+}
+
+.lens-grid[data-highlight="messages"] .lens-grid__cell--messages,
+.lens-grid[data-highlight="mcp_tools"] .lens-grid__cell--mcp_tools,
+.lens-grid[data-highlight="skills"] .lens-grid__cell--skills,
+.lens-grid[data-highlight="meta_context"] .lens-grid__cell--meta_context,
+.lens-grid[data-highlight="system_base"] .lens-grid__cell--system_base {
+  opacity: 1;
+}
+
 .lens-bar__marker {
   position: absolute;
   top: -1px;
@@ -565,7 +576,11 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-legend {
+/* -------------------------------------------------------------------------- */
+/* Categories and Top-5                                                       */
+/* -------------------------------------------------------------------------- */
+
+.lens-cats {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -574,9 +589,9 @@ body {
   gap: 1px;
 }
 
-.lens-legend__item {
+.lens-cat {
   display: grid;
-  grid-template-columns: 9px minmax(0, 1fr) auto;
+  grid-template-columns: 9px minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -590,42 +605,12 @@ body {
   cursor: pointer;
 }
 
-.lens-legend__item[aria-pressed="true"] {
+.lens-cat:hover {
+  background: var(--cl-bg-raised);
+}
+
+.lens-cat[aria-pressed="true"] {
   background: var(--cl-accent-soft);
-}
-
-.lens-legend__label {
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lens-legend__value {
-  font-family: var(--cl-mono);
-  font-size: 11px;
-  color: var(--cl-fg-muted);
-}
-
-/* -------------------------------------------------------------------------- */
-/* Categories and Top-5                                                       */
-/* -------------------------------------------------------------------------- */
-
-.lens-cats {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.lens-cat {
-  display: grid;
-  grid-template-columns: 9px minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 0;
 }
 
 .lens-cat__label {
@@ -878,6 +863,12 @@ body {
   padding: 0;
   border: 0;
   min-width: 0;
+}
+
+/* A fieldset stretches its children; keep EN | RU a compact pill instead of a
+   full-width bar. */
+.lens-settings__group > .lens-segmented {
+  align-self: flex-start;
 }
 
 .lens-settings__legend {

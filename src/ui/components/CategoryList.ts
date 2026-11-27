@@ -16,7 +16,7 @@ import {
   stepKindLabel,
   t,
 } from "../i18n.ts";
-import { clear, el, setHidden, setText } from "./dom.ts";
+import { clear, el, setHidden, setPressed, setText } from "./dom.ts";
 
 export type CategoryList = {
   /** The five-category card. */
@@ -24,6 +24,14 @@ export type CategoryList = {
   /** The collapsible Top-5 heaviest steps card (empty list hides it). */
   heavyElement: HTMLElement;
   update(payload: ContextLensPayload, locale: Language): void;
+};
+
+export type CategoryListOptions = {
+  /**
+   * Hover/focus previews a category and `null` clears the preview; clicking a
+   * row pins it until the next click. The callback drives the bar highlight.
+   */
+  onHighlight: (id: BreakdownCategory["id"] | null) => void;
 };
 
 const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
@@ -36,13 +44,14 @@ const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
 
 type Row = {
   item: HTMLElement;
+  button: HTMLButtonElement;
   label: HTMLElement;
   tokens: HTMLElement;
   percent: HTMLElement;
   badge: HTMLElement;
 };
 
-export function createCategoryList(): CategoryList {
+export function createCategoryList(options: CategoryListOptions): CategoryList {
   const list = el("ul", { className: "lens-cats" });
   const emptyNote = el("p", { className: "lens-card__note", text: DASH });
   setHidden(emptyNote, true);
@@ -54,8 +63,11 @@ export function createCategoryList(): CategoryList {
     const percent = el("span", { className: "lens-cat__percent", text: DASH });
     const badge = el("span", { className: "lens-badge lens-badge--muted" });
 
-    const item = el("li", {
+    // The whole row is one button: keyboard focus previews the slice and Enter
+    // pins it, so the list replaces the old duplicated legend inside the bar.
+    const button = el("button", {
       className: "lens-cat",
+      attrs: { type: "button", "aria-pressed": "false" },
       children: [
         el("span", {
           className: `lens-dot lens-dot--${id}`,
@@ -68,9 +80,47 @@ export function createCategoryList(): CategoryList {
       ],
     });
 
-    rows.push({ item, label, tokens, percent, badge });
+    const item = el("li", { className: "lens-cat__row", children: [button] });
+
+    rows.push({ item, button, label, tokens, percent, badge });
     list.append(item);
   }
+
+  let pinned: BreakdownCategory["id"] | null = null;
+  let hovered: BreakdownCategory["id"] | null = null;
+
+  function applyHighlight(): void {
+    options.onHighlight(hovered ?? pinned);
+    rows.forEach((row, index) => {
+      setPressed(row.button, CATEGORY_IDS[index] === pinned);
+    });
+  }
+
+  rows.forEach((row, index) => {
+    const id = CATEGORY_IDS[index];
+    if (id === undefined) return;
+
+    row.button.addEventListener("mouseenter", () => {
+      hovered = id;
+      applyHighlight();
+    });
+    row.button.addEventListener("mouseleave", () => {
+      hovered = null;
+      applyHighlight();
+    });
+    row.button.addEventListener("focus", () => {
+      hovered = id;
+      applyHighlight();
+    });
+    row.button.addEventListener("blur", () => {
+      hovered = null;
+      applyHighlight();
+    });
+    row.button.addEventListener("click", () => {
+      pinned = pinned === id ? null : id;
+      applyHighlight();
+    });
+  });
 
   const element = el("section", {
     className: "lens-card lens-cats-card",

@@ -20,8 +20,6 @@
 import type { BreakdownCategory, ContextLensPayload, Language } from "../../shared/types.ts";
 import {
   allocateGridCells,
-  categoryLabel,
-  formatPercent,
   formatTokens,
   hasDrawableBreakdown,
   scaleLimit,
@@ -41,6 +39,12 @@ export type StackedBarView = {
 export type StackedBar = {
   element: HTMLElement;
   update(payload: ContextLensPayload, locale: Language, view: StackedBarView): void;
+  /**
+   * Emphasises one category slice (and its grid cells) or clears the emphasis
+   * with `null`. The accessible category list owns hover/focus/pin state; the
+   * bar is a pure display target so the list is not duplicated here.
+   */
+  setHighlight(id: BreakdownCategory["id"] | null): void;
 };
 
 export type StackedBarOptions = {
@@ -73,13 +77,6 @@ const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
   "meta_context",
   "system_base",
 ];
-
-type CategoryRow = {
-  slice: HTMLElement;
-  label: HTMLElement;
-  value: HTMLElement;
-  button: HTMLElement;
-};
 
 export function createStackedBar(options: StackedBarOptions): StackedBar {
   const barButton = el("button", {
@@ -128,8 +125,7 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
   const note = el("p", { className: "lens-bar__note" });
   setHidden(note, true);
 
-  const legend = el("ul", { className: "lens-legend" });
-  const rows: CategoryRow[] = [];
+  const slices: HTMLElement[] = [];
 
   for (const id of CATEGORY_IDS) {
     const slice = el("span", {
@@ -138,21 +134,7 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
     });
     slice.style.setProperty("width", "0%");
     bar.insertBefore(slice, compactionMarker);
-
-    const dot = el("span", {
-      className: `lens-dot lens-dot--${id}`,
-      attrs: { "aria-hidden": "true" },
-    });
-    const label = el("span", { className: "lens-legend__label" });
-    const value = el("span", { className: "lens-legend__value" });
-    const button = el("button", {
-      className: "lens-legend__item",
-      attrs: { type: "button", "aria-pressed": "false" },
-      children: [dot, label, value],
-    });
-
-    rows.push({ slice, label, value, button });
-    legend.append(el("li", { className: "lens-legend__row", children: [button] }));
+    slices.push(slice);
   }
 
   const element = el("section", {
@@ -162,49 +144,18 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
       bar,
       grid,
       note,
-      legend,
     ],
   });
 
-  let pinned: BreakdownCategory["id"] | null = null;
-  let hovered: BreakdownCategory["id"] | null = null;
-
-  function applyHighlight(): void {
-    const effective = hovered ?? pinned;
-    if (effective === null) delete bar.dataset.highlight;
-    else bar.dataset.highlight = effective;
-
-    rows.forEach((row, index) => {
-      setPressed(row.button, CATEGORY_IDS[index] === pinned);
-    });
+  function setHighlight(id: BreakdownCategory["id"] | null): void {
+    if (id === null) {
+      delete bar.dataset.highlight;
+      delete grid.dataset.highlight;
+    } else {
+      bar.dataset.highlight = id;
+      grid.dataset.highlight = id;
+    }
   }
-
-  rows.forEach((row, index) => {
-    const id = CATEGORY_IDS[index];
-    if (id === undefined) return;
-
-    // Hover and keyboard focus preview the slice; clicking pins the highlight.
-    row.button.addEventListener("mouseenter", () => {
-      hovered = id;
-      applyHighlight();
-    });
-    row.button.addEventListener("mouseleave", () => {
-      hovered = null;
-      applyHighlight();
-    });
-    row.button.addEventListener("focus", () => {
-      hovered = id;
-      applyHighlight();
-    });
-    row.button.addEventListener("blur", () => {
-      hovered = null;
-      applyHighlight();
-    });
-    row.button.addEventListener("click", () => {
-      pinned = pinned === id ? null : id;
-      applyHighlight();
-    });
-  });
 
   function renderGrid(
     payload: ContextLensPayload,
@@ -278,13 +229,11 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
           ? t(locale, "bar.empty")
           : t(locale, "state.unknownLimit.title"),
       );
-      legend.hidden = true;
       bar.setAttribute("aria-label", t(locale, "bar.empty"));
       return;
     }
 
     setHidden(note, true);
-    legend.hidden = false;
 
     const byId = new Map<BreakdownCategory["id"], BreakdownCategory>();
     for (const category of payload.categories) byId.set(category.id, category);
@@ -301,22 +250,14 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
       }),
     );
 
-    rows.forEach((row, index) => {
+    slices.forEach((slice, index) => {
       const id = CATEGORY_IDS[index];
       const category = id === undefined ? undefined : byId.get(id);
       const tokens = category?.tokens ?? 0;
 
       const share = category?.share ?? 0;
-      row.slice.style.setProperty("width", `${sliceWidthPercent(fillFraction, share)}%`);
-      row.slice.dataset.empty = tokens > 0 ? "false" : "true";
-
-      setText(row.label, categoryLabel(locale, id ?? "messages"));
-      setText(
-        row.value,
-        category === undefined
-          ? "—"
-          : `${formatTokens(category.tokens)} · ${formatPercent(category.share)}`,
-      );
+      slice.style.setProperty("width", `${sliceWidthPercent(fillFraction, share)}%`);
+      slice.dataset.empty = tokens > 0 ? "false" : "true";
     });
 
     // The compaction tick only means something on the native scale, where the
@@ -350,5 +291,5 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
     }
   }
 
-  return { element, update };
+  return { element, update, setHighlight };
 }

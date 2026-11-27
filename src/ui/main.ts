@@ -214,7 +214,11 @@ const bar = createStackedBar({
   },
 });
 
-const categories = createCategoryList();
+const categories = createCategoryList({
+  // The list is the single source of category labels; hovering/focusing a row
+  // previews its slice in the bar above and clicking pins the highlight.
+  onHighlight: (id) => bar.setHighlight(id),
+});
 const cache = createCacheFooter();
 
 const controls = createControlsBar({
