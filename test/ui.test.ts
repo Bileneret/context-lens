@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEagerServers, readPositiveInteger } from "../src/ui/components/ControlsBar.ts";
+import { sliceWidthPercent } from "../src/ui/components/StackedBar.ts";
 import {
   accuracyBadge,
   allocateGridCells,
@@ -156,6 +157,11 @@ describe("EN/RU dictionaries", () => {
     assert.equal(messagesFor("ru"), RU_MESSAGES);
     assert.equal(t("de", "header.model"), "Model");
     assert.equal(t("ru", "header.model"), "Модель");
+  });
+
+  it("labels the auto-follow option in both locales", () => {
+    assert.equal(EN_MESSAGES["controls.autoLatest"], "Auto (latest)");
+    assert.equal(RU_MESSAGES["controls.autoLatest"], "Авто (последний)");
   });
 
   it("interpolates known placeholders and keeps unknown ones", () => {
@@ -538,6 +544,38 @@ describe("allocateGridCells", () => {
     const allocation = allocateGridCells([category("messages", 100_000, 1)], 0);
     assert.equal(allocation.filled, 1);
     assert.equal(allocation.empty, 99);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Stacked bar widths                                                         */
+/* -------------------------------------------------------------------------- */
+
+describe("sliceWidthPercent", () => {
+  it("scales every slice by the clamped fill so the bar matches the header", () => {
+    const widths = makeCategories().map((entry) => sliceWidthPercent(0.225, entry.share));
+    const total = widths.reduce((sum, width) => sum + width, 0);
+    assert.ok(Math.abs(total - 22.5) < 1e-9, `slices add up to ${total}%`);
+  });
+
+  it("never overflows the track", () => {
+    assert.equal(sliceWidthPercent(1, 1), 100);
+    assert.equal(sliceWidthPercent(1.4, 1), 100);
+    assert.equal(sliceWidthPercent(0.5, 3), 100);
+    assert.equal(sliceWidthPercent(Number.NaN, 0.5), 0);
+  });
+
+  it("matches the filled cells of the 10×10 grid", () => {
+    const categories = makeCategories();
+    const fill = 0.225;
+    const slicePercent = categories.reduce(
+      (sum, entry) => sum + sliceWidthPercent(fill, entry.share),
+      0,
+    );
+    const grid = allocateGridCells(categories, fill);
+
+    assert.ok(Math.abs(slicePercent - fill * 100) < 1e-9, `bar is ${slicePercent}%`);
+    assert.equal(grid.filled, Math.round(fill * 100));
   });
 });
 

@@ -108,6 +108,7 @@ export const EN_MESSAGES = {
   "compaction.totalSaved": "Total saved: {tokens}",
 
   "controls.conversation": "Conversation",
+  "controls.autoLatest": "Auto (latest)",
   "controls.subagent": "[subagent]",
   "controls.pin": "Pin",
   "controls.unpin": "Unpin",
@@ -255,6 +256,7 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "compaction.totalSaved": "Всего сэкономлено: {tokens}",
 
   "controls.conversation": "Диалог",
+  "controls.autoLatest": "Авто (последний)",
   "controls.subagent": "[сабагент]",
   "controls.pin": "Закрепить",
   "controls.unpin": "Открепить",

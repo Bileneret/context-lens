@@ -14,7 +14,7 @@
     "build:server": "node scripts/build-server.mjs",
     "build:ui": "vite build",
     "build": "npm run build:server && npm run build:ui",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "node scripts/run-tests.mjs",
     "package": "node scripts/package-zip.mjs"
   },
   "dependencies": {

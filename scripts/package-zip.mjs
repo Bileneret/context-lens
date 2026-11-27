@@ -11,6 +11,7 @@
  * timestamp, so repackaging unchanged inputs produces byte-identical output.
  */
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,12 +204,21 @@ verifyZip(
 
 const releaseDir = path.resolve(projectRoot, "release");
 mkdirSync(releaseDir, { recursive: true });
-const target = path.join(releaseDir, `context-lens-v${manifest.version}.zip`);
+
+const zipName = `context-lens-v${manifest.version}.zip`;
+const target = path.join(releaseDir, zipName);
+const checksum = createHash("sha256").update(archive).digest("hex");
 writeFileSync(target, archive);
 
-console.log(`release/context-lens-v${manifest.version}.zip`);
+// Standard `sha256sum -c` line: hash, two spaces, file name, LF ending (POSIX
+// tooling on Windows would otherwise choke on CRLF).
+const sumsPath = path.join(releaseDir, "SHA256SUMS.txt");
+writeFileSync(sumsPath, `${checksum}  ${zipName}\n`, "utf8");
+
+console.log(`release/${zipName}`);
 console.log(`  size:   ${archive.length} bytes`);
-console.log(`  sha256: ${(await import("node:crypto")).createHash("sha256").update(archive).digest("hex")}`);
+console.log(`  sha256: ${checksum}`);
+console.log("release/SHA256SUMS.txt");
 for (const entry of entries) {
   console.log(`  ${entry.name} (${entry.data.length} bytes)`);
 }

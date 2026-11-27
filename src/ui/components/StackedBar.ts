@@ -3,8 +3,13 @@
  *
  * Both views describe the same numbers:
  *
- * - slice width / cell count = `tokens / denominator`, where the denominator is
- *   the compaction budget or the native window (never a fabricated value);
+ * - slice width = `fillFraction * share` and cell count = the same fraction of
+ *   100, where `fillFraction` is `totalPromptTokens / denominator` and the
+ *   denominator is the compaction budget or the native window (never a
+ *   fabricated value). Scaling by the clamped fill (instead of
+ *   `tokens / denominator`) keeps bar, grid and header percentage identical even
+ *   in `exact_db` mode, where the sum of the top-level groups can differ
+ *   slightly from `totalPromptTokens`;
  * - the remaining cells are free space, drawn as subtle empty cells;
  * - every non-empty category keeps at least one cell (see `allocateGridCells`).
  *
@@ -47,6 +52,18 @@ const LONG_CONTEXT_TIER_TOKENS = 200_000;
 
 /** Total number of cells in the dot grid. */
 const GRID_CELLS = 100;
+
+/**
+ * Width of one category slice, in percent of the whole track.
+ *
+ * The share is scaled by the already-clamped fill fraction, so the slices add
+ * up to exactly the header percentage (and to the filled cells of the grid),
+ * never overflow 100 %, and stay consistent when the native group sum differs
+ * from `totalPromptTokens`.
+ */
+export function sliceWidthPercent(fillFraction: number, share: number): number {
+  return clamp(fillFraction * share * 100, 0, 100);
+}
 
 /** Stable display order of the five categories. */
 const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
@@ -289,7 +306,8 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
       const category = id === undefined ? undefined : byId.get(id);
       const tokens = category?.tokens ?? 0;
 
-      row.slice.style.setProperty("width", `${clamp((tokens / denominator) * 100, 0, 100)}%`);
+      const share = category?.share ?? 0;
+      row.slice.style.setProperty("width", `${sliceWidthPercent(fillFraction, share)}%`);
       row.slice.dataset.empty = tokens > 0 ? "false" : "true";
 
       setText(row.label, categoryLabel(locale, id ?? "messages"));

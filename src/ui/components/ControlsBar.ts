@@ -23,6 +23,8 @@ import { el, setHidden, setPressed, setText } from "./dom.ts";
 export type ControlsBarView = {
   /** User-paused auto polling. */
   paused: boolean;
+  /** The selector follows the latest chat instead of a manual pick. */
+  autoFollow: boolean;
   /** Host supports `callServerTool` (refresh/poll/save). */
   canRefresh: boolean;
   /** Host supports `updateModelContext`. */
@@ -34,7 +36,8 @@ export type ControlsBarView = {
 };
 
 export type ControlsBarOptions = {
-  onSelectConversation: (conversationId: string) => void;
+  /** `null` switches back to auto-following the latest chat. */
+  onSelectConversation: (conversationId: string | null) => void;
   onTogglePin: () => void;
   onRefresh: () => void;
   onTogglePause: () => void;
@@ -88,8 +91,9 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   const select = el("select", { className: "lens-select" });
   select.addEventListener("change", () => {
-    const value = select.value;
-    if (value.length > 0) options.onSelectConversation(value);
+    // "" is the explicit auto-follow option: `null` drops the manual pick so
+    // the next poll follows the latest chat again.
+    options.onSelectConversation(select.value.length > 0 ? select.value : null);
   });
 
   const pinButton = createButton("", "lens-button--ghost");
@@ -320,7 +324,16 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   let selectSignature = "";
 
-  function updateSelect(payload: ContextLensPayload, locale: Language): void {
+  function syncSelectValue(autoFollow: boolean, currentId: string): void {
+    // Auto-follow shows the dedicated option; a manual pick shows that chat.
+    select.value = autoFollow ? "" : currentId;
+  }
+
+  function updateSelect(
+    payload: ContextLensPayload,
+    locale: Language,
+    autoFollow: boolean,
+  ): void {
     const currentId = payload.conversation?.id ?? "";
     const entries = payload.conversations.slice(0, 15);
     const known = entries.some((entry) => entry.id === currentId);
@@ -330,18 +343,27 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     const signature = [
       locale,
       currentId,
+      autoFollow ? "auto" : "picked",
       known ? "1" : "0",
       payload.conversation?.isSubagent === true ? "1" : "0",
       entries.map((entry) => `${entry.id}:${entry.title}:${entry.isSubagent ? 1 : 0}`).join(","),
     ].join("|");
 
     if (signature === selectSignature) {
-      select.value = currentId;
+      syncSelectValue(autoFollow, currentId);
       return;
     }
     selectSignature = signature;
 
     select.replaceChildren();
+    // Auto-follow comes first: it is the default mode and the way back from a
+    // manually picked older chat.
+    select.append(
+      el("option", {
+        text: t(locale, "controls.autoLatest"),
+        attrs: { value: "" },
+      }),
+    );
     for (const entry of entries) {
       const marker = entry.isSubagent ? ` ${t(locale, "controls.subagent")}` : "";
       select.append(
@@ -365,7 +387,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       );
     }
 
-    select.value = currentId;
+    syncSelectValue(autoFollow, currentId);
   }
 
   function setValueWhenIdle(input: HTMLInputElement, value: string): void {
@@ -381,7 +403,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     activeModel = payload.conversation?.model ?? null;
 
     setText(conversationLabel, t(locale, "controls.conversation"));
-    updateSelect(payload, locale);
+    updateSelect(payload, locale, view.autoFollow);
 
     const pinnedId = payload.settings.pinnedConversationId;
     const isPinned = pinnedId !== null && pinnedId === activeConversationId;

@@ -253,6 +253,7 @@ function syncControls(): void {
   if (payload === null) return;
   controls.update(payload, state.locale, {
     paused: state.paused,
+    autoFollow: selectedConversationId === null,
     canRefresh,
     canAttach,
     busy,
@@ -297,6 +298,8 @@ function applyPayload(raw: unknown): boolean {
 
   state.payload = raw;
   state.locale = raw.settings?.language === "ru" ? "ru" : "en";
+  // Keep the document language in sync for screen readers and hyphenation.
+  document.documentElement.lang = state.locale;
   // Auto-follow stays on unless the user picked a chat explicitly; the payload
   // itself must never latch the selection.
 
@@ -394,6 +397,9 @@ function togglePin(): void {
   if (payload === null || currentId === null) return;
 
   const isPinned = payload.settings.pinnedConversationId === currentId;
+  // Dropping the pin resumes auto-follow right away: without clearing the
+  // manual selection the poll would keep asking for the old chat.
+  if (isPinned) selectedConversationId = null;
   void saveSettings({ pinnedConversationId: isPinned ? null : currentId });
 }
 
