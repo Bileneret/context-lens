@@ -36,7 +36,7 @@ import { createContextHeader, type ScaleMode } from "./components/ContextHeader.
 import { createControlsBar } from "./components/ControlsBar.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
 import { setHidden, setText } from "./components/dom.ts";
-import { formatContextSummaryText, formatRelativeTime, t } from "./i18n.ts";
+import { formatContextSummaryText, formatRelativeTime, isInlineSurface, t } from "./i18n.ts";
 
 const APP_VERSION = "0.1.0";
 
@@ -119,6 +119,10 @@ function hideBanner(): void {
 
 /** Applies host theme + style variables; safe on partial contexts. */
 function applyHostContext(context: unknown): void {
+  // Checked before the shape guard: the inline signal comes from
+  // `containerDimensions.maxHeight`, which must be read even if theming is absent.
+  syncInlineSurface(context);
+
   if (!isRecord(context)) return;
 
   if (context.theme === "light" || context.theme === "dark") {
@@ -155,6 +159,26 @@ let pendingRefresh = false;
 let busy = false;
 let restartRequired = false;
 
+/**
+ * Latched `true` once the frame is known to be the inline chat card.
+ *
+ * The decision is one-way for the lifetime of the iframe: a historical card in
+ * the chat scrollback must stay a frozen point-in-time snapshot, so it never
+ * regains background polling once the inline surface is detected.
+ */
+let inlineSurface = false;
+
+/** Detects the inline surface and applies the one-way latch + shell marker. */
+function syncInlineSurface(hostContext?: unknown): void {
+  if (inlineSurface) return;
+  if (!isInlineSurface(state.payload, hostContext)) return;
+
+  inlineSurface = true;
+  document.documentElement.dataset.surface = "inline";
+  // No background polling in a chat-history card: the snapshot is frozen.
+  clearPollTimer();
+}
+
 function clearPollTimer(): void {
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
@@ -164,6 +188,8 @@ function clearPollTimer(): void {
 
 function schedulePoll(delayMs: number): void {
   clearPollTimer();
+  // Inline cards are frozen snapshots: never schedule background refreshes.
+  if (inlineSurface) return;
   if (!canRefresh || state.paused || document.visibilityState !== "visible") return;
 
   pollTimer = window.setTimeout(() => {
@@ -301,6 +327,8 @@ function applyPayload(raw: unknown): boolean {
   }
 
   state.payload = raw;
+  // The payload's own `surface` marker is the deterministic inline signal.
+  syncInlineSurface();
   state.locale = raw.settings?.language === "ru" ? "ru" : "en";
   // Keep the document language in sync for screen readers and hyphenation.
   document.documentElement.lang = state.locale;
@@ -316,6 +344,13 @@ function applyPayload(raw: unknown): boolean {
       raw.nativeWindowTokens <= raw.effectiveLimitTokens)
   ) {
     state.scale = "compaction";
+  }
+
+  // An inline chat card stays a single compact block: no grid toggle, and the
+  // compaction scale is the only meaningful denominator there.
+  if (inlineSurface) {
+    state.view = "bar";
+    if (raw.effectiveLimitTokens !== null) state.scale = "compaction";
   }
 
   hideBanner();
@@ -550,6 +585,8 @@ app.onhostcontextchanged = (context) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
+    // Returning to the tab must not refresh a frozen inline snapshot.
+    if (inlineSurface) return;
     backoffMs = POLL_START_MS;
     void poll();
   } else {
@@ -572,10 +609,12 @@ async function start(): Promise<void> {
     updateFooter();
 
     if (!hasReceivedResult) {
+      // Last-resort fetch if the host never delivered the opening result.
       window.setTimeout(() => {
-        if (!hasReceivedResult) void poll({ force: true });
+        if (!hasReceivedResult && !inlineSurface) void poll({ force: true });
       }, BOOTSTRAP_DELAY_MS);
     } else {
+      // `schedulePoll` is a no-op on the inline surface.
       schedulePoll(backoffMs);
     }
   } catch (error) {

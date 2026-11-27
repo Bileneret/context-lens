@@ -214,6 +214,76 @@ body {
   }
 }
 
+/* Inline chat card: a compact, frozen snapshot.
+   Antigravity auto-resizes inline frames up to 800 px wide, which used to trip the
+   `min-width: 720px` dashboard rule; this block keeps one column with the same
+   behaviour at any width and hides the interactive dashboard chrome. */
+:root[data-surface="inline"] .lens {
+  max-width: 480px;
+  margin: 0;
+  padding: 6px 4px;
+  gap: 8px;
+}
+
+:root[data-surface="inline"] .lens__layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+:root[data-surface="inline"] .lens__column {
+  gap: 8px;
+}
+
+:root[data-surface="inline"] .lens__masthead {
+  gap: 8px;
+}
+
+:root[data-surface="inline"] .lens__mark {
+  width: 20px;
+  height: 20px;
+}
+
+:root[data-surface="inline"] .lens__heading {
+  font-size: 13.5px;
+}
+
+:root[data-surface="inline"] .lens__status {
+  display: none;
+}
+
+:root[data-surface="inline"] .lens-heavy,
+:root[data-surface="inline"] .lens-controls,
+:root[data-surface="inline"] .lens__footer,
+:root[data-surface="inline"] .lens-bar__head,
+:root[data-surface="inline"] .lens-header .lens-segmented,
+:root[data-surface="inline"] .lens-header__output {
+  display: none;
+}
+
+:root[data-surface="inline"] .lens-card {
+  padding: 9px 10px;
+  gap: 6px;
+}
+
+/* The cache card is a `.lens-card` too; keep its own tighter padding last. */
+:root[data-surface="inline"] .lens-cache {
+  padding: 8px 10px;
+  gap: 5px;
+}
+
+:root[data-surface="inline"] .lens-header__readout {
+  font-size: 16px;
+}
+
+:root[data-surface="inline"] .lens-bar__track {
+  height: 12px;
+}
+
+:root[data-surface="inline"] .lens-cat {
+  padding: 2px 4px;
+  gap: 6px;
+}
+
 /* Short inline-style container: summary card, no clutter. */
 @media (max-height: 380px) {
   .lens {
@@ -221,7 +291,8 @@ body {
     gap: 8px;
   }
 
-  .lens__column--secondary,
+  .lens-heavy,
+  .lens-controls,
   .lens__footer {
     display: none;
   }

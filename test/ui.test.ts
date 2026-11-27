@@ -20,6 +20,7 @@ import {
   formatRelativeTime,
   formatTokens,
   hasDrawableBreakdown,
+  isInlineSurface,
   messagesFor,
   remainingBeforeCompaction,
   RU_MESSAGES,
@@ -164,6 +165,15 @@ describe("EN/RU dictionaries", () => {
     assert.equal(RU_MESSAGES["controls.autoLatest"], "Авто (последний)");
   });
 
+  it("marks the inline card as on-request in both locales", () => {
+    // The card is rendered only when the model calls
+    // `show_context_lens_inline`; the label must not promise auto-attachment.
+    assert.match(EN_MESSAGES["controls.surface.inline"], /on request/);
+    assert.match(RU_MESSAGES["controls.surface.inline"], /по запросу/);
+    assert.match(EN_MESSAGES["controls.restartRequired"], /ask the agent to show context/);
+    assert.match(RU_MESSAGES["controls.restartRequired"], /попросите агента показать контекст/);
+  });
+
   it("interpolates known placeholders and keeps unknown ones", () => {
     assert.equal(
       t("en", "header.remaining", { tokens: "396.8K" }),
@@ -173,6 +183,66 @@ describe("EN/RU dictionaries", () => {
     assert.equal(t("en", "heavy.step", { index: 7 }), "step 7");
     // A missing parameter leaves the raw placeholder instead of "undefined".
     assert.equal(t("en", "heavy.step", {}), "step {index}");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Inline surface detection                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe("isInlineSurface", () => {
+  it("trusts the payload marker set by show_context_lens_inline", () => {
+    assert.equal(isInlineSurface({ surface: "inline" }, undefined), true);
+    assert.equal(isInlineSurface({ surface: "inline" }, null), true);
+    // The marker wins even when the host context claims a full dashboard.
+    assert.equal(isInlineSurface({ surface: "inline" }, { containerDimensions: {} }), true);
+  });
+
+  it("does not treat a panel payload as inline", () => {
+    assert.equal(isInlineSurface({ surface: "panel" }, undefined), false);
+    assert.equal(isInlineSurface({ surface: "panel" }, {}), false);
+    assert.equal(isInlineSurface({}, undefined), false);
+    assert.equal(isInlineSurface(null, undefined), false);
+    assert.equal(isInlineSurface(undefined, undefined), false);
+  });
+
+  it("never matches displayMode alone", () => {
+    // Antigravity sends displayMode: "inline" on every surface, including the
+    // global dashboard, so it must not be a signal on its own.
+    assert.equal(isInlineSurface(undefined, { displayMode: "inline" }), false);
+    assert.equal(isInlineSurface({}, { displayMode: "inline" }), false);
+    assert.equal(
+      isInlineSurface(undefined, { displayMode: "inline", containerDimensions: {} }),
+      false,
+    );
+  });
+
+  it("treats a bounded container height as the inline fallback", () => {
+    assert.equal(
+      isInlineSurface(undefined, {
+        displayMode: "inline",
+        containerDimensions: { maxHeight: 800 },
+      }),
+      true,
+    );
+    assert.equal(
+      isInlineSurface(undefined, { containerDimensions: { maxHeight: 380 } }),
+      true,
+    );
+  });
+
+  it("rejects unusable maxHeight values", () => {
+    for (const maxHeight of [0, -10, Number.NaN, "800", null]) {
+      assert.equal(
+        isInlineSurface(undefined, { containerDimensions: { maxHeight } }),
+        false,
+        `maxHeight ${String(maxHeight)} must not mark the surface inline`,
+      );
+    }
+    assert.equal(isInlineSurface(undefined, { containerDimensions: null }), false);
+    assert.equal(isInlineSurface(undefined, { containerDimensions: [] }), false);
+    assert.equal(isInlineSurface(undefined, []), false);
+    assert.equal(isInlineSurface(undefined, "inline"), false);
   });
 });
 

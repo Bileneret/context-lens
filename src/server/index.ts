@@ -411,7 +411,7 @@ if (startupSettings.surfaces.inline) {
     {
       title: "Context Lens (inline)",
       description:
-        "Show an inline Context Lens card with context window usage and cache hit rates.",
+        "Show a compact inline Context Lens card in the chat with context window usage, category breakdown, and cache hit rates.",
       inputSchema: { conversationId: z.string().optional() },
       _meta: {
         ui: {
@@ -420,7 +420,8 @@ if (startupSettings.surfaces.inline) {
         },
       },
     },
-    async ({ conversationId }) => toolResult(await buildSnapshot(conversationId)),
+    async ({ conversationId }) =>
+      toolResult({ ...(await buildSnapshot(conversationId)), surface: "inline" }),
   );
 }
 

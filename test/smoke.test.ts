@@ -405,6 +405,8 @@ describe("dist/server.mjs", () => {
       });
       const payload = call.structuredContent ?? {};
       assert.equal(payload.schemaVersion, 1);
+      // Only the opt-in inline tool marks the payload as a chat card.
+      assert.equal(payload.surface, undefined);
       assert.equal(payload.status, "ok");
       assert.equal(payload.totalPromptTokens, 1500);
       assert.equal(payload.effectiveLimitTokens, 512_000);
@@ -448,6 +450,7 @@ describe("dist/server.mjs", () => {
         arguments: {},
       });
       assert.equal(refreshed.structuredContent?.status, "ok");
+      assert.equal(refreshed.structuredContent?.surface, undefined);
 
       // A settings save must not move the view away from a selected chat.
       const preserved = await client.request<ToolCallResult>("tools/call", {
@@ -475,6 +478,7 @@ describe("dist/server.mjs", () => {
         arguments: { language: "ru" },
       });
       assert.equal(languageOnly.structuredContent?.restartRequired, false);
+      assert.equal(languageOnly.structuredContent?.surface, undefined);
       assert.equal(
         (languageOnly.structuredContent?.settings as { language: string }).language,
         "ru",
@@ -562,6 +566,7 @@ describe("dist/server.mjs", () => {
       });
       assert.equal(inlineCall.structuredContent?.schemaVersion, 1);
       assert.equal(inlineCall.structuredContent?.status, "ok");
+      assert.equal(inlineCall.structuredContent?.surface, "inline");
     } finally {
       await restarted.close();
     }

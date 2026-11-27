@@ -175,6 +175,9 @@ export type TopHeavyStep = {
   estimated: boolean;
 };
 
+/** Host surface that requested this snapshot. */
+export type PayloadSurface = "panel" | "inline";
+
 /** Everything the view needs to render a single snapshot. */
 export type ContextLensPayload = {
   schemaVersion: typeof SCHEMA_VERSION;
@@ -209,6 +212,8 @@ export type ContextLensPayload = {
   settings: LensSettings;
   /** Stable fingerprint used by `refresh_context_lens` to skip recomputation. */
   revision: string;
+  /** Set to `"inline"` by `show_context_lens_inline` so the view renders a compact chat card. */
+  surface?: PayloadSurface;
   /** Present only on the lightweight "nothing changed" response. */
   unchanged?: boolean;
 };

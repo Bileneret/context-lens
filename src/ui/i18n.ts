@@ -126,8 +126,8 @@ export const EN_MESSAGES = {
   "controls.surfaces": "Surfaces",
   "controls.surface.auxPane": "Side pane",
   "controls.surface.global": "Global tab",
-  "controls.surface.inline": "Inline card (costs tokens)",
-  "controls.restartRequired": "Restart the MCP server (and start a new chat for the inline card) to apply surface changes.",
+  "controls.surface.inline": "Inline card on request (costs tokens)",
+  "controls.restartRequired": "Restart the MCP server (and start a new chat for the inline card; ask the agent to show context to render it) to apply surface changes.",
   "controls.conversationLimit": "Limit for this chat",
   "controls.modelLimit": "Limit for this model",
   "controls.apply": "Apply",
@@ -274,8 +274,8 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "controls.surfaces": "Поверхности",
   "controls.surface.auxPane": "Боковая панель",
   "controls.surface.global": "Вкладка",
-  "controls.surface.inline": "Встроенная карточка (тратит токены)",
-  "controls.restartRequired": "Перезапустите MCP-сервер (и начните новый чат для встроенной карточки), чтобы применить изменения поверхностей.",
+  "controls.surface.inline": "Встроенная карточка по запросу (тратит токены)",
+  "controls.restartRequired": "Перезапустите MCP-сервер (и начните новый чат для встроенной карточки; попросите агента показать контекст для вывода) для применения изменений.",
   "controls.conversationLimit": "Лимит для этого чата",
   "controls.modelLimit": "Лимит для этой модели",
   "controls.apply": "Применить",
@@ -328,6 +328,41 @@ export function t(
     const value = params[name];
     return value === undefined ? match : String(value);
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Host surface                                                               */
+/* -------------------------------------------------------------------------- */
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * `true` when the view is rendering the opt-in inline chat card.
+ *
+ * Two signals are trusted, in order:
+ *
+ * 1. `payload.surface === "inline"` — set by `show_context_lens_inline`, the
+ *    deterministic 100% signal;
+ * 2. a finite, positive `hostContext.containerDimensions.maxHeight` — the host
+ *    only passes a bounded height for inline frames.
+ *
+ * `hostContext.displayMode === "inline"` is deliberately **not** a signal:
+ * Antigravity sends it on every surface, including the full dashboard.
+ */
+export function isInlineSurface(
+  payload: { surface?: string } | null | undefined,
+  hostContext: unknown,
+): boolean {
+  if (payload?.surface === "inline") return true;
+  if (!isPlainObject(hostContext)) return false;
+
+  const dimensions = hostContext.containerDimensions;
+  if (!isPlainObject(dimensions)) return false;
+
+  const maxHeight = dimensions.maxHeight;
+  return typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0;
 }
 
 /* -------------------------------------------------------------------------- */
