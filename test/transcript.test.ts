@@ -850,3 +850,126 @@ describe("partial data", () => {  it("reads a bounded tail and reports partial d
     assert.equal(result.firstStep, null);
   });
 });
+
+describe("compaction statistics", () => {
+  it("uses token-bearing checkpoints for before/after savings", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "first"),
+      planner(1, { model: "gemini-4-neon", input: 900, cache: 100, output: 10 }),
+      checkpoint(2, "summary", { input: 1000, cache: 0 }),
+      userInput(3, "second"),
+      planner(4, { model: "gemini-4-neon", input: 200, cache: 100, output: 5 }),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.compactionCount, 1);
+    assert.equal(result.lastCompactionBeforeTokens, 1000);
+    assert.equal(result.lastCompactionAfterTokens, 300);
+    assert.equal(result.totalCompactionSavedTokens, 700);
+    assert.equal(result.isPostCompaction, false);
+  });
+
+  it("falls back to the pre-checkpoint usage when the checkpoint has no tokens", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "first"),
+      planner(1, { model: "gemini-4-neon", input: 900, cache: 100, output: 10 }),
+      checkpoint(2, "summary"),
+      userInput(3, "second"),
+      planner(4, { model: "gemini-4-neon", input: 250, cache: 50, output: 5 }),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.lastCompactionBeforeTokens, 1000);
+    assert.equal(result.lastCompactionAfterTokens, 300);
+    assert.equal(result.totalCompactionSavedTokens, 700);
+  });
+
+  it("reports post-compaction when no working step followed the checkpoint", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "first"),
+      planner(1, { model: "gemini-4-neon", input: 900, cache: 100, output: 10 }),
+      checkpoint(2, "summary", { input: 1000, cache: 0 }),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.isPostCompaction, true);
+    assert.deepEqual(result.activePlannerSteps, []);
+    assert.equal(result.lastCompactionAfterTokens, null);
+    assert.equal(result.lastCompactionBeforeTokens, 1000);
+    // The pre-compaction usage remains available for the savings calculation.
+    assert.equal(result.lastUsage?.inputTokens, 900);
+  });
+
+  it("counts several compactions but only totals observed savings", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "a"),
+      planner(1, { input: 1000, cache: 0 }),
+      checkpoint(2, "cp-1", { input: 1000, cache: 0 }),
+      planner(3, { input: 300, cache: 0 }),
+      checkpoint(4, "cp-2", { input: 300, cache: 0 }),
+      planner(5, { input: 100, cache: 0 }),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.compactionCount, 2);
+    assert.equal(result.lastCompactionBeforeTokens, 300);
+    assert.equal(result.lastCompactionAfterTokens, 100);
+    assert.equal(result.totalCompactionSavedTokens, 900);
+  });
+});
+
+describe("top heavy steps", () => {
+  it("keeps five redacted entries, sorted by weight, and resets on checkpoint", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "u".repeat(400)),
+      planner(1, {
+        model: "gemini-4-neon",
+        input: 1000,
+        cache: 0,
+        content: "a".repeat(2000),
+        thinking: "t".repeat(800),
+        toolCalls: [
+          {
+            name: "read_file",
+            args: {
+              file_path: "C:\\tmp\\sk-ABCDEFGH12345678.txt",
+              padding: "z".repeat(1500),
+            },
+          },
+          { name: "list_dir", args: { path: "D:\\work\\repo\\src" } },
+        ],
+      }),
+      generic(2, "r".repeat(4000)),
+      generic(3, "s".repeat(100)),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.topHeavySteps.length, 5);
+    const weights = result.topHeavySteps.map((step) => step.tokens);
+    assert.deepEqual(weights, [...weights].sort((left, right) => right - left));
+
+    for (const step of result.topHeavySteps) {
+      assert.equal(step.estimated, true);
+      assert.ok(step.tokens > 0);
+      assert.equal(step.label.includes("ABCDEF"), false, step.label);
+      assert.equal(step.label.includes("u".repeat(20)), false);
+    }
+
+    const labels = result.topHeavySteps.map((step) => step.label);
+    assert.ok(labels.includes("User message"));
+    assert.ok(labels.includes("Assistant reply"));
+    assert.ok(labels.some((label) => label.startsWith("read_file")));
+
+    writeRecords(file, [
+      userInput(0, "u".repeat(400)),
+      planner(1, { model: "gemini-4-neon", input: 1000, cache: 0 }),
+      checkpoint(2, ""),
+    ]);
+    assert.deepEqual(analyze(file).topHeavySteps, []);
+  });
+});

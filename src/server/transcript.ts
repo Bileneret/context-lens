@@ -19,7 +19,8 @@ import type { Stats } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeTitle } from "../shared/redact.ts";
-import type { TranscriptGeneration } from "../shared/types.ts";
+import type { TopHeavyStep, TranscriptGeneration } from "../shared/types.ts";
+import { estimateTokensFromChars } from "./tokens.ts";
 
 /** Upper bound for a full/active read of `transcript.jsonl`. */
 export const MAX_ACTIVE_READ_BYTES = 4 * 1024 * 1024;
@@ -88,6 +89,18 @@ export type TranscriptAnalysis = {
   firstStep: FirstStepInfo | null;
   /** First token-bearing planner step after the last checkpoint. */
   firstActiveStep: PlannerStepInfo | null;
+  /** First user message after the last checkpoint (calibration input). */
+  firstActiveUserTextChars: number;
+  firstActiveUserMediaTokens: number;
+  /** Number of `CHECKPOINT` records observed in the parsed range. */
+  compactionCount: number;
+  lastCompactionBeforeTokens: number | null;
+  lastCompactionAfterTokens: number | null;
+  totalCompactionSavedTokens: number;
+  /** `hasCheckpoint && activePlannerSteps.length === 0`. */
+  isPostCompaction: boolean;
+  /** Up to five heaviest steps/tool calls of the active window (redacted). */
+  topHeavySteps: TopHeavyStep[];
 };
 
 type RawRecord = Record<string, unknown>;
@@ -115,9 +128,21 @@ type FoldState = {
   skillReadChars: number;
   mediaCount: number;
   mediaTokens: number;
-  /** One flag per tool call of the most recent planner response. */
-  pendingSkillReads: boolean[];
+  /** One entry per tool call of the most recent planner response. */
+  pendingCalls: PendingToolCall[];
+  /** First user message of the active window (for `systemBase` calibration). */
+  firstActiveUser: { textChars: number; mediaTokens: number } | null;
+  compactionCount: number;
+  lastCompactionBeforeTokens: number | null;
+  lastCompactionAfterTokens: number | null;
+  totalCompactionSavedTokens: number;
+  /** `before` of the last checkpoint whose first post-compaction step is unseen. */
+  pendingCompactionBeforeTokens: number | null;
+  topHeavySteps: TopHeavyStep[];
 };
+
+/** A tool call awaiting its result, with the `SKILL.md` heuristic resolved. */
+type PendingToolCall = { label: string; skillRead: boolean };
 
 type LineChunk = { text: string };
 
@@ -503,7 +528,14 @@ function createEmptyState(): FoldState {
     skillReadChars: 0,
     mediaCount: 0,
     mediaTokens: 0,
-    pendingSkillReads: [],
+    pendingCalls: [],
+    firstActiveUser: null,
+    compactionCount: 0,
+    lastCompactionBeforeTokens: null,
+    lastCompactionAfterTokens: null,
+    totalCompactionSavedTokens: 0,
+    pendingCompactionBeforeTokens: null,
+    topHeavySteps: [],
   };
 }
 
@@ -514,8 +546,11 @@ function cloneFoldState(state: FoldState): FoldState {
     firstActiveStep: state.firstActiveStep === null ? null : { ...state.firstActiveStep },
     firstStep: state.firstStep === null ? null : { ...state.firstStep },
     firstUser: state.firstUser === null ? null : { ...state.firstUser },
+    firstActiveUser:
+      state.firstActiveUser === null ? null : { ...state.firstActiveUser },
     lastUsage: state.lastUsage === null ? null : { ...state.lastUsage },
-    pendingSkillReads: [...state.pendingSkillReads],
+    pendingCalls: state.pendingCalls.map((call) => ({ ...call })),
+    topHeavySteps: state.topHeavySteps.map((step) => ({ ...step })),
   };
 }
 
@@ -523,6 +558,7 @@ function resetActiveWindow(state: FoldState): void {
   state.activePlannerSteps = [];
   state.firstActiveStep = null;
   state.firstUser = null;
+  state.firstActiveUser = null;
   state.userTextChars = 0;
   state.assistantTextChars = 0;
   state.thinkingChars = 0;
@@ -532,7 +568,8 @@ function resetActiveWindow(state: FoldState): void {
   state.skillReadChars = 0;
   state.mediaCount = 0;
   state.mediaTokens = 0;
-  state.pendingSkillReads = [];
+  state.pendingCalls = [];
+  state.topHeavySteps = [];
 }
 
 type FoldOptions = {
@@ -542,14 +579,74 @@ type FoldOptions = {
   baseDir: string | null;
 };
 
-/** One `true`/`false` per tool call, aligned with the following results. */
-function skillReadFlags(toolCalls: readonly unknown[]): boolean[] {
+/** Tool names bubble up to the payload, so they are sanitized like titles. */
+function sanitizedToolName(value: unknown): string {
+  const raw = str(value);
+  if (raw === null) return "Tool call";
+  const clean = sanitizeTitle(raw, 40);
+  return clean.length > 0 ? clean : "Tool call";
+}
+
+/** Extracts a display-only file basename from common tool argument keys. */
+function argumentBasename(args: unknown): string | null {
+  if (!isRecord(args)) return null;
+  for (const key of ["file_path", "filePath", "path", "file", "uri"]) {
+    const value = str(args[key]);
+    if (value === null) continue;
+    const normalized = value.replace(/^file:\/\/\/?/i, "").replace(/\\/g, "/").trim();
+    if (normalized.length === 0) continue;
+    const base = normalized.split("/").filter((part) => part.length > 0).pop();
+    if (base && base.length > 0 && base.length <= 120) return base;
+  }
+  return null;
+}
+
+/** Label for a tool call: tool name plus a redacted file basename. */
+function toolCallLabel(call: unknown): string {
+  if (!isRecord(call)) return "Tool call";
+  const name = sanitizedToolName(call.name);
+  const basename = argumentBasename(call.args);
+  if (basename === null) return name;
+  return `${name}: ${sanitizeTitle(basename, 30)}`;
+}
+
+/** One entry per tool call, aligned with the following `GENERIC` results. */
+function describeToolCalls(toolCalls: readonly unknown[]): PendingToolCall[] {
   return toolCalls.map((call) => {
-    if (!isRecord(call)) return false;
-    const name = (str(call.name) ?? "").toLowerCase();
-    const looksLikeFileRead = name.includes("read") || name.includes("view");
-    return looksLikeFileRead && /skill\.md/i.test(safeStringify(call.args));
+    if (!isRecord(call)) return { label: "Tool call", skillRead: false };
+    const rawName = (str(call.name) ?? "").toLowerCase();
+    const looksLikeFileRead = rawName.includes("read") || rawName.includes("view");
+    return {
+      label: toolCallLabel(call),
+      skillRead: looksLikeFileRead && /skill\.md/i.test(safeStringify(call.args)),
+    };
   });
+}
+
+/** Keeps the five heaviest entries of the active window, sorted descending. */
+function pushHeavyStep(state: FoldState, step: TopHeavyStep): void {
+  if (!Number.isFinite(step.tokens) || step.tokens <= 0) return;
+  const label = sanitizeTitle(step.label, 60);
+  if (label.length === 0) return;
+
+  const entry: TopHeavyStep = {
+    stepIndex: step.stepIndex,
+    kind: step.kind,
+    label,
+    tokens: Math.round(step.tokens),
+    estimated: true,
+  };
+
+  const list = state.topHeavySteps;
+  const index = list.findIndex((candidate) => entry.tokens > candidate.tokens);
+  if (index === -1) list.push(entry);
+  else list.splice(index, 0, entry);
+  if (list.length > 5) list.length = 5;
+}
+
+/** Estimate for one text blob, in tokens. */
+function textTokens(chars: number): number {
+  return estimateTokensFromChars(chars);
 }
 
 /** Model names are the only free-form strings exposed; keep them clean. */
@@ -585,6 +682,17 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       if (options.allowFirstStep && state.firstStep === null && state.firstUser === null) {
         state.firstUser = { textChars, mediaTokens: media.tokens };
       }
+      if (state.firstActiveUser === null && state.activePlannerSteps.length === 0) {
+        state.firstActiveUser = { textChars, mediaTokens: media.tokens };
+      }
+
+      pushHeavyStep(state, {
+        stepIndex: stepIndex ?? 0,
+        kind: "user",
+        label: "User message",
+        tokens: textTokens(textChars) + media.tokens,
+        estimated: true,
+      });
       break;
     }
 
@@ -605,6 +713,20 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       }
 
       if (inputTokens !== null) {
+        // The first token-bearing step after a checkpoint measures how much
+        // the compaction actually saved.
+        if (state.hasCheckpoint && state.activePlannerSteps.length === 0) {
+          const afterTokens = inputTokens + cacheReadTokens;
+          state.lastCompactionAfterTokens = afterTokens;
+          if (state.pendingCompactionBeforeTokens !== null) {
+            state.totalCompactionSavedTokens += Math.max(
+              0,
+              state.pendingCompactionBeforeTokens - afterTokens,
+            );
+            state.pendingCompactionBeforeTokens = null;
+          }
+        }
+
         const step: PlannerStepInfo = {
           stepIndex: stepIndex ?? 0,
           inputTokens,
@@ -642,13 +764,31 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       state.assistantTextChars += content?.length ?? 0;
       state.thinkingChars += thinking?.length ?? 0;
 
+      pushHeavyStep(state, {
+        stepIndex: stepIndex ?? 0,
+        kind: "assistant",
+        label: "Assistant reply",
+        tokens: textTokens((content?.length ?? 0) + (thinking?.length ?? 0)),
+        estimated: true,
+      });
+
       const calls = Array.isArray(toolCalls) ? toolCalls : [];
       for (const call of calls) {
         if (!isRecord(call)) continue;
-        state.toolCallChars += (str(call.name)?.length ?? 0) + safeStringify(call.args).length;
+        const callChars =
+          (str(call.name)?.length ?? 0) + safeStringify(call.args).length;
+        state.toolCallChars += callChars;
+
+        pushHeavyStep(state, {
+          stepIndex: stepIndex ?? 0,
+          kind: "tool_call",
+          label: toolCallLabel(call),
+          tokens: textTokens(callChars),
+          estimated: true,
+        });
       }
       // Results are matched positionally to the calls of the latest planner.
-      state.pendingSkillReads = skillReadFlags(calls);
+      state.pendingCalls = describeToolCalls(calls);
       break;
     }
 
@@ -661,15 +801,34 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       state.mediaCount += media.count;
       state.mediaTokens += media.tokens;
 
-      const isSkillRead = state.pendingSkillReads.length > 0
-        ? state.pendingSkillReads.shift() === true
-        : false;
+      const pending =
+        state.pendingCalls.length > 0 ? state.pendingCalls.shift() : null;
+      const isSkillRead = pending?.skillRead === true;
       if (isSkillRead) state.skillReadChars += chars;
+
+      pushHeavyStep(state, {
+        stepIndex: stepIndex ?? 0,
+        kind: "tool_result",
+        label: pending ? `Result: ${pending.label}` : "Tool result",
+        tokens: textTokens(chars) + media.tokens,
+        estimated: true,
+      });
       break;
     }
 
     case "CHECKPOINT": {
       const { content } = resolveRecordText(record, options.resolver);
+      const inputTokens = num(record.input_tokens);
+      const cacheReadTokens = num(record.cache_read_tokens) ?? 0;
+
+      // Token-bearing checkpoints describe the pre-compaction context; when
+      // absent, the last working step is the best honest estimate.
+      const beforeTokens =
+        inputTokens !== null
+          ? inputTokens + cacheReadTokens
+          : state.lastUsage === null
+            ? null
+            : state.lastUsage.inputTokens + state.lastUsage.cacheReadTokens;
 
       // A checkpoint is a compaction boundary, never a working turn: even when
       // it carries `input_tokens`, those are not counted as usage.
@@ -678,7 +837,21 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       state.checkpointContentChars = content?.length ?? 0;
       state.modelBeforeCheckpoint = state.modelAfterCheckpoint ?? state.modelBeforeCheckpoint;
       state.modelAfterCheckpoint = null;
+
+      state.compactionCount += 1;
+      state.lastCompactionBeforeTokens = beforeTokens;
+      state.lastCompactionAfterTokens = null;
+      state.pendingCompactionBeforeTokens = beforeTokens;
+
       resetActiveWindow(state);
+
+      pushHeavyStep(state, {
+        stepIndex: stepIndex ?? 0,
+        kind: "checkpoint",
+        label: "Checkpoint summary",
+        tokens: textTokens(content?.length ?? 0),
+        estimated: true,
+      });
       break;
     }
 
@@ -910,6 +1083,9 @@ function buildAnalysis(state: FoldState, isPartial: boolean): TranscriptAnalysis
       ? lastUsage.cacheReadTokens / lastTurnDenominator
       : null;
 
+  const lastCompactionBeforeTokens = state.lastCompactionBeforeTokens;
+  const lastCompactionAfterTokens = state.lastCompactionAfterTokens;
+
   return {
     generation,
     isPartial,
@@ -932,6 +1108,15 @@ function buildAnalysis(state: FoldState, isPartial: boolean): TranscriptAnalysis
     mediaTokens: state.mediaTokens,
     firstStep: state.firstStep === null ? null : { ...state.firstStep },
     firstActiveStep: state.firstActiveStep === null ? null : { ...state.firstActiveStep },
+    firstActiveUserTextChars: state.firstActiveUser?.textChars ?? 0,
+    firstActiveUserMediaTokens: state.firstActiveUser?.mediaTokens ?? 0,
+    compactionCount: state.compactionCount,
+    lastCompactionBeforeTokens,
+    lastCompactionAfterTokens,
+    totalCompactionSavedTokens: state.totalCompactionSavedTokens,
+    isPostCompaction:
+      state.hasCheckpoint && state.activePlannerSteps.length === 0,
+    topHeavySteps: state.topHeavySteps.map((step) => ({ ...step })),
   };
 }
 
@@ -943,7 +1128,13 @@ function cloneAnalysis(analysis: TranscriptAnalysis): TranscriptAnalysis {
     firstStep: analysis.firstStep === null ? null : { ...analysis.firstStep },
     firstActiveStep:
       analysis.firstActiveStep === null ? null : { ...analysis.firstActiveStep },
+    topHeavySteps: analysis.topHeavySteps.map((step) => ({ ...step })),
   };
+}
+
+/** Zeroed analysis used when no conversation (or no transcript) is available. */
+export function emptyTranscriptAnalysis(): TranscriptAnalysis {
+  return buildAnalysis(createEmptyState(), false);
 }
 
 /* -------------------------------------------------------------------------- */

@@ -1,0 +1,675 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buildContextLensPayload,
+  computeRevision,
+  type BreakdownInput,
+} from "../src/server/breakdown.ts";
+import type { ConfigScanResult } from "../src/server/config_reader.ts";
+import {
+  TOKEN_GROUP,
+  type DbConversationSnapshot,
+  type DbTokenGroup,
+} from "../src/server/db_reader.ts";
+import type { ConversationEntry } from "../src/server/discovery.ts";
+import type { TranscriptAnalysis } from "../src/server/transcript.ts";
+import {
+  DEFAULT_LENS_SETTINGS,
+  type BreakdownCategory,
+  type LensSettings,
+  type TopHeavyStep,
+} from "../src/shared/types.ts";
+
+const BASE_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
+
+function makeSettings(overrides: Partial<LensSettings> = {}): LensSettings {
+  return {
+    language: DEFAULT_LENS_SETTINGS.language,
+    surfaces: { ...DEFAULT_LENS_SETTINGS.surfaces },
+    windowLimitOverrides: {},
+    modelWindowOverrides: {},
+    eagerMcpServers: [],
+    pinnedConversationId: null,
+    ...overrides,
+  };
+}
+
+function makeEntry(
+  id = "chat-1",
+  overrides: Partial<ConversationEntry> = {},
+): ConversationEntry {
+  return {
+    id,
+    title: `Conversation ${id}`,
+    lastUserViewMs: null,
+    transcriptMtimeMs: 1_700_000_000_000,
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+    transcriptPath: `/tmp/${id}/transcript.jsonl`,
+    annotationPath: null,
+    hasAnnotation: true,
+    isSubagent: false,
+    ...overrides,
+  };
+}
+
+function makeAnalysis(overrides: Partial<TranscriptAnalysis> = {}): TranscriptAnalysis {
+  return {
+    generation: "gen3",
+    isPartial: false,
+    hasCheckpoint: false,
+    checkpointStepIndex: null,
+    model: "gemini-4-neon",
+    modelInheritedBeforeCheckpoint: false,
+    lastUsage: null,
+    lastTurnHitRate: null,
+    activePlannerSteps: [],
+    userTextChars: 0,
+    assistantTextChars: 0,
+    thinkingChars: 0,
+    toolCallChars: 0,
+    toolResultChars: 0,
+    systemMessageChars: 0,
+    checkpointContentChars: 0,
+    skillReadChars: 0,
+    mediaCount: 0,
+    mediaTokens: 0,
+    firstStep: null,
+    firstActiveStep: null,
+    firstActiveUserTextChars: 0,
+    firstActiveUserMediaTokens: 0,
+    compactionCount: 0,
+    lastCompactionBeforeTokens: null,
+    lastCompactionAfterTokens: null,
+    totalCompactionSavedTokens: 0,
+    isPostCompaction: false,
+    topHeavySteps: [],
+    ...overrides,
+  };
+}
+
+function makeConfig(overrides: Partial<ConfigScanResult> = {}): ConfigScanResult {
+  return {
+    metaContextChars: 0,
+    skillCount: 0,
+    skillIndexChars: 0,
+    skillIndexTokens: 0,
+    mcpServers: [],
+    mcpTokens: 0,
+    configFingerprint: "config-v1",
+    maxConfigMtimeMs: 0,
+    ...overrides,
+  };
+}
+
+function makeDb(
+  groups: DbTokenGroup[],
+  overrides: Partial<DbConversationSnapshot> = {},
+): DbConversationSnapshot {
+  return {
+    model: "gemini-4-neon",
+    requestBudgetTokens: 512_000,
+    checkpointerLimitTokens: null,
+    groups,
+    usage: null,
+    stat: { mtimeMs: 1, size: 100, walMtimeMs: null, walSize: null },
+    ...overrides,
+  };
+}
+
+function makeInput(overrides: Partial<BreakdownInput> = {}): BreakdownInput {
+  return {
+    conversation: makeEntry(),
+    conversations: [makeEntry()],
+    analysis: makeAnalysis(),
+    db: null,
+    config: makeConfig(),
+    settings: makeSettings(),
+    transcriptStat: { mtimeMs: 1_700_000_000_000, size: 1234 },
+    generatedAt: new Date(BASE_TIME).toISOString(),
+    ...overrides,
+  };
+}
+
+function step(inputTokens: number, cacheReadTokens = 0, stepIndex = 1) {
+  return {
+    stepIndex,
+    inputTokens,
+    cacheReadTokens,
+    outputTokens: 10,
+    model: "gemini-4-neon",
+  };
+}
+
+function assertSharesSumToOne(categories: readonly BreakdownCategory[]): void {
+  assert.ok(categories.length > 0, "expected at least one category");
+  const sum = categories.reduce((acc, category) => acc + category.share, 0);
+  assert.ok(Math.abs(sum - 1) < 1e-9, `shares sum to ${sum}`);
+  for (const category of categories) {
+    assert.ok(category.share >= 0 && category.share <= 1);
+  }
+}
+
+function categoryTokens(
+  categories: readonly BreakdownCategory[],
+  id: BreakdownCategory["id"],
+): number {
+  return categories.find((category) => category.id === id)?.tokens ?? 0;
+}
+
+const SAMPLE_GROUPS: DbTokenGroup[] = [
+  {
+    type: TOKEN_GROUP.SYSTEM_PROMPT,
+    tokens: 1000,
+    children: [
+      { name: "identity", tokens: 500 },
+      { name: "skills", tokens: 200 },
+      { name: "subagents", tokens: 100 },
+    ],
+  },
+  { type: TOKEN_GROUP.SYSTEM_TOOLS, tokens: 500, children: [] },
+  { type: TOKEN_GROUP.RULES, tokens: 50, children: [] },
+  { type: TOKEN_GROUP.MCP_TOOLS, tokens: 100, children: [] },
+  { type: TOKEN_GROUP.SKILLS, tokens: 100, children: [] },
+  { type: TOKEN_GROUP.PLUGINS, tokens: 50, children: [] },
+  { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 3000, children: [] },
+];
+
+describe("exact_db breakdown", () => {
+  it("maps TopLevelTokenGroup into five categories summing to 100%", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          activePlannerSteps: [step(9000, 1000)],
+          model: "gemini-4-neon",
+        }),
+        db: makeDb(SAMPLE_GROUPS),
+      }),
+    );
+
+    assert.equal(payload.breakdownSource, "exact_db");
+    assert.equal(payload.totalPromptTokens, 10_000);
+    assert.equal(payload.effectiveLimitTokens, 512_000);
+    assert.equal(payload.effectiveLimitSource, "db_request_budget");
+    assert.equal(payload.nativeWindowTokens, 1_048_576);
+    assert.equal(payload.contextWindowTokens, 512_000);
+    assert.equal(payload.usedFraction, 10_000 / 512_000);
+
+    assert.equal(categoryTokens(payload.categories, "messages"), 3000);
+    assert.equal(categoryTokens(payload.categories, "mcp_tools"), 100);
+    assert.equal(categoryTokens(payload.categories, "skills"), 300);
+    assert.equal(categoryTokens(payload.categories, "meta_context"), 200);
+    assert.equal(categoryTokens(payload.categories, "system_base"), 1200);
+    assertSharesSumToOne(payload.categories);
+    assert.ok(payload.categories.every((category) => category.estimated === false));
+  });
+
+  it("recovers Gen 1 data from the database when transcripts have no tokens", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          generation: "gen1",
+          model: null,
+          activePlannerSteps: [],
+        }),
+        db: makeDb(SAMPLE_GROUPS, { model: null, requestBudgetTokens: 512_000 }),
+      }),
+    );
+
+    assert.equal(payload.status, "ok");
+    assert.equal(payload.totalPromptTokens, null);
+    assert.equal(payload.usedFraction, null);
+    assert.equal(payload.effectiveLimitTokens, 512_000);
+    assert.equal(payload.breakdownSource, "exact_db");
+    assertSharesSumToOne(payload.categories);
+  });
+
+  it("falls back to the usage counters for the system base", () => {
+    const groups: DbTokenGroup[] = [
+      { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 4000, children: [] },
+      { type: TOKEN_GROUP.MCP_TOOLS, tokens: 500, children: [] },
+    ];
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(groups),
+      }),
+    );
+
+    assert.equal(categoryTokens(payload.categories, "system_base"), 5500);
+    assertSharesSumToOne(payload.categories);
+  });
+});
+
+describe("estimated breakdown", () => {
+  it("sums to exactly the prompt total and 100%", () => {
+    const analysis = makeAnalysis({
+      activePlannerSteps: [step(1500, 500)],
+      userTextChars: 400,
+      assistantTextChars: 400,
+      toolCallChars: 40,
+      toolResultChars: 400,
+      skillReadChars: 40,
+    });
+    const config = makeConfig({
+      mcpTokens: 90,
+      skillIndexTokens: 20,
+      metaContextChars: 400,
+    });
+
+    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+
+    assert.equal(payload.breakdownSource, "estimated");
+    assert.equal(payload.totalPromptTokens, 2000);
+    assert.equal(categoryTokens(payload.categories, "messages"), 300);
+    assert.equal(categoryTokens(payload.categories, "mcp_tools"), 90);
+    assert.equal(categoryTokens(payload.categories, "skills"), 30);
+    assert.equal(categoryTokens(payload.categories, "meta_context"), 100);
+    assert.equal(categoryTokens(payload.categories, "system_base"), 1480);
+
+    const tokens = payload.categories.reduce((acc, category) => acc + category.tokens, 0);
+    assert.equal(tokens, 2000);
+    assertSharesSumToOne(payload.categories);
+    assert.ok(payload.categories.every((category) => category.estimated === true));
+  });
+
+  it("scales categories 1-4 proportionally instead of clamping the base to zero", () => {
+    const analysis = makeAnalysis({
+      activePlannerSteps: [step(2000, 0)],
+      userTextChars: 40_000,
+      firstStep: {
+        stepIndex: 1,
+        totalTokens: 1300,
+        userTextChars: 0,
+        userMediaTokens: 0,
+        model: "gemini-4-neon",
+        createdAt: new Date(BASE_TIME).toISOString(),
+      },
+    });
+    const config = makeConfig({
+      mcpTokens: 100,
+      skillIndexTokens: 100,
+      metaContextChars: 400,
+    });
+
+    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+
+    const messages = categoryTokens(payload.categories, "messages");
+    assert.ok(messages > 0 && messages < 10_000, `messages was ${messages}`);
+    const base = categoryTokens(payload.categories, "system_base");
+    assert.ok(Math.abs(base - 1000) <= 5, `base was ${base}`);
+    const tokens = payload.categories.reduce((acc, category) => acc + category.tokens, 0);
+    assert.equal(tokens, 2000);
+    assertSharesSumToOne(payload.categories);
+  });
+
+  it("counts Lazy and Eager MCP servers through the config scan", () => {
+    const analysis = makeAnalysis({
+      activePlannerSteps: [step(9000, 0)],
+      userTextChars: 400,
+    });
+    const config = makeConfig({
+      mcpServers: [
+        { name: "lazy", eager: false, toolCount: 2, tokens: 18 },
+        { name: "eager", eager: true, toolCount: 2, tokens: 500 },
+      ],
+      mcpTokens: 518,
+    });
+
+    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    assert.equal(categoryTokens(payload.categories, "mcp_tools"), 518);
+  });
+
+  it("subtracts the first-step media from the system base", () => {
+    const analysis = makeAnalysis({
+      activePlannerSteps: [step(3000, 0)],
+      userTextChars: 400,
+      mediaTokens: 560,
+      firstStep: {
+        stepIndex: 1,
+        totalTokens: 3000,
+        userTextChars: 400,
+        userMediaTokens: 560,
+        model: "gemini-4-neon",
+        createdAt: new Date(BASE_TIME).toISOString(),
+      },
+    });
+
+    const payload = buildContextLensPayload(makeInput({ analysis }));
+    assert.equal(categoryTokens(payload.categories, "messages"), 660);
+    assert.equal(categoryTokens(payload.categories, "system_base"), 2340);
+  });
+
+  it("recomputes the base from the active window when the config changed", () => {
+    const analysis = makeAnalysis({
+      hasCheckpoint: true,
+      activePlannerSteps: [step(2000, 0)],
+      checkpointContentChars: 400,
+      firstActiveStep: step(2000, 0, 10),
+      firstStep: {
+        stepIndex: 1,
+        totalTokens: 5000,
+        userTextChars: 0,
+        userMediaTokens: 0,
+        model: "gemini-4-neon",
+        createdAt: new Date(BASE_TIME).toISOString(),
+      },
+    });
+    const config = makeConfig({
+      // Newer than the first step, so the old calibration must be discarded.
+      maxConfigMtimeMs: BASE_TIME + 60_000,
+    });
+
+    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    assert.equal(categoryTokens(payload.categories, "messages"), 100);
+    assert.equal(categoryTokens(payload.categories, "system_base"), 1900);
+    const tokens = payload.categories.reduce((acc, category) => acc + category.tokens, 0);
+    assert.equal(tokens, 2000);
+  });
+
+  it("reuses the calibrated base after a checkpoint when nothing changed", () => {
+    const analysis = makeAnalysis({
+      hasCheckpoint: true,
+      activePlannerSteps: [step(2000, 0)],
+      checkpointContentChars: 0,
+      firstStep: {
+        stepIndex: 1,
+        totalTokens: 5000,
+        userTextChars: 0,
+        userMediaTokens: 0,
+        model: "gemini-4-neon",
+        createdAt: new Date(BASE_TIME + 120_000).toISOString(),
+      },
+    });
+    const config = makeConfig({ maxConfigMtimeMs: BASE_TIME + 60_000 });
+
+    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    // Calibration cannot exceed the prompt total, so the remainder wins here.
+    assert.equal(categoryTokens(payload.categories, "system_base"), 2000);
+    assertSharesSumToOne(payload.categories);
+  });
+});
+
+describe("empty, post-compaction, Gen 1/2 and partial states", () => {
+  it("renders an empty conversation as 0% without fabricated categories", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          generation: "unknown",
+          model: "gemini-4-neon",
+          activePlannerSteps: [],
+        }),
+      }),
+    );
+
+    assert.equal(payload.status, "empty");
+    assert.equal(payload.totalPromptTokens, 0);
+    assert.equal(payload.usedFraction, 0);
+    assert.deepEqual(payload.categories, []);
+    assert.equal(payload.breakdownSource, "none");
+  });
+
+  it("reports post-compaction without stale pre-compaction usage", () => {
+    const analysis = makeAnalysis({
+      hasCheckpoint: true,
+      isPostCompaction: true,
+      activePlannerSteps: [],
+      lastUsage: {
+        inputTokens: 1000,
+        cacheReadTokens: 2000,
+        outputTokens: 50,
+        stepIndex: 5,
+        createdAt: new Date(BASE_TIME).toISOString(),
+      },
+      compactionCount: 1,
+      lastCompactionBeforeTokens: 3000,
+      lastCompactionAfterTokens: null,
+    });
+
+    const payload = buildContextLensPayload(makeInput({ analysis }));
+
+    assert.equal(payload.status, "post_compaction");
+    assert.equal(payload.totalPromptTokens, null);
+    assert.equal(payload.usedFraction, null);
+    assert.deepEqual(payload.categories, []);
+    assert.equal(payload.compaction.count, 1);
+    assert.equal(payload.compaction.lastBeforeTokens, 3000);
+    assert.equal(payload.compaction.lastSavedTokens, null);
+    assert.ok(payload.warnings.includes("Post-compaction: updates on next turn"));
+  });
+
+  it("reports Gen 1 as no_tokens without a database", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          generation: "gen1",
+          model: null,
+          activePlannerSteps: [],
+        }),
+      }),
+    );
+
+    assert.equal(payload.status, "no_tokens");
+    assert.equal(payload.totalPromptTokens, null);
+    assert.deepEqual(payload.categories, []);
+    assert.ok(payload.warnings.includes("No token data (legacy log format)"));
+  });
+
+  it("reports Gen 2 with an unknown limit but exact token total", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          generation: "gen2",
+          model: null,
+          activePlannerSteps: [step(1000, 0)],
+        }),
+      }),
+    );
+
+    assert.equal(payload.status, "ok");
+    assert.equal(payload.totalPromptTokens, 1000);
+    assert.equal(payload.effectiveLimitTokens, null);
+    assert.equal(payload.usedFraction, null);
+    assert.equal(payload.breakdownSource, "estimated");
+    assert.ok(payload.warnings.includes("Window limit unknown (model not reported)"));
+  });
+
+  it("reports partial data for a >4 MiB log without a checkpoint", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          isPartial: true,
+          activePlannerSteps: [],
+          lastUsage: {
+            inputTokens: 1000,
+            cacheReadTokens: 100,
+            outputTokens: 5,
+            stepIndex: 99,
+            createdAt: new Date(BASE_TIME).toISOString(),
+          },
+        }),
+      }),
+    );
+
+    assert.equal(payload.status, "partial");
+    assert.equal(payload.totalPromptTokens, 1100);
+    assert.deepEqual(payload.categories, []);
+    assert.ok(
+      payload.warnings.includes("Partial data: log exceeds 4 MiB without a checkpoint"),
+    );
+  });
+
+  it("uses the database breakdown for a partial transcript when available", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          isPartial: true,
+          activePlannerSteps: [],
+          lastUsage: {
+            inputTokens: 1000,
+            cacheReadTokens: 100,
+            outputTokens: 5,
+            stepIndex: 99,
+            createdAt: new Date(BASE_TIME).toISOString(),
+          },
+        }),
+        db: makeDb(SAMPLE_GROUPS),
+      }),
+    );
+
+    assert.equal(payload.status, "ok");
+    assert.equal(payload.breakdownSource, "exact_db");
+    assertSharesSumToOne(payload.categories);
+    assert.ok(
+      payload.warnings.some((warning) => warning.startsWith("Partial transcript:")),
+    );
+  });
+});
+
+describe("Dual Cap priorities", () => {
+  it("lets a conversation override beat the database budget", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
+        settings: makeSettings({ windowLimitOverrides: { "chat-1": 100_000 } }),
+        db: makeDb([], { requestBudgetTokens: 512_000, checkpointerLimitTokens: 480_000 }),
+      }),
+    );
+
+    assert.equal(payload.effectiveLimitTokens, 100_000);
+    assert.equal(payload.effectiveLimitSource, "conversation_override");
+    assert.equal(payload.usedFraction, 1000 / 100_000);
+  });
+
+  it("uses the checkpointer limit when the request budget is missing", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
+        db: makeDb([], { requestBudgetTokens: null, checkpointerLimitTokens: 480_000 }),
+      }),
+    );
+
+    assert.equal(payload.effectiveLimitTokens, 480_000);
+    assert.equal(payload.effectiveLimitSource, "db_checkpointer");
+  });
+
+  it("falls back to the model override and then the built-in budget", () => {
+    const override = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
+        settings: makeSettings({ modelWindowOverrides: { "gemini-4-neon": 300_000 } }),
+      }),
+    );
+    assert.equal(override.effectiveLimitTokens, 300_000);
+    assert.equal(override.effectiveLimitSource, "model_override");
+    assert.equal(override.nativeWindowTokens, 1_048_576);
+
+    const builtin = buildContextLensPayload(
+      makeInput({ analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }) }),
+    );
+    assert.equal(builtin.effectiveLimitTokens, 512_000);
+    assert.equal(builtin.effectiveLimitSource, "builtin");
+  });
+});
+
+describe("compact payload", () => {
+  it("caps Top-5 steps, includes the conversations list, and stays under 50 KB", () => {
+    const heavy: TopHeavyStep[] = Array.from({ length: 9 }, (_, index) => ({
+      stepIndex: index + 1,
+      kind: "tool_result" as const,
+      label: `Result: tool-${index}`,
+      tokens: 1000 - index,
+      estimated: true,
+    }));
+
+    const conversations = Array.from({ length: 20 }, (_, index) =>
+      makeEntry(`chat-${index}`, {
+        title: `A very long conversation title ${index} ` + "x".repeat(60),
+        hasAnnotation: index % 2 === 0,
+        isSubagent: index % 3 === 0,
+      }),
+    );
+
+    const windowLimitOverrides: Record<string, number> = {};
+    for (let index = 0; index < 40; index += 1) {
+      windowLimitOverrides[`chat-${index}`] = 100_000 + index;
+    }
+
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          activePlannerSteps: [step(1000, 0)],
+          topHeavySteps: heavy,
+        }),
+        conversations,
+        settings: makeSettings({ windowLimitOverrides }),
+      }),
+    );
+
+    assert.equal(payload.topHeavySteps.length, 5);
+    assert.deepEqual(
+      payload.topHeavySteps.map((entry) => entry.tokens),
+      [1000, 999, 998, 997, 996],
+    );
+    assert.equal(payload.conversations.length, 15);
+    const active = payload.conversations.find((entry) => entry.id === "chat-1");
+    assert.equal(active?.generation, "gen3");
+    assert.equal(active?.model, "gemini-4-neon");
+    assert.equal(payload.conversations[0]?.hasAnnotation, true);
+
+    const serialized = JSON.stringify(payload);
+    assert.ok(Buffer.byteLength(serialized, "utf8") < 50 * 1024);
+    assert.equal(serialized.includes("A very long conversation title"), true);
+  });
+
+  it("keeps the pinned conversation even when it is not in the newest list", () => {
+    const pinned = makeEntry("old-pinned", { title: "Pinned chat" });
+    const payload = buildContextLensPayload(
+      makeInput({
+        conversation: pinned,
+        conversations: [makeEntry("newer-1"), makeEntry("newer-2")],
+        analysis: makeAnalysis({ activePlannerSteps: [step(100, 0)] }),
+        settings: makeSettings({ pinnedConversationId: "old-pinned" }),
+      }),
+    );
+
+    assert.equal(payload.conversations[0]?.id, "old-pinned");
+    assert.equal(payload.conversations.length, 3);
+  });
+});
+
+describe("revision fingerprint", () => {
+  const input = {
+    conversationId: "chat-1",
+    transcriptStat: { mtimeMs: 1000, size: 10 },
+    dbStat: null,
+    configFingerprint: "config-v1",
+    settings: makeSettings(),
+  };
+
+  it("is stable for identical inputs", () => {
+    assert.equal(computeRevision(input), computeRevision({ ...input }));
+  });
+
+  it("changes with the transcript, config or settings", () => {
+    const base = computeRevision(input);
+    assert.notEqual(
+      computeRevision({ ...input, transcriptStat: { mtimeMs: 1001, size: 10 } }),
+      base,
+    );
+    assert.notEqual(
+      computeRevision({ ...input, configFingerprint: "config-v2" }),
+      base,
+    );
+    assert.notEqual(
+      computeRevision({ ...input, settings: makeSettings({ language: "ru" }) }),
+      base,
+    );
+    assert.notEqual(
+      computeRevision({
+        ...input,
+        settings: makeSettings({ eagerMcpServers: ["context7"] }),
+      }),
+      base,
+    );
+  });
+});
