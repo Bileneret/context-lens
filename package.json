@@ -1,0 +1,33 @@
+{
+  "name": "context-lens",
+  "displayName": "Context Lens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Local context window breakdown and cache hit rate monitor for AI coding sessions.",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:server": "node scripts/build-server.mjs",
+    "build:ui": "vite build",
+    "build": "npm run build:server && npm run build:ui",
+    "test": "node --import tsx --test test/*.test.ts",
+    "package": "node scripts/package-zip.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

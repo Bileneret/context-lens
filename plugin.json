@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "context-lens",
+  "displayName": "Context Lens",
+  "description": "Local context window breakdown and cache hit rate monitor for AI coding sessions.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "logo": "assets/logo.svg"
+}
