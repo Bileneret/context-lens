@@ -1,0 +1,223 @@
+/**
+ * Header card: conversation identity, Dual Cap readout and the scale toggle.
+ *
+ * The primary readout always describes one explicit denominator, so the
+ * percentage can never be mistaken for the wrong cap:
+ *
+ * - `compaction` — `totalPromptTokens / effectiveLimitTokens` (the real
+ *   distance to the next `CHECKPOINT`);
+ * - `native` — `totalPromptTokens / nativeWindowTokens`.
+ *
+ * Unknown limits never produce a fabricated percentage: the readout falls back
+ * to the exact token count plus a note.
+ */
+
+import type { ContextLensPayload, Language } from "../../shared/types.ts";
+import {
+  accuracyBadge,
+  DASH,
+  formatPercent,
+  formatTokens,
+  limitSourceLabel,
+  remainingBeforeCompaction,
+  scaleLimit,
+  t,
+} from "../i18n.ts";
+import { el, setHidden, setPressed, setText } from "./dom.ts";
+
+/** Which cap the primary readout is measured against. */
+export type ScaleMode = "compaction" | "native";
+
+export type ContextHeaderView = {
+  scale: ScaleMode;
+};
+
+export type ContextHeader = {
+  element: HTMLElement;
+  update(payload: ContextLensPayload, locale: Language, view: ContextHeaderView): void;
+};
+
+export type ContextHeaderOptions = {
+  onScaleChange: (scale: ScaleMode) => void;
+};
+
+/** `true` when the two caps differ and a scale toggle is meaningful. */
+export function canSwitchScale(payload: ContextLensPayload): boolean {
+  return (
+    payload.nativeWindowTokens !== null &&
+    payload.effectiveLimitTokens !== null &&
+    payload.nativeWindowTokens > payload.effectiveLimitTokens
+  );
+}
+
+export function createContextHeader(options: ContextHeaderOptions): ContextHeader {
+  const title = el("h2", { className: "lens-header__title" });
+  const modelBadge = el("span", { className: "lens-badge lens-badge--neutral" });
+  const accuracy = el("span", { className: "lens-badge lens-badge--muted" });
+  const identity = el("div", {
+    className: "lens-header__identity",
+    children: [
+      title,
+      el("p", { className: "lens-header__badges", children: [modelBadge, accuracy] }),
+    ],
+  });
+
+  const compactionButton = el("button", {
+    className: "lens-segmented__button",
+    text: "",
+    attrs: { type: "button", "aria-pressed": "true" },
+  });
+  const nativeButton = el("button", {
+    className: "lens-segmented__button",
+    text: "",
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  const scaleGroup = el("div", {
+    className: "lens-segmented",
+    attrs: { role: "group" },
+    children: [compactionButton, nativeButton],
+  });
+
+  compactionButton.addEventListener("click", () => options.onScaleChange("compaction"));
+  nativeButton.addEventListener("click", () => options.onScaleChange("native"));
+
+  const usedText = el("span", { className: "lens-header__used", text: DASH });
+  const limitText = el("span", { className: "lens-header__limit", text: `/ ${DASH}` });
+  const percentText = el("span", { className: "lens-header__percent", text: `(${DASH})` });
+  const readout = el("p", {
+    className: "lens-header__readout",
+    children: [usedText, limitText, percentText],
+  });
+
+  const nativePill = el("span", { className: "lens-pill" });
+  const sourcePill = el("span", { className: "lens-pill lens-pill--quiet" });
+  const remainingPill = el("span", { className: "lens-pill lens-pill--accent" });
+  const outputText = el("span", { className: "lens-header__output" });
+  const secondary = el("p", {
+    className: "lens-header__secondary",
+    children: [remainingPill, nativePill, sourcePill, outputText],
+  });
+
+  const note = el("p", { className: "lens-header__note" });
+  setHidden(note, true);
+
+  const element = el("section", {
+    className: "lens-card lens-header",
+    attrs: { "aria-live": "polite" },
+    children: [
+      el("div", { className: "lens-header__top", children: [identity, scaleGroup] }),
+      readout,
+      secondary,
+      note,
+    ],
+  });
+
+  function update(
+    payload: ContextLensPayload,
+    locale: Language,
+    view: ContextHeaderView,
+  ): void {
+    const toggleAvailable = canSwitchScale(payload);
+    const activeScale: ScaleMode =
+      view.scale === "native" && toggleAvailable ? "native" : "compaction";
+
+    setText(compactionButton, t(locale, "header.scale.compaction"));
+    setText(nativeButton, t(locale, "header.scale.native"));
+    scaleGroup.setAttribute("aria-label", t(locale, "header.scale"));
+    setPressed(compactionButton, activeScale === "compaction");
+    setPressed(nativeButton, activeScale === "native");
+    setHidden(scaleGroup, !toggleAvailable);
+
+    setText(title, payload.conversation?.title ?? t(locale, "summary.title"));
+
+    const model = payload.conversation?.model;
+    setText(modelBadge, model ?? DASH);
+
+    const badge = accuracyBadge(locale, payload);
+    setText(accuracy, badge.label);
+    accuracy.className = `lens-badge lens-badge--${badge.tone}`;
+
+    const denominator = scaleLimit(payload, activeScale);
+    const total = payload.totalPromptTokens;
+
+    if (total === null) {
+      setText(usedText, DASH);
+      setText(limitText, `/ ${denominator === null ? DASH : formatTokens(denominator)}`);
+      setText(percentText, `(${DASH})`);
+    } else {
+      setText(usedText, formatTokens(total));
+      setText(limitText, `/ ${denominator === null ? DASH : formatTokens(denominator)}`);
+      setText(
+        percentText,
+        denominator !== null && denominator > 0
+          ? `(${formatPercent(total / denominator)})`
+          : `(${DASH})`,
+      );
+    }
+
+    const remaining = remainingBeforeCompaction(payload);
+    if (remaining === null) {
+      setHidden(remainingPill, true);
+    } else {
+      setHidden(remainingPill, false);
+      setText(remainingPill, t(locale, "header.remaining", {
+        tokens: formatTokens(remaining),
+      }));
+    }
+
+    if (payload.nativeWindowTokens === null) {
+      setHidden(nativePill, true);
+    } else {
+      setHidden(nativePill, false);
+      setText(
+        nativePill,
+        `${t(locale, "header.nativeWindow")}: ${formatTokens(payload.nativeWindowTokens)}`,
+      );
+    }
+
+    if (payload.effectiveLimitSource === "unknown") {
+      setHidden(sourcePill, true);
+    } else {
+      setHidden(sourcePill, false);
+      setText(sourcePill, limitSourceLabel(locale, payload.effectiveLimitSource));
+    }
+
+    if (payload.outputTokens === null) {
+      setHidden(outputText, true);
+    } else {
+      setHidden(outputText, false);
+      // `textContent` keeps the label as text; the value is numeric.
+      setText(
+        outputText,
+        `${t(locale, "header.output")}: ${formatTokens(payload.outputTokens)}`,
+      );
+    }
+
+    const notes: string[] = [];
+    if (payload.status === "empty") notes.push(t(locale, "state.empty.body"));
+    if (payload.status === "post_compaction") {
+      notes.push(t(locale, "state.postCompaction.body"));
+    }
+    if (payload.status === "no_tokens") notes.push(t(locale, "state.noTokens.body"));
+    if (payload.status === "partial") notes.push(t(locale, "state.partial.body"));
+    if (
+      payload.totalPromptTokens !== null &&
+      payload.effectiveLimitTokens === null &&
+      payload.status !== "post_compaction"
+    ) {
+      notes.push(
+        `${t(locale, "state.unknownLimit.title")}: ${t(locale, "state.unknownLimit.body")}`,
+      );
+    }
+
+    if (notes.length === 0) {
+      setHidden(note, true);
+      setText(note, "");
+    } else {
+      setHidden(note, false);
+      setText(note, notes.join(" · "));
+    }
+  }
+
+  return { element, update };
+}

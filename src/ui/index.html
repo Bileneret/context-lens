@@ -5,157 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>Context Lens</title>
-    <style>
-      :root {
-        --cl-bg: var(--color-background-primary, #ffffff);
-        --cl-bg-subtle: var(--color-background-secondary, #f6f7f9);
-        --cl-fg: var(--color-text-primary, #14161a);
-        --cl-fg-muted: var(--color-text-secondary, #5b6472);
-        --cl-border: var(--color-border-secondary, rgba(20, 22, 26, 0.12));
-        --cl-accent: #6366f1;
-        --cl-font: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-        --cl-mono: var(--font-mono, ui-monospace, SFMono-Regular, "Cascadia Code", monospace);
-        color-scheme: light dark;
-      }
-
-      :root[data-theme="dark"] {
-        --cl-bg: var(--color-background-primary, #101216);
-        --cl-bg-subtle: var(--color-background-secondary, #191c22);
-        --cl-fg: var(--color-text-primary, #eef1f6);
-        --cl-fg-muted: var(--color-text-secondary, #a4adbd);
-        --cl-border: var(--color-border-secondary, rgba(238, 241, 246, 0.14));
-      }
-
-      * {
-        box-sizing: border-box;
-      }
-
-      html,
-      body {
-        margin: 0;
-        padding: 0;
-        background: var(--cl-bg);
-        color: var(--cl-fg);
-        font-family: var(--cl-font);
-        font-size: 14px;
-        line-height: 1.45;
-      }
-
-      body {
-        padding: 14px;
-      }
-
-      .lens {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        max-width: 680px;
-      }
-
-      .lens__header {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-
-      .lens__mark {
-        flex: 0 0 auto;
-        width: 28px;
-        height: 28px;
-      }
-
-      .lens__title {
-        margin: 0;
-        font-size: 15px;
-        font-weight: 600;
-        letter-spacing: 0.01em;
-      }
-
-      .lens__status {
-        margin: 0;
-        font-size: 12px;
-        color: var(--cl-fg-muted);
-      }
-
-      .lens__body {
-        border: 1px solid var(--cl-border);
-        border-radius: 10px;
-        background: var(--cl-bg-subtle);
-        padding: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-
-      .lens__message {
-        margin: 0;
-        font-size: 13px;
-        color: var(--cl-fg);
-      }
-
-      .lens__meta {
-        display: grid;
-        grid-template-columns: max-content 1fr;
-        gap: 4px 12px;
-        margin: 0;
-        font-size: 12px;
-      }
-
-      .lens__meta dt {
-        color: var(--cl-fg-muted);
-      }
-
-      .lens__meta dd {
-        margin: 0;
-        font-family: var(--cl-mono);
-        font-size: 12px;
-        overflow-wrap: anywhere;
-      }
-
-      .lens__footer {
-        margin: 0;
-        font-size: 11px;
-        color: var(--cl-fg-muted);
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        * {
-          transition: none !important;
-        }
-      }
-    </style>
+    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="lens">
-      <header class="lens__header">
-        <svg class="lens__mark" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
-          <g fill="none" stroke="#6366F1" stroke-width="13" stroke-linecap="round">
+    <main class="lens" id="lens">
+      <header class="lens__masthead">
+        <svg
+          class="lens__mark"
+          viewBox="0 0 128 128"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <g fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round">
             <path d="M 64.00 18.00 A 46 46 0 0 1 106.02 45.29" opacity="1" />
             <path d="M 107.75 49.79 A 46 46 0 0 1 94.78 98.18" opacity="0.86" />
             <path d="M 91.04 101.21 A 46 46 0 0 1 41.00 103.84" opacity="0.72" />
             <path d="M 36.96 101.21 A 46 46 0 0 1 19.01 54.44" opacity="0.58" />
             <path d="M 20.25 49.79 A 46 46 0 0 1 59.19 18.25" opacity="0.44" />
           </g>
-          <circle cx="64" cy="64" r="19" fill="none" stroke="#6366F1" stroke-width="7" opacity="0.9" />
-          <circle cx="64" cy="64" r="6" fill="#6366F1" />
+          <circle cx="64" cy="64" r="19" fill="none" stroke="currentColor" stroke-width="7" opacity="0.9" />
+          <circle cx="64" cy="64" r="6" fill="currentColor" />
         </svg>
-        <div>
-          <h1 class="lens__title">Context Lens</h1>
-          <p class="lens__status" id="connection-status">Connecting…</p>
+        <div class="lens__brand">
+          <h1 class="lens__heading">Context Lens</h1>
+          <p class="lens__status" id="connection-status" role="status" aria-live="polite">
+            Connecting…
+          </p>
         </div>
       </header>
 
-      <section class="lens__body" aria-live="polite">
-        <p class="lens__message" id="message">Waiting for the host…</p>
-        <dl class="lens__meta">
-          <dt>Schema version</dt>
-          <dd id="schema-version">—</dd>
-          <dt>Payload status</dt>
-          <dd id="payload-status">—</dd>
-        </dl>
-      </section>
+      <p class="lens__banner" id="banner" role="status" aria-live="polite" hidden></p>
 
-      <p class="lens__footer">Scaffold build — context analysis is not wired up yet.</p>
+      <div class="lens__layout" id="layout">
+        <div class="lens__column lens__column--primary" id="primary-column"></div>
+        <div class="lens__column lens__column--secondary" id="secondary-column"></div>
+      </div>
+
+      <p class="lens__footer" id="footer"></p>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>
