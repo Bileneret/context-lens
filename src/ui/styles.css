@@ -534,14 +534,21 @@ body {
   display: grid;
   grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 3px;
+  /* Keep the dot grid a compact widget instead of a wall of squares; it is
+     centred so the bar above and the grid below share one visual axis.
+     The explicit width matters: a flex item with auto inline margins is not
+     stretched, and `1fr` columns inside it would collapse to zero. */
+  width: min(100%, 320px);
+  margin-inline: auto;
 }
 
 .lens-grid__cell {
   aspect-ratio: 1 / 1;
   border-radius: 2px;
-  background: transparent;
 }
 
+/* Category colours come from the shared `.lens-grid__cell--<id>` rules above;
+   free cells are the only ones that need their own background. */
 .lens-grid__cell--free {
   background: var(--cl-track);
 }
@@ -729,6 +736,199 @@ body {
   border-radius: 999px;
   background: var(--cl-accent);
   transition: width 220ms ease;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Controls and settings                                                      */
+/* -------------------------------------------------------------------------- */
+
+.lens-controls {
+  gap: 8px;
+}
+
+.lens-controls__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lens-controls__field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+
+.lens-controls__label {
+  font-size: 11px;
+  color: var(--cl-fg-muted);
+}
+
+.lens-controls__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lens-controls__notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--cl-accent);
+}
+
+.lens-controls__fallback {
+  width: 100%;
+  min-height: 92px;
+  padding: 8px;
+  border: 1px solid var(--cl-border);
+  border-radius: var(--cl-radius-sm);
+  background: var(--cl-bg);
+  color: var(--cl-fg);
+  font-family: var(--cl-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.lens-select,
+.lens-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--cl-border);
+  border-radius: var(--cl-radius-sm);
+  background: var(--cl-bg);
+  color: var(--cl-fg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.lens-select:disabled,
+.lens-input:disabled {
+  opacity: 0.55;
+}
+
+.lens-input[aria-invalid="true"] {
+  border-color: var(--cl-danger-fg);
+}
+
+.lens-input--wide {
+  flex: 1 1 160px;
+}
+
+.lens-button {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 4px 12px;
+  background: var(--cl-accent);
+  color: var(--cl-bg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lens-button--ghost {
+  background: transparent;
+  border-color: var(--cl-border);
+  color: var(--cl-fg);
+  font-weight: 500;
+}
+
+.lens-button[aria-pressed="true"] {
+  background: var(--cl-accent-soft);
+  border-color: var(--cl-border-strong);
+  color: var(--cl-accent);
+}
+
+.lens-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lens-settings {
+  border-top: 1px solid var(--cl-border);
+  padding-top: 8px;
+}
+
+.lens-settings__summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--cl-fg-muted);
+}
+
+.lens-settings__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+
+.lens-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.lens-settings__legend {
+  padding: 0;
+  font-size: 11px;
+  color: var(--cl-fg-muted);
+}
+
+.lens-settings__inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lens-settings__warning {
+  margin: 0;
+  padding: 6px 8px;
+  border-left: 3px solid var(--cl-warn-fg);
+  border-radius: 4px;
+  background: var(--cl-warn-bg);
+  color: var(--cl-warn-fg);
+  font-size: 11.5px;
+}
+
+.lens-settings__error {
+  margin: 0;
+  font-size: 11px;
+  color: var(--cl-danger-fg);
+}
+
+.lens-settings__hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--cl-fg-faint);
+}
+
+.lens-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.lens-check input {
+  accent-color: var(--cl-accent);
+}
+
+.lens-check__text {
+  min-width: 0;
 }
 
 /* -------------------------------------------------------------------------- */

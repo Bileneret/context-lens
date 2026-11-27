@@ -575,7 +575,7 @@ export function formatContextSummaryText(
           })}`
         : "";
     lines.push(
-      `${t(locale, "compaction.title")}: ${t(locale, "compaction.count", { count: payload.compaction.count })}${saved}`,
+      `${t(locale, "compaction.count", { count: payload.compaction.count })}${saved}`,
     );
   }
 

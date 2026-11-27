@@ -1,0 +1,511 @@
+/**
+ * Controls: conversation selector, Pin, manual actions and the settings drawer.
+ *
+ * Everything here is a thin view over callback props — the polling loop, the
+ * clipboard fallback and the `save_lens_settings` round-trips live in
+ * `main.ts`, so this module stays about markup, labels and input validation.
+ *
+ * The settings drawer persists on change (Antigravity never sends
+ * `ui/resource-teardown`, so nothing can be flushed at close time); limit
+ * fields therefore have explicit Apply/Clear buttons and reject anything that
+ * is not a positive integer before calling back.
+ */
+
+import type {
+  ContextLensPayload,
+  Language,
+  LensSettingsPatch,
+  SurfaceSettings,
+} from "../../shared/types.ts";
+import { DASH, t } from "../i18n.ts";
+import { el, setHidden, setPressed, setText } from "./dom.ts";
+
+export type ControlsBarView = {
+  /** User-paused auto polling. */
+  paused: boolean;
+  /** Host supports `callServerTool` (refresh/poll/save). */
+  canRefresh: boolean;
+  /** Host supports `updateModelContext`. */
+  canAttach: boolean;
+  /** A request is currently in flight. */
+  busy: boolean;
+  /** The last save changed a surface, so a server restart is required. */
+  restartRequired: boolean;
+};
+
+export type ControlsBarOptions = {
+  onSelectConversation: (conversationId: string) => void;
+  onTogglePin: () => void;
+  onRefresh: () => void;
+  onTogglePause: () => void;
+  onCopy: () => void;
+  onAttach: () => void;
+  onSaveSettings: (patch: LensSettingsPatch) => void;
+};
+
+export type ControlsBar = {
+  element: HTMLElement;
+  update(payload: ContextLensPayload, locale: Language, view: ControlsBarView): void;
+  /** Shows (or clears with `null`) the transient status line. */
+  showNotice(text: string | null): void;
+  /** Shows a readonly textarea with the report for manual copying. */
+  showFallbackText(text: string | null): void;
+};
+
+const SURFACE_KEYS: ReadonlyArray<keyof SurfaceSettings> = ["auxPane", "global", "inline"];
+
+/** Parses a positive integer, or returns `null` for invalid input. */
+export function readPositiveInteger(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** Splits the comma-separated Eager server field into trimmed names. */
+export function parseEagerServers(value: string): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const part of value.split(",")) {
+    const name = part.trim();
+    if (name.length === 0 || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+function createButton(label: string, extraClass = ""): HTMLButtonElement {
+  return el("button", {
+    className: `lens-button${extraClass ? ` ${extraClass}` : ""}`,
+    text: label,
+    attrs: { type: "button" },
+  });
+}
+
+export function createControlsBar(options: ControlsBarOptions): ControlsBar {
+  /* ---------------------------------------------------------------- actions */
+
+  const select = el("select", { className: "lens-select" });
+  select.addEventListener("change", () => {
+    const value = select.value;
+    if (value.length > 0) options.onSelectConversation(value);
+  });
+
+  const pinButton = createButton("", "lens-button--ghost");
+  pinButton.addEventListener("click", () => options.onTogglePin());
+
+  const refreshButton = createButton("");
+  refreshButton.addEventListener("click", () => options.onRefresh());
+
+  const pauseButton = createButton("", "lens-button--ghost");
+  pauseButton.addEventListener("click", () => options.onTogglePause());
+
+  const copyButton = createButton("", "lens-button--ghost");
+  copyButton.addEventListener("click", () => options.onCopy());
+
+  const attachButton = createButton("");
+  setHidden(attachButton, true);
+  attachButton.addEventListener("click", () => options.onAttach());
+
+  const notice = el("p", {
+    className: "lens-controls__notice",
+    attrs: { role: "status", "aria-live": "polite" },
+  });
+  setHidden(notice, true);
+
+  const fallback = el("textarea", {
+    className: "lens-controls__fallback",
+    attrs: { readonly: true, rows: 6, "aria-label": "Context report" },
+  });
+  setHidden(fallback, true);
+
+  const conversationLabel = el("span", { className: "lens-controls__label" });
+  const controlsRow = el("div", {
+    className: "lens-controls__row",
+    children: [
+      // The span inside the `<label>` names the native select.
+      el("label", {
+        className: "lens-controls__field",
+        children: [conversationLabel, select],
+      }),
+      pinButton,
+    ],
+  });
+
+  const actionsRow = el("div", {
+    className: "lens-controls__actions",
+    children: [refreshButton, pauseButton, copyButton, attachButton],
+  });
+
+  /* --------------------------------------------------------------- settings */
+
+  const languageEn = el("button", {
+    className: "lens-segmented__button",
+    text: "EN",
+    attrs: { type: "button", "aria-pressed": "true" },
+  });
+  const languageRu = el("button", {
+    className: "lens-segmented__button",
+    text: "RU",
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  languageEn.addEventListener("click", () => options.onSaveSettings({ language: "en" }));
+  languageRu.addEventListener("click", () => options.onSaveSettings({ language: "ru" }));
+
+  const languageLegend = el("legend", { className: "lens-settings__legend" });
+  const languageGroup = el("fieldset", {
+    className: "lens-settings__group",
+    children: [
+      languageLegend,
+      el("div", {
+        className: "lens-segmented lens-segmented--compact",
+        attrs: { role: "group" },
+        children: [languageEn, languageRu],
+      }),
+    ],
+  });
+
+  const surfaceInputs = new Map<keyof SurfaceSettings, HTMLInputElement>();
+  const surfaceLabels = new Map<keyof SurfaceSettings, HTMLElement>();
+  const surfaceItems: HTMLElement[] = [];
+
+  for (const key of SURFACE_KEYS) {
+    const input = el("input", {
+      attrs: { type: "checkbox" },
+    });
+    input.addEventListener("change", () => {
+      options.onSaveSettings({ surfaces: { [key]: input.checked } });
+    });
+    const text = el("span", { className: "lens-check__text" });
+    surfaceInputs.set(key, input);
+    surfaceLabels.set(key, text);
+    surfaceItems.push(
+      el("label", { className: "lens-check", children: [input, text] }),
+    );
+  }
+
+  const surfacesLegend = el("legend", { className: "lens-settings__legend" });
+  const surfacesGroup = el("fieldset", {
+    className: "lens-settings__group",
+    children: [surfacesLegend, ...surfaceItems],
+  });
+
+  const restartWarning = el("p", { className: "lens-settings__warning" });
+  setHidden(restartWarning, true);
+
+  /* Limit fields ---------------------------------------------------------- */
+
+  type LimitField = {
+    group: HTMLElement;
+    input: HTMLInputElement;
+    apply: HTMLButtonElement;
+    clear: HTMLButtonElement;
+    error: HTMLElement;
+    legend: HTMLElement;
+  };
+
+  function createLimitField(onValue: (value: number | null) => void): LimitField {
+    const input = el("input", {
+      className: "lens-input",
+      attrs: { type: "number", min: "1", step: "1000", inputmode: "numeric" },
+    });
+    const apply = createButton("");
+    const clear = createButton("", "lens-button--ghost");
+    const error = el("p", { className: "lens-settings__error" });
+    setHidden(error, true);
+
+    const legend = el("legend", { className: "lens-settings__legend" });
+
+    apply.addEventListener("click", () => {
+      const value = readPositiveInteger(input.value);
+      if (value === null) {
+        setHidden(error, false);
+        input.setAttribute("aria-invalid", "true");
+        return;
+      }
+      setHidden(error, true);
+      input.removeAttribute("aria-invalid");
+      onValue(value);
+    });
+
+    clear.addEventListener("click", () => {
+      setHidden(error, true);
+      input.removeAttribute("aria-invalid");
+      onValue(null);
+    });
+
+    const group = el("fieldset", {
+      className: "lens-settings__group",
+      children: [
+        legend,
+        el("div", {
+          className: "lens-settings__inline",
+          children: [input, apply, clear],
+        }),
+        error,
+      ],
+    });
+
+    return { group, input, apply, clear, error, legend };
+  }
+
+  const conversationLimit = createLimitField((value) => {
+    const id = activeConversationId;
+    if (id === null) return;
+    options.onSaveSettings({
+      windowLimitOverrides: { [id]: value },
+    });
+  });
+
+  const modelLimit = createLimitField((value) => {
+    const model = activeModel;
+    if (model === null) return;
+    options.onSaveSettings({ modelWindowOverrides: { [model]: value } });
+  });
+
+  /* Eager servers --------------------------------------------------------- */
+
+  const eagerInput = el("input", {
+    className: "lens-input lens-input--wide",
+    attrs: { type: "text", spellcheck: "false", autocomplete: "off" },
+  });
+  const eagerApply = createButton("");
+  eagerApply.addEventListener("click", () => {
+    options.onSaveSettings({ eagerMcpServers: parseEagerServers(eagerInput.value) });
+  });
+
+  const eagerLegend = el("legend", { className: "lens-settings__legend" });
+  const eagerHint = el("p", { className: "lens-settings__hint" });
+  const eagerGroup = el("fieldset", {
+    className: "lens-settings__group",
+    children: [
+      eagerLegend,
+      el("div", {
+        className: "lens-settings__inline",
+        children: [eagerInput, eagerApply],
+      }),
+      eagerHint,
+    ],
+  });
+
+  const settingsSummary = el("summary", { className: "lens-settings__summary" });
+  const settings = el("details", {
+    className: "lens-settings",
+    children: [
+      settingsSummary,
+      el("div", {
+        className: "lens-settings__body",
+        children: [
+          languageGroup,
+          surfacesGroup,
+          restartWarning,
+          conversationLimit.group,
+          modelLimit.group,
+          eagerGroup,
+        ],
+      }),
+    ],
+  });
+
+  const element = el("section", {
+    className: "lens-card lens-controls",
+    children: [controlsRow, actionsRow, notice, fallback, settings],
+  });
+
+  /* ----------------------------------------------------------------- update */
+
+  let activeConversationId: string | null = null;
+  let activeModel: string | null = null;
+
+  let selectSignature = "";
+
+  function updateSelect(payload: ContextLensPayload, locale: Language): void {
+    const currentId = payload.conversation?.id ?? "";
+    const entries = payload.conversations.slice(0, 15);
+    const known = entries.some((entry) => entry.id === currentId);
+
+    // Rebuilding the <select> on every poll would close an open dropdown and
+    // drop focus; only touch the DOM when the option set really changed.
+    const signature = [
+      locale,
+      currentId,
+      known ? "1" : "0",
+      payload.conversation?.isSubagent === true ? "1" : "0",
+      entries.map((entry) => `${entry.id}:${entry.title}:${entry.isSubagent ? 1 : 0}`).join(","),
+    ].join("|");
+
+    if (signature === selectSignature) {
+      select.value = currentId;
+      return;
+    }
+    selectSignature = signature;
+
+    select.replaceChildren();
+    for (const entry of entries) {
+      const marker = entry.isSubagent ? ` ${t(locale, "controls.subagent")}` : "";
+      select.append(
+        el("option", {
+          text: `${entry.title}${marker}`,
+          attrs: { value: entry.id },
+        }),
+      );
+    }
+
+    if (currentId.length > 0 && !known) {
+      const marker =
+        payload.conversation?.isSubagent === true
+          ? ` ${t(locale, "controls.subagent")}`
+          : "";
+      select.append(
+        el("option", {
+          text: `${payload.conversation?.title ?? DASH}${marker}`,
+          attrs: { value: currentId },
+        }),
+      );
+    }
+
+    select.value = currentId;
+  }
+
+  function setValueWhenIdle(input: HTMLInputElement, value: string): void {
+    if (document.activeElement !== input) input.value = value;
+  }
+
+  function update(
+    payload: ContextLensPayload,
+    locale: Language,
+    view: ControlsBarView,
+  ): void {
+    activeConversationId = payload.conversation?.id ?? null;
+    activeModel = payload.conversation?.model ?? null;
+
+    setText(conversationLabel, t(locale, "controls.conversation"));
+    updateSelect(payload, locale);
+
+    const pinnedId = payload.settings.pinnedConversationId;
+    const isPinned = pinnedId !== null && pinnedId === activeConversationId;
+    setText(pinButton, isPinned ? t(locale, "controls.unpin") : t(locale, "controls.pin"));
+    setPressed(pinButton, isPinned);
+    pinButton.disabled = activeConversationId === null;
+
+    setText(refreshButton, t(locale, "controls.refresh"));
+    // Polling runs every few seconds; disabling Refresh while a request is in
+    // flight would make the button flicker. `poll()` already coalesces manual
+    // refreshes, so only the capability gates the button.
+    refreshButton.disabled = !view.canRefresh;
+    setHidden(refreshButton, !view.canRefresh);
+    element.setAttribute("aria-busy", view.busy ? "true" : "false");
+
+    setText(pauseButton, view.paused ? t(locale, "controls.resume") : t(locale, "controls.pause"));
+    setPressed(pauseButton, view.paused);
+    pauseButton.disabled = !view.canRefresh;
+    setHidden(pauseButton, !view.canRefresh);
+
+    setText(copyButton, t(locale, "controls.copy"));
+    copyButton.disabled = payload.conversation === null;
+    fallback.setAttribute("aria-label", t(locale, "controls.copy"));
+
+    // The killer MCP App feature is strictly gated: `global` has no
+    // `updateModelContext` capability, so the button disappears there.
+    setText(attachButton, t(locale, "controls.attach"));
+    setHidden(attachButton, !view.canAttach);
+    attachButton.disabled = payload.conversation === null;
+
+    setText(settingsSummary, t(locale, "controls.settings"));
+    setText(languageLegend, t(locale, "controls.language"));
+    setPressed(languageEn, locale === "en");
+    setPressed(languageRu, locale === "ru");
+
+    setText(surfacesLegend, t(locale, "controls.surfaces"));
+    setText(surfaceLabels.get("auxPane") ?? null, t(locale, "controls.surface.auxPane"));
+    setText(surfaceLabels.get("global") ?? null, t(locale, "controls.surface.global"));
+    setText(surfaceLabels.get("inline") ?? null, t(locale, "controls.surface.inline"));
+    for (const key of SURFACE_KEYS) {
+      const input = surfaceInputs.get(key);
+      if (input) input.checked = payload.settings.surfaces[key];
+    }
+
+    setText(restartWarning, t(locale, "controls.restartRequired"));
+    setHidden(restartWarning, !view.restartRequired);
+
+    setText(conversationLimit.legend, t(locale, "controls.conversationLimit"));
+    setText(conversationLimit.apply, t(locale, "controls.apply"));
+    setText(conversationLimit.clear, t(locale, "controls.clear"));
+    setText(conversationLimit.error, t(locale, "controls.invalidLimit"));
+    const conversationOverride =
+      activeConversationId === null
+        ? null
+        : payload.settings.windowLimitOverrides[activeConversationId] ?? null;
+    conversationLimit.input.placeholder =
+      payload.effectiveLimitTokens === null
+        ? DASH
+        : String(payload.effectiveLimitTokens);
+    setValueWhenIdle(
+      conversationLimit.input,
+      conversationOverride === null ? "" : String(conversationOverride),
+    );
+    conversationLimit.input.disabled = activeConversationId === null;
+    conversationLimit.apply.disabled = activeConversationId === null;
+    conversationLimit.clear.disabled = activeConversationId === null;
+
+    setText(modelLimit.legend, t(locale, "controls.modelLimit"));
+    setText(modelLimit.apply, t(locale, "controls.apply"));
+    setText(modelLimit.clear, t(locale, "controls.clear"));
+    setText(modelLimit.error, t(locale, "controls.invalidLimit"));
+    const modelOverride =
+      activeModel === null ? null : payload.settings.modelWindowOverrides[activeModel] ?? null;
+    modelLimit.input.placeholder =
+      payload.nativeWindowTokens === null ? DASH : String(payload.nativeWindowTokens);
+    setValueWhenIdle(
+      modelLimit.input,
+      modelOverride === null ? "" : String(modelOverride),
+    );
+    modelLimit.input.disabled = activeModel === null;
+    modelLimit.apply.disabled = activeModel === null;
+    modelLimit.clear.disabled = activeModel === null;
+
+    setText(eagerLegend, t(locale, "controls.eagerServers"));
+    setText(eagerApply, t(locale, "controls.apply"));
+    setText(eagerHint, t(locale, "controls.eagerHint"));
+    setValueWhenIdle(eagerInput, payload.settings.eagerMcpServers.join(", "));
+  }
+
+  let noticeTimer: number | null = null;
+
+  function showNotice(text: string | null): void {
+    if (noticeTimer !== null) {
+      window.clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+
+    if (text === null || text.length === 0) {
+      setText(notice, "");
+      setHidden(notice, true);
+      return;
+    }
+
+    setText(notice, text);
+    setHidden(notice, false);
+    noticeTimer = window.setTimeout(() => {
+      noticeTimer = null;
+      setText(notice, "");
+      setHidden(notice, true);
+    }, 4000);
+  }
+
+  function showFallbackText(text: string | null): void {
+    if (text === null || text.length === 0) {
+      fallback.value = "";
+      setHidden(fallback, true);
+      return;
+    }
+
+    fallback.value = text;
+    setHidden(fallback, false);
+    fallback.focus();
+    fallback.select();
+  }
+
+  return { element, update, showNotice, showFallbackText };
+}
