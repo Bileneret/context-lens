@@ -215,12 +215,16 @@ Antigravity branding.
 
 ## Screenshots
 
-Drop Light and Dark captures of the side pane (and the global dashboard) here after the
-live E2E pass:
+Synthetic captures with sample English data (no conversation text). The auxiliary pane in
+Light (10×10 grid) and Dark (stacked bar), followed by the full-width global dashboard.
 
-| Light | Dark |
+| Light — 10×10 grid | Dark — stacked bar |
 | :---: | :---: |
-| _screenshot placeholder_ | _screenshot placeholder_ |
+| ![Context Lens side pane, light theme, grid view](assets/preview-light.png) | ![Context Lens side pane, dark theme, bar view](assets/preview-dark.png) |
+
+Global dashboard (Dark, two-column layout):
+
+![Context Lens global dashboard, dark theme](assets/preview-global-dark.png)
 
 ---
 
