@@ -38,11 +38,24 @@ export type ConversationEntry = {
   transcriptPath: string;
   /** Annotation file path, or `null` when the sidecar is absent. */
   annotationPath: string | null;
+  /** `true` when `annotations/<id>.pbtxt` exists. */
+  hasAnnotation: boolean;
+  /** Background agent / worktree conversation that must never be followed automatically. */
+  isSubagent: boolean;
 };
 
 export type DiscoverOptions = {
   /** Keep only the freshest N conversations. */
   limit?: number;
+};
+
+export type ResolveActiveOptions = {
+  /** Explicit conversation requested by the tool caller. */
+  conversationId?: string | null;
+  /** Conversation pinned by the user in the UI. */
+  pinnedConversationId?: string | null;
+  /** Override for `process.env.ANTIGRAVITY_CONVERSATION_ID` (tests). */
+  envConversationId?: string | null;
 };
 
 const TITLE_FIELDS = ["title"] as const;
@@ -235,14 +248,69 @@ export function parseAnnotationPbtxt(content: string): AnnotationData {
   return { title, lastUserViewMs };
 }
 
+type AnnotationCacheEntry = {
+  mtimeMs: number;
+  size: number;
+  exists: boolean;
+  data: AnnotationData | null;
+};
+
+/**
+ * Per-file annotation cache keyed by `(mtimeMs, size)`.
+ *
+ * A refresh previously re-read and re-parsed every `annotations/*.pbtxt` file
+ * (17–37 ms of synchronous I/O on a real profile); now unchanged files only
+ * cost one `stat` apiece.
+ */
+const annotationCache = new Map<string, AnnotationCacheEntry>();
+
+/** Clears the annotation cache (mainly for tests and explicit refreshes). */
+export function clearDiscoveryCache(): void {
+  annotationCache.clear();
+}
+
 function readAnnotation(file: string): { exists: boolean; data: AnnotationData | null } {
+  let stats;
+  try {
+    stats = statSync(file);
+  } catch {
+    annotationCache.delete(file);
+    return { exists: false, data: null };
+  }
+  if (!stats.isFile()) {
+    annotationCache.delete(file);
+    return { exists: false, data: null };
+  }
+
+  const cached = annotationCache.get(file);
+  if (cached && cached.exists && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    return { exists: true, data: cached.data };
+  }
+
   let content: string;
   try {
     content = readFileSync(file, "utf8");
   } catch {
+    annotationCache.delete(file);
     return { exists: false, data: null };
   }
-  return { exists: true, data: parseAnnotationPbtxt(content) };
+
+  const data = parseAnnotationPbtxt(content);
+  annotationCache.set(file, {
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    exists: true,
+    data,
+  });
+  return { exists: true, data };
+}
+
+/** Titles that identify background agents / worktrees. */
+const SUBAGENT_TITLE_MARKERS = /(?:worktree|swarm|subagent|sub-agent)/i;
+
+/** `true` when a conversation is a background agent or worktree. */
+export function isSubagentConversation(hasAnnotation: boolean, title: string): boolean {
+  return !hasAnnotation || SUBAGENT_TITLE_MARKERS.test(title);
 }
 
 /** ISO-8601 with a safe fallback: a corrupt timestamp must never throw. */
@@ -269,6 +337,7 @@ function buildEntry(
 
   const lastUserViewMs = annotation.data?.lastUserViewMs ?? null;
   const activityMs = Math.max(lastUserViewMs ?? 0, transcriptMtimeMs);
+  const hasAnnotation = annotation.exists;
 
   return {
     id: conversationId,
@@ -277,7 +346,9 @@ function buildEntry(
     transcriptMtimeMs,
     updatedAt: toIsoString(activityMs, transcriptMtimeMs),
     transcriptPath: transcriptPath(paths, conversationId),
-    annotationPath: annotation.exists ? annotationFile : null,
+    annotationPath: hasAnnotation ? annotationFile : null,
+    hasAnnotation,
+    isSubagent: isSubagentConversation(hasAnnotation, title),
   };
 }
 
@@ -354,19 +425,37 @@ export function discoverConversations(
 /**
  * Picks the conversation the UI should show.
  *
- * An explicit, safe id with an existing transcript wins; otherwise the most
- * recently active conversation is used.
+ * Priority: explicit tool argument → user-pinned conversation →
+ * `ANTIGRAVITY_CONVERSATION_ID` → newest non-subagent conversation. If only
+ * unannotated (background) conversations exist, the newest one is returned so
+ * the panel is never empty.
  */
 export function resolveActiveConversation(
   paths: GeminiPaths,
-  explicitId?: string | null,
+  options: ResolveActiveOptions = {},
 ): ConversationEntry | null {
-  if (typeof explicitId === "string" && isSafeConversationId(explicitId)) {
-    const requested = describeConversation(paths, explicitId);
+  const explicit = options.conversationId;
+  if (typeof explicit === "string" && isSafeConversationId(explicit)) {
+    const requested = describeConversation(paths, explicit);
     if (requested) return requested;
   }
 
-  const [newest] = discoverConversations(paths, { limit: 1 });
-  return newest ?? null;
+  const pinned = options.pinnedConversationId;
+  if (typeof pinned === "string" && isSafeConversationId(pinned)) {
+    const requested = describeConversation(paths, pinned);
+    if (requested) return requested;
+  }
+
+  const environment =
+    typeof options.envConversationId === "string"
+      ? options.envConversationId
+      : process.env.ANTIGRAVITY_CONVERSATION_ID;
+  if (typeof environment === "string" && isSafeConversationId(environment)) {
+    const requested = describeConversation(paths, environment);
+    if (requested) return requested;
+  }
+
+  const entries = discoverConversations(paths);
+  return entries.find((entry) => !entry.isSubagent) ?? entries[0] ?? null;
 }
 

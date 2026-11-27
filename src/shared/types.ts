@@ -31,6 +31,23 @@ export type LensSettings = {
   modelWindowOverrides: Record<string, number>;
   /** MCP servers whose full tool schemas are counted as eager-loaded. */
   eagerMcpServers: string[];
+  /** Conversation the user pinned in the UI; auto-follow is disabled meanwhile. */
+  pinnedConversationId: string | null;
+};
+
+/**
+ * Partial settings update.
+ *
+ * `null` (or `0`) in a limit override map deletes that entry, which is the only
+ * way to remove an override saved by an earlier session.
+ */
+export type LensSettingsPatch = {
+  language?: Language;
+  surfaces?: Partial<SurfaceSettings>;
+  windowLimitOverrides?: Record<string, number | null>;
+  modelWindowOverrides?: Record<string, number | null>;
+  eagerMcpServers?: string[];
+  pinnedConversationId?: string | null;
 };
 
 /** Recursively makes every property and array element read-only. */
@@ -52,6 +69,7 @@ export const DEFAULT_LENS_SETTINGS: DeepReadonly<LensSettings> = Object.freeze({
   windowLimitOverrides: Object.freeze({}),
   modelWindowOverrides: Object.freeze({}),
   eagerMcpServers: Object.freeze([]),
+  pinnedConversationId: null,
 });
 
 /** Shape of the locally stored session log that produced the numbers. */
@@ -94,6 +112,10 @@ export type ConversationSummary = {
   updatedAt: string;
   generation: TranscriptGeneration;
   model: string | null;
+  /** `true` when `annotations/<id>.pbtxt` exists. */
+  hasAnnotation: boolean;
+  /** `true` for background agents / worktrees that must not be auto-followed. */
+  isSubagent: boolean;
 };
 
 /** Overall state of the payload. */
@@ -102,7 +124,56 @@ export type ContextLensStatus =
   | "no_tokens"
   | "partial"
   | "empty"
+  | "post_compaction"
   | "scaffold";
+
+/** Where the category numbers came from. */
+export type BreakdownSource = "exact_db" | "estimated" | "none";
+
+/** Which source supplied the effective compaction limit. */
+export type EffectiveLimitSource =
+  | "conversation_override"
+  | "db_request_budget"
+  | "db_checkpointer"
+  | "model_override"
+  | "builtin"
+  | "unknown";
+
+/** Dual Cap: native model window plus the effective compaction threshold. */
+export type DualCapLimits = {
+  /** Compaction budget used as the denominator of `usedFraction`. */
+  effectiveLimitTokens: number | null;
+  effectiveLimitSource: EffectiveLimitSource;
+  /** Model's native context window (for the secondary scale). */
+  nativeWindowTokens: number | null;
+};
+
+/** Savings produced by `CHECKPOINT` compaction events. */
+export type CompactionStats = {
+  count: number;
+  lastBeforeTokens: number | null;
+  lastAfterTokens: number | null;
+  lastSavedTokens: number | null;
+  totalSavedTokens: number;
+};
+
+/** Kinds of entries that may appear in the Top-5 heaviest steps list. */
+export type TopHeavyStepKind =
+  | "user"
+  | "assistant"
+  | "tool_call"
+  | "tool_result"
+  | "checkpoint";
+
+/** Compact, redacted description of one heavy step (never raw text). */
+export type TopHeavyStep = {
+  stepIndex: number;
+  kind: TopHeavyStepKind;
+  /** Redacted label: tool name, file basename, or a generic kind label. */
+  label: string;
+  tokens: number;
+  estimated: boolean;
+};
 
 /** Everything the view needs to render a single snapshot. */
 export type ContextLensPayload = {
@@ -113,15 +184,41 @@ export type ContextLensPayload = {
   conversation: ConversationSummary | null;
   /** `input_tokens + cache_read_tokens` of the newest request. */
   totalPromptTokens: number | null;
-  /** Model window size, or `null` when it cannot be determined honestly. */
+  /** `effectiveLimitTokens ?? nativeWindowTokens` (kept for compatibility). */
   contextWindowTokens: number | null;
-  /** `totalPromptTokens / contextWindowTokens`, or `null`. */
+  /** `totalPromptTokens / effectiveLimitTokens`, or `null`. */
   usedFraction: number | null;
   generation: TranscriptGeneration;
   categories: BreakdownCategory[];
   cache: CacheMetrics;
   /** Human-readable, non-fatal notes (partial data, missing model, ...). */
   warnings: string[];
+  /** Compaction budget: the primary denominator of `usedFraction`. */
+  effectiveLimitTokens: number | null;
+  effectiveLimitSource: EffectiveLimitSource;
+  /** Native context window of the model. */
+  nativeWindowTokens: number | null;
+  /** `output_tokens` of the newest request. */
+  outputTokens: number | null;
+  breakdownSource: BreakdownSource;
+  compaction: CompactionStats;
+  /** Up to five heaviest steps of the active window (redacted labels). */
+  topHeavySteps: TopHeavyStep[];
+  /** Up to 15 newest conversations for the selector. */
+  conversations: ConversationSummary[];
+  settings: LensSettings;
+  /** Stable fingerprint used by `refresh_context_lens` to skip recomputation. */
+  revision: string;
+  /** Present only on the lightweight "nothing changed" response. */
+  unchanged?: boolean;
+};
+
+/** Lightweight reply when `lastRevision` still matches. */
+export type ContextLensUnchanged = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  unchanged: true;
+  revision: string;
+  generatedAt: string;
 };
 
 /** The single MCP App resource that backs every surface. */

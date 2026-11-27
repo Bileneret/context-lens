@@ -131,11 +131,15 @@ describe("discoverConversations", () => {
     const [beta, alpha, gamma] = entries;
     assert.equal(beta.title, "Conversation beta-2-c");
     assert.equal(beta.annotationPath, null);
+    assert.equal(beta.hasAnnotation, false);
+    assert.equal(beta.isSubagent, true);
     assert.equal(beta.lastUserViewMs, null);
     assert.equal(beta.updatedAt, new Date(1_700_000_200_000).toISOString());
 
     assert.equal(alpha.title, "Alpha with [redacted]");
     assert.equal(alpha.lastUserViewMs, 1_700_000_100_000);
+    assert.equal(alpha.hasAnnotation, true);
+    assert.equal(alpha.isSubagent, false);
     assert.equal(alpha.updatedAt, new Date(1_700_000_100_000).toISOString());
     assert.deepEqual(alpha.annotationPath, annotationPath(paths, "alpha-1"));
 
@@ -166,13 +170,13 @@ describe("discoverConversations", () => {
     writeTranscript(paths, "alpha-1", 1_650_000_000_000);
     writeTranscript(paths, "beta-2-conversation", 1_700_000_000_000);
 
-    const explicit = resolveActiveConversation(paths, "alpha-1");
+    const explicit = resolveActiveConversation(paths, { conversationId: "alpha-1" });
     assert.equal(explicit?.id, "alpha-1");
 
-    const missing = resolveActiveConversation(paths, "missing-id");
+    const missing = resolveActiveConversation(paths, { conversationId: "missing-id" });
     assert.equal(missing?.id, "beta-2-conversation");
 
-    const unsafe = resolveActiveConversation(paths, "../alpha-1");
+    const unsafe = resolveActiveConversation(paths, { conversationId: "../alpha-1" });
     assert.equal(unsafe?.id, "beta-2-conversation");
 
     assert.equal(describeConversation(paths, "alpha-1")?.id, "alpha-1");
@@ -234,5 +238,83 @@ describe("discoverConversations", () => {
     assert.equal(entries[0].lastUserViewMs, null);
     assert.equal(entries[0].updatedAt, new Date(1_700_000_000_000).toISOString());
     assert.equal(resolveActiveConversation(paths)?.id, "broken-time");
+  });
+
+  it("refreshes cached annotations when the file changes", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "cached-chat", 1_700_000_000_000);
+    writeAnnotation(paths, "cached-chat", 'title:"first title"');
+
+    assert.equal(discoverConversations(paths)[0]?.title, "first title");
+
+    writeAnnotation(paths, "cached-chat", 'title:"second title with more text"');
+    assert.equal(discoverConversations(paths)[0]?.title, "second title with more text");
+  });
+});
+
+describe("active conversation priority", () => {
+  it("prefers an annotated main chat over a newer background agent", () => {
+    const { paths } = makePaths();
+
+    writeTranscript(paths, "main-chat", 1_650_000_000_000);
+    writeAnnotation(paths, "main-chat", 'title:"Main chat"');
+
+    writeTranscript(paths, "background-worker", 1_700_000_000_000);
+
+    const entries = discoverConversations(paths);
+    assert.deepEqual(entries.map((entry) => entry.id), ["background-worker", "main-chat"]);
+    assert.equal(entries[0]?.isSubagent, true);
+
+    // Auto-follow skips the newer background agent.
+    assert.equal(resolveActiveConversation(paths)?.id, "main-chat");
+  });
+
+  it("honours the pinned chat, then ANTIGRAVITY_CONVERSATION_ID", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "chat-a", 1_700_000_000_000);
+    writeTranscript(paths, "chat-b", 1_650_000_000_000);
+    writeTranscript(paths, "chat-c", 1_600_000_000_000);
+    for (const id of ["chat-a", "chat-b", "chat-c"]) {
+      writeAnnotation(paths, id, `title:"${id}"`);
+    }
+
+    assert.equal(
+      resolveActiveConversation(paths, { pinnedConversationId: "chat-b" })?.id,
+      "chat-b",
+    );
+    assert.equal(
+      resolveActiveConversation(paths, { envConversationId: "chat-c" })?.id,
+      "chat-c",
+    );
+    // Explicit still beats the pin.
+    assert.equal(
+      resolveActiveConversation(paths, {
+        conversationId: "chat-a",
+        pinnedConversationId: "chat-b",
+      })?.id,
+      "chat-a",
+    );
+    // A pin that points at a deleted conversation falls through.
+    assert.equal(
+      resolveActiveConversation(paths, { pinnedConversationId: "missing" })?.id,
+      "chat-a",
+    );
+  });
+
+  it("treats worktree and swarm titles as subagents", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "worktree-chat", 1_700_000_000_000);
+    writeAnnotation(paths, "worktree-chat", 'title:"Fix tests in a worktree"');
+    writeTranscript(paths, "swarm-chat", 1_690_000_000_000);
+    writeAnnotation(paths, "swarm-chat", 'title:"Swarm worker 3"');
+    writeTranscript(paths, "normal-chat", 1_600_000_000_000);
+    writeAnnotation(paths, "normal-chat", 'title:"Regular conversation"');
+
+    const entries = discoverConversations(paths);
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    assert.equal(byId.get("worktree-chat")?.isSubagent, true);
+    assert.equal(byId.get("swarm-chat")?.isSubagent, true);
+    assert.equal(byId.get("normal-chat")?.isSubagent, false);
+    assert.equal(resolveActiveConversation(paths)?.id, "normal-chat");
   });
 });

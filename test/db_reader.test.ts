@@ -1,0 +1,436 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "node:test";
+import {
+  clearDbCache,
+  decodeConversationMetadata,
+  decodeWireFields,
+  readConversationDb,
+  statConversationDb,
+  TOKEN_GROUP,
+} from "../src/server/db_reader.ts";
+
+const temporaryDirectories: string[] = [];
+
+function makeTempDir(): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-db-"));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+afterEach(() => {
+  clearDbCache();
+  while (temporaryDirectories.length > 0) {
+    const directory = temporaryDirectories.pop();
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* Protobuf encoders (mirroring the fields Antigravity writes)                */
+/* -------------------------------------------------------------------------- */
+
+function varint(value: number | bigint): Buffer {
+  let remaining = BigInt(value);
+  const bytes: number[] = [];
+  do {
+    let byte = Number(remaining & 0x7fn);
+    remaining >>= 7n;
+    if (remaining > 0n) byte |= 0x80;
+    bytes.push(byte);
+  } while (remaining > 0n);
+  return Buffer.from(bytes);
+}
+
+function tag(field: number, wire: number): Buffer {
+  return varint((BigInt(field) << 3n) | BigInt(wire));
+}
+
+function fieldVarint(field: number, value: number | bigint): Buffer {
+  return Buffer.concat([tag(field, 0), varint(value)]);
+}
+
+function fieldBytes(field: number, value: Buffer): Buffer {
+  return Buffer.concat([tag(field, 2), varint(value.length), value]);
+}
+
+function fieldFixed32(field: number, value: number): Buffer {
+  const buffer = Buffer.alloc(4);
+  buffer.writeUInt32LE(value, 0);
+  return Buffer.concat([tag(field, 5), buffer]);
+}
+
+function utf8(value: string): Buffer {
+  return Buffer.from(value, "utf8");
+}
+
+type GroupSpec = {
+  type: number;
+  tokens: number;
+  children?: Array<{ name: string; tokens: number }>;
+};
+
+function encodeGroup(group: GroupSpec): Buffer {
+  const parts: Buffer[] = [fieldVarint(2, group.type), fieldVarint(4, group.tokens)];
+  for (const child of group.children ?? []) {
+    parts.push(
+      fieldBytes(5, Buffer.concat([fieldBytes(1, utf8(child.name)), fieldVarint(3, child.tokens)])),
+    );
+  }
+  return Buffer.concat(parts);
+}
+
+function encodeBreakdown(groups: readonly GroupSpec[]): Buffer {
+  return Buffer.concat(groups.map((group) => fieldBytes(1, encodeGroup(group))));
+}
+
+type GenSpec = {
+  model?: string;
+  responseModel?: string;
+  displayModel?: string;
+  budget?: number;
+  groups?: GroupSpec[];
+  usage?: { input?: number; cache?: number; output?: number };
+};
+
+function encodeGenMetadata(spec: GenSpec): Buffer {
+  const parts: Buffer[] = [];
+
+  if (spec.model !== undefined) {
+    parts.push(fieldBytes(3, fieldBytes(28, utf8(spec.model))));
+  }
+
+  const contextWindow = Buffer.concat([
+    ...(spec.budget === undefined ? [] : [fieldVarint(4, spec.budget)]),
+    ...(spec.groups === undefined ? [] : [fieldBytes(3, encodeBreakdown(spec.groups))]),
+  ]);
+
+  const chat = Buffer.concat([
+    fieldBytes(9, fieldBytes(10, contextWindow)),
+    ...(spec.usage === undefined
+      ? []
+      : [
+          fieldBytes(
+            4,
+            Buffer.concat([
+              ...(spec.usage.input === undefined ? [] : [fieldVarint(2, spec.usage.input)]),
+              ...(spec.usage.output === undefined ? [] : [fieldVarint(3, spec.usage.output)]),
+              ...(spec.usage.cache === undefined ? [] : [fieldVarint(5, spec.usage.cache)]),
+            ]),
+          ),
+        ]),
+    ...(spec.responseModel === undefined
+      ? []
+      : [fieldBytes(19, utf8(spec.responseModel))]),
+    ...(spec.displayModel === undefined ? [] : [fieldBytes(21, utf8(spec.displayModel))]),
+  ]);
+
+  parts.push(fieldBytes(1, chat));
+  return Buffer.concat(parts);
+}
+
+function encodeExecutorMetadata(checkpointerLimit: number): Buffer {
+  const nested = fieldBytes(2, fieldVarint(5, checkpointerLimit));
+  return fieldBytes(10, nested);
+}
+
+const SAMPLE_GROUPS: GroupSpec[] = [
+  {
+    type: TOKEN_GROUP.SYSTEM_PROMPT,
+    tokens: 10_000,
+    children: [
+      { name: "identity", tokens: 500 },
+      { name: "skills", tokens: 2_000 },
+      { name: "subagents", tokens: 1_000 },
+    ],
+  },
+  { type: TOKEN_GROUP.SYSTEM_TOOLS, tokens: 5_000 },
+  { type: TOKEN_GROUP.RULES, tokens: 300 },
+  { type: TOKEN_GROUP.MCP_TOOLS, tokens: 700 },
+  { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 20_000 },
+];
+
+/* -------------------------------------------------------------------------- */
+/* Pure decoding                                                              */
+/* -------------------------------------------------------------------------- */
+
+describe("decodeConversationMetadata", () => {
+  it("decodes the model, request budget, groups, usage and checkpointer limit", () => {
+    const gen = encodeGenMetadata({
+      model: "gemini-4-neon-high",
+      budget: 512_000,
+      groups: SAMPLE_GROUPS,
+      usage: { input: 1234, cache: 56_789, output: 77 },
+    });
+    const executor = encodeExecutorMetadata(500_000);
+
+    const decoded = decodeConversationMetadata(gen, executor);
+    assert.ok(decoded);
+    assert.equal(decoded.model, "gemini-4-neon-high");
+    assert.equal(decoded.requestBudgetTokens, 512_000);
+    assert.equal(decoded.checkpointerLimitTokens, 500_000);
+    assert.deepEqual(decoded.usage, {
+      inputTokens: 1234,
+      cacheReadTokens: 56_789,
+      outputTokens: 77,
+    });
+
+    assert.equal(decoded.groups.length, SAMPLE_GROUPS.length);
+    assert.deepEqual(decoded.groups[0], {
+      type: TOKEN_GROUP.SYSTEM_PROMPT,
+      tokens: 10_000,
+      children: [
+        { name: "identity", tokens: 500 },
+        { name: "skills", tokens: 2_000 },
+        { name: "subagents", tokens: 1_000 },
+      ],
+    });
+    assert.equal(decoded.groups[4]?.tokens, 20_000);
+  });
+
+  it("falls back to response_model then model_display_name", () => {
+    const response = decodeConversationMetadata(
+      encodeGenMetadata({ responseModel: "claude-opus-4-6", groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(response?.model, "claude-opus-4-6");
+
+    const display = decodeConversationMetadata(
+      encodeGenMetadata({ displayModel: "Gemini 4 Neon (High)", groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(display?.model, "Gemini 4 Neon (High)");
+  });
+
+  it("redacts secrets that end up in the model field", () => {
+    const decoded = decodeConversationMetadata(
+      encodeGenMetadata({ model: "sk-ABCDEFGH12345678", groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(decoded?.model, "[redacted]");
+  });
+
+  it("ignores zero budgets and malformed lengths", () => {
+    const zeroBudget = decodeConversationMetadata(
+      encodeGenMetadata({ budget: 0, groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(zeroBudget?.requestBudgetTokens, null);
+
+    // A length that exceeds the remaining buffer must not throw.
+    const valid = encodeGenMetadata({ groups: SAMPLE_GROUPS });
+    const truncated = Buffer.concat([valid, Buffer.from([0x8a, 0x01, 0xff])]);
+    const decoded = decodeConversationMetadata(truncated, null);
+    assert.equal(decoded?.groups.length, SAMPLE_GROUPS.length);
+  });
+
+  it("returns null when no relevant field is present", () => {
+    assert.equal(decodeConversationMetadata(Buffer.alloc(0), null), null);
+    assert.equal(decodeConversationMetadata(Buffer.from("not protobuf"), null), null);
+    assert.equal(
+      decodeConversationMetadata(Buffer.concat([fieldFixed32(99, 1)]), null),
+      null,
+    );
+  });
+
+  it("skips fixed-width and unknown fields", () => {
+    const gen = Buffer.concat([
+      fieldFixed32(2, 42),
+      encodeGenMetadata({ model: "gemini-4-neon", groups: SAMPLE_GROUPS }),
+    ]);
+    const decoded = decodeConversationMetadata(gen, null);
+    assert.equal(decoded?.model, "gemini-4-neon");
+  });
+
+  it("decodes wire fields without losing varint precision", () => {
+    const buffer = Buffer.concat([
+      fieldVarint(1, 300),
+      fieldBytes(2, Buffer.from("hi")),
+      fieldFixed32(3, 7),
+    ]);
+    const fields = decodeWireFields(buffer);
+    assert.equal(fields.length, 3);
+    assert.equal(fields[0]?.varint, 300n);
+    assert.equal(fields[1]?.bytes?.toString("utf8"), "hi");
+    assert.equal(fields[2]?.field, 3);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* SQLite integration (skipped when node:sqlite is unavailable)               */
+/* -------------------------------------------------------------------------- */
+
+type StatementLike = {
+  run: (...params: unknown[]) => unknown;
+};
+
+type DatabaseLike = {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => StatementLike;
+  close: () => void;
+};
+
+type DatabaseCtor = new (path: string, options?: { readOnly?: boolean }) => DatabaseLike;
+
+async function loadDatabaseCtor(): Promise<DatabaseCtor | null> {
+  const specifier = "node:sqlite";
+  try {
+    const module = (await import(specifier)) as { DatabaseSync?: DatabaseCtor };
+    return module.DatabaseSync ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function createDatabase(file: string, options: { withTables?: boolean } = {}): DatabaseLike {
+  const ctor = sqliteCtor;
+  if (ctor === null) throw new Error("node:sqlite is unavailable");
+  const database = new ctor(file);
+  if (options.withTables !== false) {
+    database.exec(
+      "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)",
+    );
+    database.exec("CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+  }
+  return database;
+}
+
+let sqliteCtor: DatabaseCtor | null = null;
+const ctorProbe = await loadDatabaseCtor();
+sqliteCtor = ctorProbe;
+
+describe("readConversationDb", () => {
+  it("returns null for a missing database", async () => {
+    const directory = makeTempDir();
+    assert.equal(await readConversationDb(path.join(directory, "missing.db")), null);
+    assert.equal(statConversationDb(path.join(directory, "missing.db")), null);
+  });
+
+  it("returns null when node:sqlite is unavailable", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const file = path.join(directory, "chat.db");
+    const database = createDatabase(file);
+    database
+      .prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)")
+      .run(1, encodeGenMetadata({ model: "gemini-4-neon" }), 1);
+    database.close();
+
+    const snapshot = await readConversationDb(file, {
+      loadSqlite: async () => null,
+    });
+    assert.equal(snapshot, null);
+
+    // The real loader must still find the same file afterwards.
+    clearDbCache();
+    const real = await readConversationDb(file);
+    assert.equal(real?.model, "gemini-4-neon");
+  });
+
+  it("never throws for a corrupt file or a database without tables", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const corrupt = path.join(directory, "corrupt.db");
+    writeFileSync(corrupt, "this is not a database", "utf8");
+    assert.equal(await readConversationDb(corrupt), null);
+
+    const empty = path.join(directory, "empty.db");
+    createDatabase(empty).close();
+    assert.equal(await readConversationDb(empty), null);
+  });
+
+  it("reads a synthetic database and caches by file stats", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const file = path.join(directory, "chat.db");
+
+    const database = createDatabase(file);
+    database
+      .prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)")
+      .run(
+        1,
+        encodeGenMetadata({
+          model: "gemini-4-neon-high",
+          budget: 512_000,
+          groups: SAMPLE_GROUPS,
+          usage: { input: 1000, cache: 9000, output: 5 },
+        }),
+        1,
+      );
+    database
+      .prepare("INSERT INTO executor_metadata (idx, data) VALUES (?, ?)")
+      .run(1, encodeExecutorMetadata(480_000));
+    database.close();
+
+    const stat = statConversationDb(file);
+    assert.ok(stat);
+    assert.equal(stat.walMtimeMs, null);
+
+    const snapshot = await readConversationDb(file);
+    assert.ok(snapshot);
+    assert.equal(snapshot.model, "gemini-4-neon-high");
+    assert.equal(snapshot.requestBudgetTokens, 512_000);
+    assert.equal(snapshot.checkpointerLimitTokens, 480_000);
+    assert.equal(snapshot.usage?.cacheReadTokens, 9000);
+    assert.deepEqual(snapshot.stat, stat);
+
+    // Mutating the database changes its size, so the cache key changes too.
+    const writer = createDatabase(file, { withTables: false });
+    writer
+      .prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)")
+      .run(
+        2,
+        encodeGenMetadata({
+          model: "gemini-4-neon-high",
+          budget: 400_000,
+          groups: SAMPLE_GROUPS,
+        }),
+        2,
+      );
+    writer.close();
+
+    // Explicitly bump the mtime so the cache key changes even on filesystems
+    // with coarse timestamps.
+    const bumped = new Date(Date.now() + 1000);
+    utimesSync(file, bumped, bumped);
+
+    const refreshed = await readConversationDb(file);
+    assert.equal(refreshed?.requestBudgetTokens, 400_000);
+
+    // Returning a snapshot must not expose the cached object for mutation.
+    if (refreshed) refreshed.groups.length = 0;
+    const again = await readConversationDb(file);
+    assert.ok((again?.groups.length ?? 0) > 0);
+  });
+
+  it("skips the SQLite path entirely when it is disabled", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const file = path.join(directory, "chat.db");
+    const database = createDatabase(file);
+    database
+      .prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)")
+      .run(1, encodeGenMetadata({ model: "gemini-4-neon" }), 1);
+    database.close();
+
+    assert.equal(await readConversationDb(file, { disableSqlite: true }), null);
+  });
+});

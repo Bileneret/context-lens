@@ -18,6 +18,8 @@ export type GeminiPaths = {
   brainDir: string;
   /** `<antigravityDir>/annotations` (`<id>.pbtxt`). */
   annotationsDir: string;
+  /** `<antigravityDir>/conversations` (`<id>.db` SQLite files). */
+  conversationsDir: string;
   /** `<antigravityDir>/mcp` (cached MCP server metadata). */
   mcpCacheDir: string;
   /** `<geminiDir>/config`. */
@@ -28,6 +30,10 @@ export type GeminiPaths = {
   globalConfigPath: string;
   /** `<geminiDir>/GEMINI.md`. */
   globalGeminiMdPath: string;
+  /** `<configDir>/rules` (global rule markdown files). */
+  globalRulesDir: string;
+  /** `<configDir>/skills` (user-installed skills). */
+  globalSkillsDir: string;
   /** `<configDir>/plugins` (installed plugin roots). */
   pluginsDir: string;
   /** `<antigravityDir>/builtin/plugins`. */
@@ -79,11 +85,14 @@ export function resolveGeminiPaths(geminiDir?: string | null): GeminiPaths {
     antigravityDir,
     brainDir: path.join(antigravityDir, "brain"),
     annotationsDir: path.join(antigravityDir, "annotations"),
+    conversationsDir: path.join(antigravityDir, "conversations"),
     mcpCacheDir: path.join(antigravityDir, "mcp"),
     configDir,
     globalMcpConfigPath: path.join(configDir, "mcp_config.json"),
     globalConfigPath: path.join(configDir, "config.json"),
     globalGeminiMdPath: path.join(root, "GEMINI.md"),
+    globalRulesDir: path.join(configDir, "rules"),
+    globalSkillsDir: path.join(configDir, "skills"),
     pluginsDir: path.join(configDir, "plugins"),
     builtinPluginsDir: path.join(antigravityDir, "builtin", "plugins"),
     builtinSkillsDir: path.join(antigravityDir, "builtin", "skills"),
@@ -118,4 +127,10 @@ export function transcriptFullPath(paths: GeminiPaths, conversationId: string): 
 export function annotationPath(paths: GeminiPaths, conversationId: string): string {
   assertSafeConversationId(conversationId);
   return path.join(paths.annotationsDir, `${conversationId}.pbtxt`);
+}
+
+/** `<conversationsDir>/<id>.db` (read-only SQLite enrichment). */
+export function conversationDbPath(paths: GeminiPaths, conversationId: string): string {
+  assertSafeConversationId(conversationId);
+  return path.join(paths.conversationsDir, `${conversationId}.db`);
 }

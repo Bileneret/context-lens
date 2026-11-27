@@ -10,14 +10,17 @@ import {
 import { REDACTED, redactText, sanitizeTitle } from "../src/shared/redact.ts";
 import {
   annotationPath,
+  conversationDbPath,
   isSafeConversationId,
   resolveGeminiPaths,
   transcriptFullPath,
   transcriptPath,
 } from "../src/server/paths.ts";
 import {
+  DEFAULT_MODEL_LIMITS,
   DEFAULT_MODEL_WINDOWS,
   normalizeModelKey,
+  resolveDualCapLimits,
   resolveModelWindow,
 } from "../src/server/models.ts";
 import {
@@ -118,6 +121,7 @@ describe("paths", () => {
       assert.equal(paths.antigravityDir, path.join(root, "antigravity"));
       assert.equal(paths.brainDir, path.join(root, "antigravity", "brain"));
       assert.equal(paths.annotationsDir, path.join(root, "antigravity", "annotations"));
+      assert.equal(paths.conversationsDir, path.join(root, "antigravity", "conversations"));
       assert.equal(paths.mcpCacheDir, path.join(root, "antigravity", "mcp"));
       assert.equal(paths.configDir, path.join(root, "config"));
       assert.equal(
@@ -126,6 +130,8 @@ describe("paths", () => {
       );
       assert.equal(paths.globalConfigPath, path.join(root, "config", "config.json"));
       assert.equal(paths.globalGeminiMdPath, path.join(root, "GEMINI.md"));
+      assert.equal(paths.globalRulesDir, path.join(root, "config", "rules"));
+      assert.equal(paths.globalSkillsDir, path.join(root, "config", "skills"));
       assert.equal(paths.pluginsDir, path.join(root, "config", "plugins"));
       assert.equal(
         paths.builtinPluginsDir,
@@ -186,30 +192,56 @@ describe("paths", () => {
       annotationPath(paths, "chat-1"),
       path.join(paths.annotationsDir, "chat-1.pbtxt"),
     );
+    assert.equal(
+      conversationDbPath(paths, "chat-1"),
+      path.join(paths.conversationsDir, "chat-1.db"),
+    );
 
     assert.throws(() => transcriptPath(paths, "../evil"));
     assert.throws(() => transcriptFullPath(paths, "a/b"));
     assert.throws(() => annotationPath(paths, ".."));
+    assert.throws(() => conversationDbPath(paths, "a/b"));
   });
 });
 
 describe("models", () => {
-  it("ships the documented window table", () => {
-    const expected: Record<string, number> = {
-      "gemini-4-neon": 524_288,
-      "gemini-pro-orchestrator-neon": 524_288,
-      "gemini-4-hydrogen": 1_048_576,
-      "gemini-4-argon": 1_048_576,
-      "gemini-4-carbon": 1_048_576,
-      "gemini-3.8-flash": 1_048_576,
-      "gemini-pro-orchestrator-argon": 1_048_576,
-      "gemini-pro-orchestrator": 1_048_576,
-      "claude-opus-5-5": 1_000_000,
-      "claude-sonnet-5-5": 1_000_000,
-      "gpt-oss-120b": 131_072,
+  it("ships the documented Dual Cap table", () => {
+    const expected: Record<string, { nativeWindowTokens: number; defaultCompactionBudget: number }> = {
+      "gemini-4-neon": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 512_000 },
+      "gemini-pro-orchestrator-neon": {
+        nativeWindowTokens: 1_048_576,
+        defaultCompactionBudget: 512_000,
+      },
+      "gemini-4-argon": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 512_000 },
+      "gemini-4-carbon": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 512_000 },
+      "gemini-4-hydrogen": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 512_000 },
+      "gemini-pro-orchestrator-argon": {
+        nativeWindowTokens: 1_048_576,
+        defaultCompactionBudget: 512_000,
+      },
+      "gemini-pro-orchestrator": {
+        nativeWindowTokens: 1_048_576,
+        defaultCompactionBudget: 512_000,
+      },
+      "gemini-3.8-flash": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 256_000 },
+      "gemini-3.7-flash": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 256_000 },
+      "gemini-3.6-flash": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 256_000 },
+      "gemini-3.1-pro": { nativeWindowTokens: 1_048_576, defaultCompactionBudget: 128_000 },
+      "claude-opus-5-5": { nativeWindowTokens: 1_000_000, defaultCompactionBudget: 256_000 },
+      "claude-sonnet-5-5": { nativeWindowTokens: 1_000_000, defaultCompactionBudget: 256_000 },
+      "claude-opus-4-6": { nativeWindowTokens: 200_000, defaultCompactionBudget: 160_000 },
+      "claude-sonnet-4-6": { nativeWindowTokens: 200_000, defaultCompactionBudget: 160_000 },
+      "gpt-oss-120b": { nativeWindowTokens: 131_072, defaultCompactionBudget: 80_000 },
     };
 
-    assert.deepEqual({ ...DEFAULT_MODEL_WINDOWS }, expected);
+    assert.deepEqual(
+      Object.fromEntries(
+        Object.entries(DEFAULT_MODEL_LIMITS).map(([key, spec]) => [key, { ...spec }]),
+      ),
+      expected,
+    );
+    assert.equal(DEFAULT_MODEL_WINDOWS["gemini-4-neon"], 1_048_576);
+    assert.equal(DEFAULT_MODEL_WINDOWS["claude-opus-4-6"], 200_000);
   });
 
   it("normalizes raw model names to kebab-case keys", () => {
@@ -221,16 +253,18 @@ describe("models", () => {
     assert.equal(normalizeModelKey(""), "");
   });
 
-  it("resolves built-in windows and never guesses for unknown models", () => {
+  it("resolves native windows and never guesses for unknown models", () => {
     const cases: Array<[string, number | null]> = [
       ["Gemini 3.8 Flash (High)", 1_048_576],
-      ["gemini-4-neon-xhigh", 524_288],
-      ["gemini-pro-orchestrator-neon", 524_288],
+      ["gemini-4-neon-xhigh", 1_048_576],
+      ["gemini-pro-orchestrator-neon", 1_048_576],
       ["gemini-pro-orchestrator-argon", 1_048_576],
       ["gemini-pro-orchestrator", 1_048_576],
       ["claude-opus-5-5-20260101", 1_000_000],
       ["Claude Opus 5.5", 1_000_000],
       ["claude-sonnet-5-5-high", 1_000_000],
+      ["claude-opus-4-6", 200_000],
+      ["gemini-3.1-pro", 1_048_576],
       ["gpt-oss-120b-high", 131_072],
       ["totally-unknown-model", null],
     ];
@@ -249,7 +283,7 @@ describe("models", () => {
     });
   });
 
-  it("applies overrides with the documented priority", () => {
+  it("applies window overrides with the documented priority", () => {
     const conversationFirst = resolveModelWindow("gemini-4-neon", {
       conversationWindowOverride: 123_456,
       modelWindowOverrides: { "gemini-4-neon": 222_222 },
@@ -273,15 +307,61 @@ describe("models", () => {
     const invalidOnly = resolveModelWindow("gemini-4-neon", {
       modelWindowOverrides: { "gemini-4-neon": 0 },
     });
-    assert.equal(invalidOnly.windowTokens, 524_288);
+    assert.equal(invalidOnly.windowTokens, 1_048_576);
     assert.equal(invalidOnly.source, "builtin");
 
     const fractional = resolveModelWindow("gemini-4-neon", {
       conversationWindowOverride: 0.5,
       modelWindowOverrides: { "gemini-4-neon": 0.9 },
     });
-    assert.equal(fractional.windowTokens, 524_288);
+    assert.equal(fractional.windowTokens, 1_048_576);
     assert.equal(fractional.source, "builtin");
+  });
+
+  it("resolves the effective compaction limit in documented priority order", () => {
+    const builtin = resolveDualCapLimits("gemini-4-neon-xhigh");
+    assert.equal(builtin.effectiveLimitTokens, 512_000);
+    assert.equal(builtin.effectiveLimitSource, "builtin");
+    assert.equal(builtin.nativeWindowTokens, 1_048_576);
+
+    const requestBudget = resolveDualCapLimits("gemini-4-neon", {
+      dbRequestBudgetTokens: 400_000,
+      dbCheckpointerLimitTokens: 450_000,
+    });
+    assert.equal(requestBudget.effectiveLimitTokens, 400_000);
+    assert.equal(requestBudget.effectiveLimitSource, "db_request_budget");
+
+    const checkpointer = resolveDualCapLimits("gemini-4-neon", {
+      dbRequestBudgetTokens: 0,
+      dbCheckpointerLimitTokens: 450_000,
+    });
+    assert.equal(checkpointer.effectiveLimitTokens, 450_000);
+    assert.equal(checkpointer.effectiveLimitSource, "db_checkpointer");
+
+    const conversation = resolveDualCapLimits("gemini-4-neon", {
+      conversationWindowOverride: 123_456,
+      dbRequestBudgetTokens: 400_000,
+    });
+    assert.equal(conversation.effectiveLimitTokens, 123_456);
+    assert.equal(conversation.effectiveLimitSource, "conversation_override");
+
+    const modelOverride = resolveDualCapLimits("gemini-4-neon", {
+      modelWindowOverrides: { "gemini-4-neon": 300_000 },
+    });
+    assert.equal(modelOverride.effectiveLimitTokens, 300_000);
+    assert.equal(modelOverride.effectiveLimitSource, "model_override");
+    // The native window still describes the model itself.
+    assert.equal(modelOverride.nativeWindowTokens, 1_048_576);
+
+    const unknown = resolveDualCapLimits("totally-unknown-model");
+    assert.equal(unknown.effectiveLimitTokens, null);
+    assert.equal(unknown.effectiveLimitSource, "unknown");
+    assert.equal(unknown.nativeWindowTokens, null);
+
+    const claude = resolveDualCapLimits("claude-sonnet-4-6");
+    assert.equal(claude.effectiveLimitTokens, 160_000);
+    assert.equal(claude.nativeWindowTokens, 200_000);
+    assert.equal(claude.effectiveLimitSource, "builtin");
   });
 });
 
@@ -375,6 +455,36 @@ describe("storage", () => {
     assert.deepEqual(merged.windowLimitOverrides, { "chat-a": 2048, "chat-b": 4096 });
     assert.equal(merged.language, "ru");
     assert.deepEqual(merged.modelWindowOverrides, { "gemini-4-neon": 600_000 });
+  });
+
+  it("deletes limit overrides when a patch passes null or zero", () => {
+    const directory = makeTempDir();
+
+    saveSettings(directory, {
+      windowLimitOverrides: { "chat-a": 2048, "chat-b": 4096 },
+      modelWindowOverrides: { "gemini-4-neon": 600_000 },
+    });
+
+    const removed = saveSettings(directory, {
+      windowLimitOverrides: { "chat-a": null, "chat-b": 0 },
+      modelWindowOverrides: { "gemini-4-neon": 0 },
+    });
+
+    assert.deepEqual(removed.windowLimitOverrides, {});
+    assert.deepEqual(removed.modelWindowOverrides, {});
+    assert.deepEqual(loadSettings(directory), removed);
+  });
+
+  it("stores and clears a pinned conversation", () => {
+    const directory = makeTempDir();
+    assert.equal(loadSettings(directory).pinnedConversationId, null);
+
+    const pinned = saveSettings(directory, { pinnedConversationId: "chat-42" });
+    assert.equal(pinned.pinnedConversationId, "chat-42");
+    assert.equal(loadSettings(directory).pinnedConversationId, "chat-42");
+
+    const cleared = saveSettings(directory, { pinnedConversationId: null });
+    assert.equal(cleared.pinnedConversationId, null);
   });
 
   it("validates without touching the disk when dataDir is null", () => {

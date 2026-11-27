@@ -12,6 +12,7 @@ import { z } from "zod";
 import {
   DEFAULT_LENS_SETTINGS,
   type LensSettings,
+  type LensSettingsPatch,
   type SurfaceSettings,
 } from "../shared/types.ts";
 
@@ -31,6 +32,7 @@ const RawSettingsSchema = z.object({
   windowLimitOverrides: z.record(z.string(), z.unknown()).optional(),
   modelWindowOverrides: z.record(z.string(), z.unknown()).optional(),
   eagerMcpServers: z.array(z.unknown()).optional(),
+  pinnedConversationId: z.string().nullable().optional(),
 });
 
 type RawSettings = z.infer<typeof RawSettingsSchema>;
@@ -73,6 +75,13 @@ function normalizeEager(value: readonly unknown[] | undefined): string[] {
   return result;
 }
 
+function normalizePinned(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 200) return null;
+  return trimmed;
+}
+
 function toSettings(raw: RawSettings): LensSettings {
   return {
     language: raw.language ?? "en",
@@ -84,6 +93,7 @@ function toSettings(raw: RawSettings): LensSettings {
     windowLimitOverrides: normalizeLimits(raw.windowLimitOverrides),
     modelWindowOverrides: normalizeLimits(raw.modelWindowOverrides),
     eagerMcpServers: normalizeEager(raw.eagerMcpServers),
+    pinnedConversationId: normalizePinned(raw.pinnedConversationId),
   };
 }
 
@@ -95,6 +105,7 @@ function cloneDefaults(): LensSettings {
     windowLimitOverrides: { ...DEFAULT_LENS_SETTINGS.windowLimitOverrides },
     modelWindowOverrides: { ...DEFAULT_LENS_SETTINGS.modelWindowOverrides },
     eagerMcpServers: [...DEFAULT_LENS_SETTINGS.eagerMcpServers],
+    pinnedConversationId: DEFAULT_LENS_SETTINGS.pinnedConversationId,
   };
 }
 
@@ -105,6 +116,7 @@ function cloneSettings(settings: LensSettings): LensSettings {
     windowLimitOverrides: { ...settings.windowLimitOverrides },
     modelWindowOverrides: { ...settings.modelWindowOverrides },
     eagerMcpServers: [...settings.eagerMcpServers],
+    pinnedConversationId: settings.pinnedConversationId,
   };
 }
 
@@ -136,7 +148,41 @@ export function loadSettings(dataDir: string | null): LensSettings {
   return toSettings(result.data);
 }
 
-function mergeSettings(current: LensSettings, patch: Partial<LensSettings>): LensSettings {
+/**
+ * Applies a limit override patch on top of `current`.
+ *
+ * `null` and non-positive numbers delete the key; other invalid values are
+ * ignored so a bad client cannot silently drop a valid override.
+ */
+function applyLimitPatch(
+  current: Record<string, number>,
+  patch: Record<string, number | null> | undefined,
+): Record<string, number> {
+  const next = { ...current };
+  if (!patch) return next;
+
+  for (const [key, raw] of Object.entries(patch)) {
+    const trimmed = key.trim();
+    if (trimmed.length === 0) continue;
+
+    if (raw === null) {
+      delete next[trimmed];
+      continue;
+    }
+    if (typeof raw !== "number" || !Number.isFinite(raw)) continue;
+    if (Math.floor(raw) <= 0) {
+      delete next[trimmed];
+      continue;
+    }
+
+    const limit = validLimit(raw);
+    if (limit !== null) next[trimmed] = limit;
+  }
+
+  return next;
+}
+
+function mergeSettings(current: LensSettings, patch: LensSettingsPatch): LensSettings {
   const language =
     patch.language === "en" || patch.language === "ru" ? patch.language : current.language;
 
@@ -155,18 +201,22 @@ function mergeSettings(current: LensSettings, patch: Partial<LensSettings>): Len
         : current.surfaces.inline,
   };
 
-  const windowLimitOverrides = {
-    ...current.windowLimitOverrides,
-    ...normalizeLimits(patch.windowLimitOverrides),
-  };
-  const modelWindowOverrides = {
-    ...current.modelWindowOverrides,
-    ...normalizeLimits(patch.modelWindowOverrides),
-  };
+  const windowLimitOverrides = applyLimitPatch(
+    current.windowLimitOverrides,
+    patch.windowLimitOverrides,
+  );
+  const modelWindowOverrides = applyLimitPatch(
+    current.modelWindowOverrides,
+    patch.modelWindowOverrides,
+  );
   const eagerMcpServers =
     patch.eagerMcpServers === undefined
       ? [...current.eagerMcpServers]
       : normalizeEager(patch.eagerMcpServers);
+  const pinnedConversationId =
+    patch.pinnedConversationId === undefined
+      ? current.pinnedConversationId
+      : normalizePinned(patch.pinnedConversationId);
 
   return {
     language,
@@ -174,6 +224,7 @@ function mergeSettings(current: LensSettings, patch: Partial<LensSettings>): Len
     windowLimitOverrides,
     modelWindowOverrides,
     eagerMcpServers,
+    pinnedConversationId,
   };
 }
 
@@ -204,14 +255,14 @@ function writeSettings(dataDir: string, settings: LensSettings): void {
 /**
  * Merges `patch` into the settings on disk, validates it, and persists it.
  *
- * Invalid window limits (`<= 0`, non-finite, non-numeric) are dropped rather
- * than persisted. `eagerMcpServers` is trimmed and de-duplicated.
+ * A `null` (or `0`) limit override removes that key. `eagerMcpServers` is
+ * trimmed and de-duplicated.
  *
  * @param dataDir `${PLUGIN_DATA}`; `null` means "validate and return only".
  */
 export function saveSettings(
   dataDir: string | null,
-  patch: Partial<LensSettings>,
+  patch: LensSettingsPatch,
 ): LensSettings {
   const merged = mergeSettings(loadSettings(dataDir), patch);
   if (dataDir) writeSettings(dataDir, merged);
