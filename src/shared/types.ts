@@ -27,9 +27,32 @@ export type LensSettings = {
   surfaces: SurfaceSettings;
   /** Per-conversation window size overrides, in tokens. */
   windowLimitOverrides: Record<string, number>;
+  /** Per-model window size overrides, in tokens (normalized model keys). */
+  modelWindowOverrides: Record<string, number>;
   /** MCP servers whose full tool schemas are counted as eager-loaded. */
   eagerMcpServers: string[];
 };
+
+/** Recursively makes every property and array element read-only. */
+export type DeepReadonly<T> = T extends (infer U)[]
+  ? readonly DeepReadonly<U>[]
+  : T extends object
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+    : T;
+
+/**
+ * Settings used before `${PLUGIN_DATA}/settings.json` exists.
+ *
+ * The value is frozen: callers must deep-copy it instead of mutating it (see
+ * `loadSettings` in `src/server/storage.ts`).
+ */
+export const DEFAULT_LENS_SETTINGS: DeepReadonly<LensSettings> = Object.freeze({
+  language: "en",
+  surfaces: Object.freeze({ auxPane: true, global: true, inline: false }),
+  windowLimitOverrides: Object.freeze({}),
+  modelWindowOverrides: Object.freeze({}),
+  eagerMcpServers: Object.freeze([]),
+});
 
 /** Shape of the locally stored session log that produced the numbers. */
 export type TranscriptGeneration = "gen1" | "gen2" | "gen3" | "unknown";
