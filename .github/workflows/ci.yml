@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: CI only reads the repository.
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["20.19.0", "22.12.0", "24"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      # The test runner lists test/*.test.ts explicitly, so it works on cmd.exe
+      # (Windows) as well as on POSIX shells.
+      - name: Test
+        run: npm test
+
+      - name: Package release archive
+        run: npm run package
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+      # `agy plugin validate --strict` cannot run here: the Antigravity CLI is not
+      # preinstalled on GitHub runners. It stays a required step of the local
+      # pre-release checklist (on both the plugin folder and the release zip).
+      - name: Upload release artifacts
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        uses: actions/upload-artifact@v4
+        with:
+          name: context-lens-release
+          path: |
+            release/context-lens-v*.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
