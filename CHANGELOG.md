@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-27
+
+### Fixed
+
+- **Compact single-column snapshot layout for the `inline` card**
+  (`data-surface="inline"`), fixing the issue where Antigravity's auto-resize up to
+  800 px triggered the two-column global dashboard layout with the conversation
+  selector, controls and active polling.
+- **Disabled background polling in historical `inline` cards** so snapshots stay frozen
+  in chat scrollback instead of re-rendering new chat data.
+- **Kept cache hit-rate metrics visible** in compact/inline layouts, where the short
+  container rule previously hid the whole secondary column.
+
+### Changed
+
+- Clarified EN/RU settings labels and README documentation that the inline card is
+  invoked on request via `show_context_lens_inline` rather than auto-attached to every
+  reply.
+
 ## [0.1.0] - 2026-11-27
 
 First release: a local, read-only MCP App for the Antigravity App that reports context

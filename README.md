@@ -88,7 +88,7 @@ compaction begins.
 | :--- | :--- | :--- | :--- |
 | `aux_pane` (side pane, opened from `+`) | on | **0** | Supports **Attach context summary** |
 | `global` (Plugins tab) | on | **0** | Full-width dashboard; no chat actions |
-| `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat |
+| `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat. The compact snapshot card is **not** attached to every reply: it renders **on request** in the chat (e.g. *"show context"* → `show_context_lens_inline`) |
 
 ### Native MCP App capabilities
 - **Copy `/context`** — a compact, redacted report for the clipboard.
@@ -200,7 +200,10 @@ agy plugin install ./context-lens
    (`global`). Both work with an empty `{}` tool input.
 3. To use the `inline` surface, enable it in the settings drawer inside the widget,
    then restart the MCP server (**Customizations → Installed → Context Lens → MCP →
-   Restart**) and start a new chat.
+   Restart**) and start a new chat. The card is not attached to every reply
+   automatically: ask the agent to show the context (for example *"show context"*),
+   which calls `show_context_lens_inline` and renders a compact snapshot card at that
+   point in the chat.
 
 ### Build from source
 

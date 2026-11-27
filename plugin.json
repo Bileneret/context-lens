@@ -3,7 +3,7 @@
   "name": "context-lens",
   "displayName": "Context Lens",
   "description": "Local context window breakdown and cache hit rate monitor for AI coding sessions.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "logo": "assets/logo.svg"
 }
