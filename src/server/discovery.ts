@@ -1,0 +1,372 @@
+/**
+ * Conversation discovery: reads the `annotations/*.pbtxt` protobuf-text side
+ * files and pairs them with the per-conversation transcripts in `brain/`.
+ *
+ * The pbtxt parser is intentionally small but not naive: titles may contain
+ * escaped quotes, backslashes and unicode escapes, so the string scanner
+ * follows the escaping rules instead of matching up to the first `"`.
+ */
+
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import type { Dirent } from "node:fs";
+import { sanitizeTitle } from "../shared/redact.ts";
+import {
+  annotationPath,
+  isSafeConversationId,
+  transcriptPath,
+  type GeminiPaths,
+} from "./paths.ts";
+
+/** Values extracted from one annotation file. */
+export type AnnotationData = {
+  /** Decoded title, or `null` when the field is missing/unterminated. */
+  title: string | null;
+  /** `last_user_view_time` in epoch milliseconds, or `null`. */
+  lastUserViewMs: number | null;
+};
+
+/** One conversation as exposed to the UI / server. */
+export type ConversationEntry = {
+  id: string;
+  /** Sanitized, redacted title (never raw transcript text). */
+  title: string;
+  /** Value from the annotation file, if it existed. */
+  lastUserViewMs: number | null;
+  transcriptMtimeMs: number;
+  /** ISO-8601 of `max(lastUserViewMs, transcriptMtimeMs)`. */
+  updatedAt: string;
+  transcriptPath: string;
+  /** Annotation file path, or `null` when the sidecar is absent. */
+  annotationPath: string | null;
+};
+
+export type DiscoverOptions = {
+  /** Keep only the freshest N conversations. */
+  limit?: number;
+};
+
+const TITLE_FIELDS = ["title"] as const;
+const VIEW_TIME_FIELDS = ["last_user_view_time", "lastUserViewTime"] as const;
+/** Maximum value accepted by `Date` (ECMA-262 range). */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+type DecodedString = { value: string; end: number };
+
+/**
+ * Decodes a quoted protobuf-text string starting at `start` (the opening
+ * quote). Handles `\"`, `\\`, `\n`, `\r`, `\t`, `\xNN`, `\uXXXX` and octal.
+ */
+function decodeEscapedString(source: string, start: number): DecodedString | null {
+  const quote = source[start];
+  if (quote !== '"' && quote !== "'") return null;
+
+  let value = "";
+  let index = start + 1;
+
+  while (index < source.length) {
+    const character = source[index];
+
+    if (character === "\\") {
+      const next = source[index + 1];
+      if (next === undefined) break;
+
+      switch (next) {
+        case '"':
+        case "'":
+        case "\\":
+        case "?":
+          value += next;
+          index += 2;
+          break;
+        case "n":
+          value += "\n";
+          index += 2;
+          break;
+        case "t":
+          value += "\t";
+          index += 2;
+          break;
+        case "r":
+          value += "\r";
+          index += 2;
+          break;
+        case "b":
+          value += "\b";
+          index += 2;
+          break;
+        case "f":
+          value += "\f";
+          index += 2;
+          break;
+        case "v":
+          value += "\v";
+          index += 2;
+          break;
+        case "a":
+          value += "\x07";
+          index += 2;
+          break;
+        case "u": {
+          const hex = source.slice(index + 2, index + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            value += String.fromCharCode(Number.parseInt(hex, 16));
+            index += 6;
+          } else {
+            value += next;
+            index += 2;
+          }
+          break;
+        }
+        case "x": {
+          const hex = source.slice(index + 2, index + 4);
+          if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+            value += String.fromCharCode(Number.parseInt(hex, 16));
+            index += 4;
+          } else {
+            value += next;
+            index += 2;
+          }
+          break;
+        }
+        default: {
+          if (/[0-7]/.test(next)) {
+            // Up to three octal digits, per protobuf text format.
+            const octal = /^[0-7]{1,3}/.exec(source.slice(index + 1, index + 4));
+            if (octal) {
+              value += String.fromCharCode(Number.parseInt(octal[0], 8));
+              index += 1 + octal[0].length;
+              break;
+            }
+          }
+          value += next;
+          index += 2;
+        }
+      }
+      continue;
+    }
+
+    if (character === quote) return { value, end: index + 1 };
+    value += character;
+    index += 1;
+  }
+
+  return null; // Unterminated string literal.
+}
+
+/** Finds the first string field in `names` and decodes it. */
+function findStringField(source: string, names: readonly string[]): string | null {
+  for (const name of names) {
+    const pattern = new RegExp(`(?:^|[\\s{,])(?:${name})\\s*[:=]\\s*["']`, "g");
+    for (;;) {
+      const match = pattern.exec(source);
+      if (!match) break;
+      const quoteIndex = match.index + match[0].length - 1;
+      const decoded = decodeEscapedString(source, quoteIndex);
+      if (decoded) return decoded.value;
+    }
+  }
+  return null;
+}
+
+/** Returns the body of the first message field in `names` (braces removed). */
+function findMessageBlock(source: string, names: readonly string[]): string | null {
+  for (const name of names) {
+    const pattern = new RegExp(`(?:^|[\\s{,])(?:${name})\\s*[:=]?\\s*\\{`);
+    const match = pattern.exec(source);
+    if (!match) continue;
+
+    const open = source.indexOf("{", match.index);
+    if (open < 0) continue;
+
+    let depth = 0;
+    let index = open;
+    while (index < source.length) {
+      const character = source[index];
+
+      if (character === '"' || character === "'") {
+        const decoded = decodeEscapedString(source, index);
+        if (!decoded) return null;
+        index = decoded.end;
+        continue;
+      }
+
+      if (character === "{") depth += 1;
+      else if (character === "}") {
+        depth -= 1;
+        if (depth === 0) return source.slice(open + 1, index);
+      }
+      index += 1;
+    }
+  }
+  return null;
+}
+
+/** Finds an integer field inside a message body. */
+function findIntegerField(source: string, name: string): number | null {
+  const pattern = new RegExp(`(?:^|[\\s{,])${name}\\s*[:=]\\s*(-?\\d+)`);
+  const match = pattern.exec(source);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Parses one `annotations/<id>.pbtxt` file. Never throws on malformed input.
+ *
+ * The returned `title` is decoded but **not** sanitized; `buildEntry` is the
+ * boundary that applies {@link sanitizeTitle} before anything leaves the module.
+ */
+export function parseAnnotationPbtxt(content: string): AnnotationData {
+  const title = findStringField(content, TITLE_FIELDS);
+
+  const block = findMessageBlock(content, VIEW_TIME_FIELDS);
+  let lastUserViewMs: number | null = null;
+
+  if (block !== null) {
+    const seconds = findIntegerField(block, "seconds");
+    const nanos = findIntegerField(block, "nanos");
+    if (seconds !== null) {
+      const millis = seconds * 1000 + Math.floor(Math.max(0, nanos ?? 0) / 1e6);
+      lastUserViewMs =
+        Number.isFinite(millis) && millis >= 0 && millis <= MAX_DATE_MS ? millis : null;
+    }
+  }
+
+  return { title, lastUserViewMs };
+}
+
+function readAnnotation(file: string): { exists: boolean; data: AnnotationData | null } {
+  let content: string;
+  try {
+    content = readFileSync(file, "utf8");
+  } catch {
+    return { exists: false, data: null };
+  }
+  return { exists: true, data: parseAnnotationPbtxt(content) };
+}
+
+/** ISO-8601 with a safe fallback: a corrupt timestamp must never throw. */
+function toIsoString(primaryMs: number, fallbackMs: number): string {
+  for (const candidate of [primaryMs, fallbackMs]) {
+    if (Number.isFinite(candidate) && candidate >= 0 && candidate <= MAX_DATE_MS) {
+      return new Date(candidate).toISOString();
+    }
+  }
+  return new Date(0).toISOString();
+}
+
+function buildEntry(
+  paths: GeminiPaths,
+  conversationId: string,
+  transcriptMtimeMs: number,
+): ConversationEntry {
+  const annotationFile = annotationPath(paths, conversationId);
+  const annotation = readAnnotation(annotationFile);
+
+  const rawTitle = annotation.data?.title?.trim() ?? "";
+  const sanitized = rawTitle.length > 0 ? sanitizeTitle(rawTitle) : "";
+  const title = sanitized.length > 0 ? sanitized : `Conversation ${conversationId.slice(0, 8)}`;
+
+  const lastUserViewMs = annotation.data?.lastUserViewMs ?? null;
+  const activityMs = Math.max(lastUserViewMs ?? 0, transcriptMtimeMs);
+
+  return {
+    id: conversationId,
+    title,
+    lastUserViewMs,
+    transcriptMtimeMs,
+    updatedAt: toIsoString(activityMs, transcriptMtimeMs),
+    transcriptPath: transcriptPath(paths, conversationId),
+    annotationPath: annotation.exists ? annotationFile : null,
+  };
+}
+
+/** Builds the entry for one known conversation id, or `null` if it is absent. */
+export function describeConversation(
+  paths: GeminiPaths,
+  conversationId: string,
+): ConversationEntry | null {
+  if (!isSafeConversationId(conversationId)) return null;
+
+  const file = transcriptPath(paths, conversationId);
+  let stats;
+  try {
+    stats = statSync(file);
+  } catch {
+    return null;
+  }
+  if (!stats.isFile()) return null;
+
+  return buildEntry(paths, conversationId, stats.mtimeMs);
+}
+
+/**
+ * Lists conversations that have a transcript, newest activity first.
+ *
+ * Files without `.pbtxt` annotations are included with a synthetic title and
+ * their transcript mtime as the activity timestamp.
+ */
+export function discoverConversations(
+  paths: GeminiPaths,
+  options: DiscoverOptions = {},
+): ConversationEntry[] {
+  let dirents: Dirent[];
+  try {
+    dirents = readdirSync(paths.brainDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const entries: ConversationEntry[] = [];
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue;
+
+    const conversationId = dirent.name;
+    if (!isSafeConversationId(conversationId)) continue;
+
+    const file = transcriptPath(paths, conversationId);
+    let stats;
+    try {
+      stats = statSync(file);
+    } catch {
+      continue;
+    }
+    if (!stats.isFile()) continue;
+
+    entries.push(buildEntry(paths, conversationId, stats.mtimeMs));
+  }
+
+  entries.sort((left, right) => {
+    const leftKey = Math.max(left.lastUserViewMs ?? 0, left.transcriptMtimeMs);
+    const rightKey = Math.max(right.lastUserViewMs ?? 0, right.transcriptMtimeMs);
+    if (rightKey !== leftKey) return rightKey - leftKey;
+    return left.id.localeCompare(right.id);
+  });
+
+  const limit = options.limit;
+  if (typeof limit === "number" && Number.isFinite(limit)) {
+    if (limit <= 0) return [];
+    return entries.slice(0, Math.floor(limit));
+  }
+  return entries;
+}
+
+/**
+ * Picks the conversation the UI should show.
+ *
+ * An explicit, safe id with an existing transcript wins; otherwise the most
+ * recently active conversation is used.
+ */
+export function resolveActiveConversation(
+  paths: GeminiPaths,
+  explicitId?: string | null,
+): ConversationEntry | null {
+  if (typeof explicitId === "string" && isSafeConversationId(explicitId)) {
+    const requested = describeConversation(paths, explicitId);
+    if (requested) return requested;
+  }
+
+  const [newest] = discoverConversations(paths, { limit: 1 });
+  return newest ?? null;
+}
+

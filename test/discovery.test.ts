@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "node:test";
+import {
+  annotationPath,
+  resolveGeminiPaths,
+  transcriptPath,
+  type GeminiPaths,
+} from "../src/server/paths.ts";
+import {
+  describeConversation,
+  discoverConversations,
+  parseAnnotationPbtxt,
+  resolveActiveConversation,
+} from "../src/server/discovery.ts";
+
+const temporaryDirectories: string[] = [];
+
+function makePaths(): { root: string; paths: GeminiPaths } {
+  const root = mkdtempSync(path.join(tmpdir(), "context-lens-discovery-"));
+  temporaryDirectories.push(root);
+  return { root, paths: resolveGeminiPaths(root) };
+}
+
+afterEach(() => {
+  while (temporaryDirectories.length > 0) {
+    const directory = temporaryDirectories.pop();
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function writeTranscript(paths: GeminiPaths, id: string, mtimeMs: number): void {
+  const file = transcriptPath(paths, id);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    `${JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "synthetic" })}\n`,
+    "utf8",
+  );
+  const date = new Date(mtimeMs);
+  utimesSync(file, date, date);
+}
+
+function writeAnnotation(paths: GeminiPaths, id: string, content: string): void {
+  mkdirSync(paths.annotationsDir, { recursive: true });
+  writeFileSync(annotationPath(paths, id), content, "utf8");
+}
+
+describe("parseAnnotationPbtxt", () => {
+  it("decodes escaped quotes, backslashes and unicode escapes", () => {
+    const content =
+      'title:"He said \\"hi\\" and \\\\ done \\u041F\\u0440\\u0438\\u0432\\u0435\\u0442" last_user_view_time:{seconds:1762000000 nanos:375000000}';
+
+    const parsed = parseAnnotationPbtxt(content);
+    assert.equal(parsed.title, 'He said "hi" and \\ done Привет');
+    assert.equal(parsed.lastUserViewMs, 1_762_000_000_375);
+  });
+
+  it("supports the camelCase view-time field and single quotes", () => {
+    const parsed = parseAnnotationPbtxt(
+      "title:'quoted title'\nlastUserViewTime { seconds: 10 nanos: 999999999 }",
+    );
+    assert.equal(parsed.title, "quoted title");
+    assert.equal(parsed.lastUserViewMs, 10_000 + 999);
+  });
+
+  it("does not truncate titles at an escaped quote", () => {
+    const parsed = parseAnnotationPbtxt('title:"a \\"b\\" c"');
+    assert.equal(parsed.title, 'a "b" c');
+  });
+
+  it("returns nulls for malformed input without throwing", () => {
+    assert.deepEqual(parseAnnotationPbtxt(""), { title: null, lastUserViewMs: null });
+    assert.deepEqual(parseAnnotationPbtxt('title:"unterminated'), {
+      title: null,
+      lastUserViewMs: null,
+    });
+    assert.deepEqual(parseAnnotationPbtxt("last_user_view_time:{nanos:5}"), {
+      title: null,
+      lastUserViewMs: null,
+    });
+  });
+
+  it("rejects timestamps outside the Date range", () => {
+    const parsed = parseAnnotationPbtxt(
+      'title:"far future" last_user_view_time:{seconds:999999999999999999 nanos:0}',
+    );
+    assert.equal(parsed.title, "far future");
+    assert.equal(parsed.lastUserViewMs, null);
+    assert.equal(
+      parseAnnotationPbtxt("last_user_view_time:{seconds:-10 nanos:0}").lastUserViewMs,
+      null,
+    );
+  });
+});
+
+describe("discoverConversations", () => {
+  it("merges annotations with transcript mtimes and sorts newest first", () => {
+    const { paths } = makePaths();
+
+    writeTranscript(paths, "alpha-1", 1_600_000_000_000);
+    writeAnnotation(
+      paths,
+      "alpha-1",
+      'title:"Alpha with sk-ABCDEFGH12345678"\nlast_user_view_time:{seconds:1700000100 nanos:0}',
+    );
+
+    writeTranscript(paths, "beta-2-conversation", 1_700_000_200_000);
+
+    writeTranscript(paths, "gamma-3", 1_600_000_000_000);
+    writeAnnotation(
+      paths,
+      "gamma-3",
+      'title:"Gamma \\"quoted\\" title"\nlast_user_view_time:{seconds:1700000050 nanos:0}',
+    );
+
+    const entries = discoverConversations(paths);
+    assert.deepEqual(
+      entries.map((entry) => entry.id),
+      ["beta-2-conversation", "alpha-1", "gamma-3"],
+    );
+
+    const [beta, alpha, gamma] = entries;
+    assert.equal(beta.title, "Conversation beta-2-c");
+    assert.equal(beta.annotationPath, null);
+    assert.equal(beta.lastUserViewMs, null);
+    assert.equal(beta.updatedAt, new Date(1_700_000_200_000).toISOString());
+
+    assert.equal(alpha.title, "Alpha with [redacted]");
+    assert.equal(alpha.lastUserViewMs, 1_700_000_100_000);
+    assert.equal(alpha.updatedAt, new Date(1_700_000_100_000).toISOString());
+    assert.deepEqual(alpha.annotationPath, annotationPath(paths, "alpha-1"));
+
+    assert.equal(gamma.title, 'Gamma "quoted" title');
+    assert.equal(gamma.updatedAt, new Date(1_700_000_050_000).toISOString());
+  });
+
+  it("uses transcript mtimes when there are no annotations at all", () => {
+    const { paths } = makePaths();
+
+    writeTranscript(paths, "older-chat", 1_650_000_000_000);
+    writeTranscript(paths, "newer-chat", 1_700_000_000_000);
+
+    const entries = discoverConversations(paths);
+    assert.deepEqual(
+      entries.map((entry) => entry.id),
+      ["newer-chat", "older-chat"],
+    );
+    for (const entry of entries) {
+      assert.equal(entry.annotationPath, null);
+      assert.equal(entry.lastUserViewMs, null);
+      assert.match(entry.title, /^Conversation /);
+    }
+  });
+
+  it("honours an explicit, safe conversation id", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "alpha-1", 1_650_000_000_000);
+    writeTranscript(paths, "beta-2-conversation", 1_700_000_000_000);
+
+    const explicit = resolveActiveConversation(paths, "alpha-1");
+    assert.equal(explicit?.id, "alpha-1");
+
+    const missing = resolveActiveConversation(paths, "missing-id");
+    assert.equal(missing?.id, "beta-2-conversation");
+
+    const unsafe = resolveActiveConversation(paths, "../alpha-1");
+    assert.equal(unsafe?.id, "beta-2-conversation");
+
+    assert.equal(describeConversation(paths, "alpha-1")?.id, "alpha-1");
+    assert.equal(describeConversation(paths, "../alpha-1"), null);
+  });
+
+  it("ignores entries without transcripts and unsafe directory names", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "valid-chat", 1_700_000_000_000);
+
+    // A directory with a dot in its name is not a safe conversation id.
+    mkdirSync(
+      path.join(paths.brainDir, "bad.name", ".system_generated", "logs"),
+      { recursive: true },
+    );
+    writeFileSync(
+      path.join(paths.brainDir, "bad.name", ".system_generated", "logs", "transcript.jsonl"),
+      "{}\n",
+      "utf8",
+    );
+
+    // A directory without a transcript must be skipped as well.
+    mkdirSync(path.join(paths.brainDir, "no-transcript"), { recursive: true });
+
+    const entries = discoverConversations(paths);
+    assert.deepEqual(entries.map((entry) => entry.id), ["valid-chat"]);
+  });
+
+  it("returns an empty list when the brain directory is missing", () => {
+    const { paths } = makePaths();
+    assert.deepEqual(discoverConversations(paths), []);
+    assert.equal(resolveActiveConversation(paths), null);
+  });
+
+  it("caps the number of entries via limit", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "chat-a", 1_700_000_000_000);
+    writeTranscript(paths, "chat-b", 1_700_000_100_000);
+    writeTranscript(paths, "chat-c", 1_700_000_200_000);
+
+    const entries = discoverConversations(paths, { limit: 2 });
+    assert.deepEqual(entries.map((entry) => entry.id), ["chat-c", "chat-b"]);
+
+    assert.deepEqual(discoverConversations(paths, { limit: 0 }), []);
+    assert.deepEqual(discoverConversations(paths, { limit: -1 }), []);
+  });
+
+  it("survives an annotation whose timestamp is out of range", () => {
+    const { paths } = makePaths();
+    writeTranscript(paths, "broken-time", 1_700_000_000_000);
+    writeAnnotation(
+      paths,
+      "broken-time",
+      'title:"broken" last_user_view_time:{seconds:999999999999999999 nanos:0}',
+    );
+
+    const entries = discoverConversations(paths);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].lastUserViewMs, null);
+    assert.equal(entries[0].updatedAt, new Date(1_700_000_000_000).toISOString());
+    assert.equal(resolveActiveConversation(paths)?.id, "broken-time");
+  });
+});
