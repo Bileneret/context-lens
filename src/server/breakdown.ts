@@ -559,6 +559,21 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
     }
   }
 
+  // Some Gen 1 databases carry token groups but no `usage` counters. The exact
+  // category sum is then the most honest prompt total available, and it lets
+  // the view draw a real percentage instead of "unknown".
+  if (
+    status === "ok" &&
+    breakdownSource === "exact_db" &&
+    totalPromptTokens === null &&
+    categories.length > 0
+  ) {
+    totalPromptTokens = categories.reduce(
+      (acc, category) => acc + category.tokens,
+      0,
+    );
+  }
+
   if (conversation === null) {
     warnings.push("No conversation found");
   } else if (status === "post_compaction") {
@@ -575,6 +590,8 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
 
   if (model === null && limits.effectiveLimitTokens === null) {
     warnings.push("Window limit unknown (model not reported)");
+  } else if (model !== null && limits.effectiveLimitTokens === null) {
+    warnings.push("Window limit unknown for model");
   }
   if (analysis.modelInheritedBeforeCheckpoint) {
     warnings.push("Model inherited from before the last checkpoint");

@@ -123,12 +123,14 @@ describe("discoverConversations", () => {
     );
 
     const entries = discoverConversations(paths);
+    // Strict `last_user_view_time` priority: viewed chats come first even
+    // though the unannotated one has a newer transcript.
     assert.deepEqual(
       entries.map((entry) => entry.id),
-      ["beta-2-conversation", "alpha-1", "gamma-3"],
+      ["alpha-1", "gamma-3", "beta-2-conversation"],
     );
 
-    const [beta, alpha, gamma] = entries;
+    const [alpha, gamma, beta] = entries;
     assert.equal(beta.title, "Conversation beta-2-c");
     assert.equal(beta.annotationPath, null);
     assert.equal(beta.hasAnnotation, false);
@@ -163,6 +165,39 @@ describe("discoverConversations", () => {
       assert.equal(entry.lastUserViewMs, null);
       assert.match(entry.title, /^Conversation /);
     }
+  });
+
+  it("never lets a background transcript outrank a chat the user viewed", () => {
+    const { paths } = makePaths();
+
+    // The user clicked `clicked-chat` at 10:00 while a background agent kept
+    // writing to `background-chat` until 10:05.
+    writeTranscript(paths, "clicked-chat", 1_700_000_000_000);
+    writeAnnotation(
+      paths,
+      "clicked-chat",
+      'title:"Clicked"\nlast_user_view_time:{seconds:1700000400 nanos:0}',
+    );
+
+    writeTranscript(paths, "background-chat", 1_700_000_600_000);
+    writeAnnotation(
+      paths,
+      "background-chat",
+      'title:"Background"\nlast_user_view_time:{seconds:1700000000 nanos:0}',
+    );
+
+    const entries = discoverConversations(paths);
+    assert.deepEqual(
+      entries.map((entry) => entry.id),
+      ["clicked-chat", "background-chat"],
+    );
+
+    const background = entries[1];
+    assert.equal(background.lastUserViewMs, 1_700_000_000_000);
+    // `updatedAt` follows the view time, not the newer transcript write.
+    assert.equal(background.updatedAt, new Date(1_700_000_000_000).toISOString());
+    assert.equal(background.transcriptMtimeMs, 1_700_000_600_000);
+    assert.equal(resolveActiveConversation(paths)?.id, "clicked-chat");
   });
 
   it("honours an explicit, safe conversation id", () => {

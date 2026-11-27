@@ -271,6 +271,23 @@ function createFixture(): Fixture {
     "utf8",
   );
 
+  // A second, unannotated (background-style) chat: it never becomes the
+  // auto-followed conversation, but the view can select it explicitly.
+  const secondLogs = path.join(
+    geminiDir,
+    "antigravity",
+    "brain",
+    "smoke-chat-2",
+    ".system_generated",
+    "logs",
+  );
+  mkdirSync(secondLogs, { recursive: true });
+  writeFileSync(
+    path.join(secondLogs, "transcript.jsonl"),
+    `${JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "second" })}\n`,
+    "utf8",
+  );
+
   return { geminiDir, dataDir, conversationId };
 }
 
@@ -345,6 +362,7 @@ describe("dist/server.mjs", () => {
       assert.deepEqual(
         Object.keys(save.inputSchema?.properties ?? {}).sort(),
         [
+          "conversationId",
           "eagerMcpServers",
           "language",
           "modelWindowOverrides",
@@ -430,6 +448,26 @@ describe("dist/server.mjs", () => {
         arguments: {},
       });
       assert.equal(refreshed.structuredContent?.status, "ok");
+
+      // A settings save must not move the view away from a selected chat.
+      const preserved = await client.request<ToolCallResult>("tools/call", {
+        name: "save_lens_settings",
+        arguments: { conversationId: "smoke-chat-2" },
+      });
+      assert.equal(
+        (preserved.structuredContent?.conversation as { id?: string } | null)?.id,
+        "smoke-chat-2",
+      );
+
+      // Without an explicit id the annotated chat is still auto-followed.
+      const autoFollowed = await client.request<ToolCallResult>("tools/call", {
+        name: "save_lens_settings",
+        arguments: {},
+      });
+      assert.equal(
+        (autoFollowed.structuredContent?.conversation as { id?: string } | null)?.id,
+        fixture.conversationId,
+      );
 
       // Language-only changes do not require a restart.
       const languageOnly = await client.request<ToolCallResult>("tools/call", {

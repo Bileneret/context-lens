@@ -33,7 +33,7 @@ export type ConversationEntry = {
   /** Value from the annotation file, if it existed. */
   lastUserViewMs: number | null;
   transcriptMtimeMs: number;
-  /** ISO-8601 of `max(lastUserViewMs, transcriptMtimeMs)`. */
+  /** ISO-8601 of `lastUserViewMs ?? transcriptMtimeMs`. */
   updatedAt: string;
   transcriptPath: string;
   /** Annotation file path, or `null` when the sidecar is absent. */
@@ -336,7 +336,10 @@ function buildEntry(
   const title = sanitized.length > 0 ? sanitized : `Conversation ${conversationId.slice(0, 8)}`;
 
   const lastUserViewMs = annotation.data?.lastUserViewMs ?? null;
-  const activityMs = Math.max(lastUserViewMs ?? 0, transcriptMtimeMs);
+  // A background chat that keeps appending to its transcript must never look
+  // fresher than a chat the user opened, so the transcript mtime is only a
+  // fallback (never `max(view, mtime)`).
+  const activityMs = lastUserViewMs ?? transcriptMtimeMs;
   const hasAnnotation = annotation.exists;
 
   return {
@@ -374,6 +377,12 @@ export function describeConversation(
 /**
  * Lists conversations that have a transcript, newest activity first.
  *
+ * Sorting follows the strict `last_user_view_time` priority: annotated chats
+ * the user actually opened always rank above chats without a view timestamp,
+ * which fall back to their transcript mtime. A background agent writing to
+ * `transcript.jsonl` therefore cannot steal the auto-followed chat from the one
+ * on screen.
+ *
  * Files without `.pbtxt` annotations are included with a synthetic title and
  * their transcript mtime as the activity timestamp.
  */
@@ -408,9 +417,18 @@ export function discoverConversations(
   }
 
   entries.sort((left, right) => {
-    const leftKey = Math.max(left.lastUserViewMs ?? 0, left.transcriptMtimeMs);
-    const rightKey = Math.max(right.lastUserViewMs ?? 0, right.transcriptMtimeMs);
-    if (rightKey !== leftKey) return rightKey - leftKey;
+    const leftViewed = left.lastUserViewMs;
+    const rightViewed = right.lastUserViewMs;
+
+    if (leftViewed !== null && rightViewed !== null) {
+      if (rightViewed !== leftViewed) return rightViewed - leftViewed;
+    } else if (leftViewed !== null) {
+      return -1; // Viewed chats always outrank unannotated ones.
+    } else if (rightViewed !== null) {
+      return 1;
+    } else if (right.transcriptMtimeMs !== left.transcriptMtimeMs) {
+      return right.transcriptMtimeMs - left.transcriptMtimeMs;
+    }
     return left.id.localeCompare(right.id);
   });
 

@@ -352,6 +352,11 @@ registerAppTool(
         .optional(),
       eagerMcpServers: z.array(z.string()).optional(),
       pinnedConversationId: z.string().nullable().optional(),
+      /**
+       * Conversation the view is currently showing. Settings saves must not
+       * jump the UI back to the auto-followed chat.
+       */
+      conversationId: z.string().optional(),
     },
     _meta: {
       ui: {
@@ -377,7 +382,14 @@ registerAppTool(
       before.surfaces.global !== after.surfaces.global ||
       before.surfaces.inline !== after.surfaces.inline;
 
-    const payload = await buildSnapshot(null);
+    // A freshly pinned conversation wins over the id the view sent: passing
+    // `null` lets `buildSnapshot` resolve the pin from the settings just saved.
+    const justPinned =
+      typeof args.pinnedConversationId === "string" &&
+      args.pinnedConversationId.trim().length > 0;
+    const payload = await buildSnapshot(
+      justPinned ? null : (args.conversationId ?? null),
+    );
     return {
       content: [{ type: "text" as const, text: summarize(payload) }],
       structuredContent: {

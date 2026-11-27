@@ -216,11 +216,34 @@ describe("exact_db breakdown", () => {
     );
 
     assert.equal(payload.status, "ok");
-    assert.equal(payload.totalPromptTokens, null);
-    assert.equal(payload.usedFraction, null);
+    // No `db.usage`, so the exact category sum becomes the prompt total.
+    assert.equal(payload.totalPromptTokens, 4800);
+    assert.equal(payload.usedFraction, 4800 / 512_000);
     assert.equal(payload.effectiveLimitTokens, 512_000);
     assert.equal(payload.breakdownSource, "exact_db");
     assertSharesSumToOne(payload.categories);
+  });
+
+  it("warns when a known model still has no resolvable compaction limit", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          model: "experimental-unknown-model",
+          activePlannerSteps: [step(1000, 0)],
+        }),
+      }),
+    );
+
+    assert.equal(payload.status, "ok");
+    assert.equal(payload.totalPromptTokens, 1000);
+    assert.equal(payload.effectiveLimitTokens, null);
+    assert.equal(payload.usedFraction, null);
+    assert.ok(payload.warnings.includes("Window limit unknown for model"));
+    // The "model not reported" warning must not fire alongside it.
+    assert.equal(
+      payload.warnings.includes("Window limit unknown (model not reported)"),
+      false,
+    );
   });
 
   it("falls back to the usage counters for the system base", () => {
