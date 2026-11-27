@@ -1,5 +1,9 @@
 # Context Lens
 
+[![CI](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Bileneret/context-lens)](https://github.com/Bileneret/context-lens/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Official MCP App (`ui://`) context window & prompt-cache monitor — Zero-RPC, Zero-OAuth, Zero-CDP, Zero-Python.**
 
 Context Lens is a local, read-only MCP App for the Antigravity App. It shows how full
@@ -17,6 +21,20 @@ tools: show_context_lens, refresh_context_lens, save_lens_settings
 The default `show_context_lens` tool is **app-only** (`visibility: ["app"]`): the model
 never sees it, so the monitor costs **0 prompt tokens**.
 
+## Screenshots
+
+Synthetic captures with sample English data (no real conversation text). The auxiliary
+pane in Light (10×10 grid) and Dark (stacked bar), followed by the full-width global
+dashboard.
+
+| Light — 10×10 grid | Dark — stacked bar |
+| :---: | :---: |
+| ![Context Lens side pane, light theme, grid view](assets/preview-light.png) | ![Context Lens side pane, dark theme, bar view](assets/preview-dark.png) |
+
+Global dashboard (Dark, two-column layout):
+
+![Context Lens global dashboard, dark theme](assets/preview-global-dark.png)
+
 ---
 
 ## Features
@@ -29,8 +47,9 @@ Antigravity enforces two different limits, and Context Lens shows both:
 - **Native window** — the model's full context window (e.g. `1M`), with a `200K`
   long-context tier mark.
 
-The header reads like `115K / 512K · 22.5% · window 1M` and can switch between the two
-scales; a tick marks where compaction begins.
+The header shows usage and percentage (e.g. `284.5K / 512K (55.6%)`) alongside a
+`Native window` badge and lets you switch between the two scales; a tick marks where
+compaction begins.
 
 ### Hybrid data engine (exact DB → transcript fallback)
 - **`exact_db`** — reads the locally stored `conversations/<id>.db` **read-only** through
@@ -118,7 +137,7 @@ particular tool.
 
 ### 1. Download
 
-Grab both files from the **Releases** page of this repository:
+Grab both files from the [Releases](https://github.com/Bileneret/context-lens/releases/latest) page of this repository:
 
 - `context-lens-vX.Y.Z.zip`
 - `SHA256SUMS.txt`
@@ -194,8 +213,9 @@ npm test
 
 Context Lens reads only what is already stored on your machine, in read-only mode:
 
-- `~/.gemini/antigravity/brain/**` — `transcript.jsonl`, `transcript_full.jsonl`,
-  annotations;
+- `~/.gemini/antigravity/brain/**` — `transcript.jsonl` and `transcript_full.jsonl`;
+- `~/.gemini/antigravity/annotations/*.pbtxt` — conversation titles and
+  `last_user_view_time`;
 - `~/.gemini/antigravity/conversations/<id>.db` — opened with `readOnly: true`;
 - `~/.gemini/config/**` — `GEMINI.md`, config, skills and MCP server settings (to
   estimate tool/skill weight).
@@ -210,21 +230,6 @@ This is an independent MIT project. It is **not affiliated with, endorsed by, or
 supported by Google**. Antigravity is a product of Google LLC; the name is used only to
 describe compatibility. The plugin name and assets intentionally avoid Google or
 Antigravity branding.
-
----
-
-## Screenshots
-
-Synthetic captures with sample English data (no conversation text). The auxiliary pane in
-Light (10×10 grid) and Dark (stacked bar), followed by the full-width global dashboard.
-
-| Light — 10×10 grid | Dark — stacked bar |
-| :---: | :---: |
-| ![Context Lens side pane, light theme, grid view](assets/preview-light.png) | ![Context Lens side pane, dark theme, bar view](assets/preview-dark.png) |
-
-Global dashboard (Dark, two-column layout):
-
-![Context Lens global dashboard, dark theme](assets/preview-global-dark.png)
 
 ---
 
