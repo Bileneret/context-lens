@@ -51,6 +51,22 @@ export type McpServerSummary = {
   tokens: number;
   /** Absolute path of the config file that declares the server, if known. */
   configPath?: string | null;
+  /** Cost of listing tool names only (`toolCount * LAZY_TOKENS_PER_TOOL`). */
+  lazyTokens?: number;
+  /** Cost of the full tool schemas (`estimateTokensFromChars(eagerChars)`). */
+  eagerTokens?: number;
+  /** Owning plugin directory name for plugin servers, `null` for global ones. */
+  pluginName?: string | null;
+};
+
+/** One enabled plugin contributing skills and/or active MCP servers. */
+export type PluginItemSummary = {
+  name: string;
+  configPath: string | null;
+  skillNames: string[];
+  skillTokens: number;
+  mcpServerNames: string[];
+  mcpTokens: number;
 };
 
 /** Everything the breakdown engine needs from local configuration. */
@@ -74,6 +90,8 @@ export type ConfigScanResult = {
   metaFiles: MetaFileSummary[];
   /** Itemized active `SKILL.md` index entries (v0.2.0 drill-down). */
   skills: SkillItemSummary[];
+  /** Enabled plugins contributing at least one skill or active MCP server. */
+  plugins?: PluginItemSummary[];
 };
 
 type FileRead = { text: string; mtimeMs: number; size: number };
@@ -429,12 +447,18 @@ function collectSkills(
   return { count, indexChars, items };
 }
 
-type RawMcpServer = { name: string; config: Record<string, unknown>; configPath: string };
+type RawMcpServer = {
+  name: string;
+  config: Record<string, unknown>;
+  configPath: string;
+  pluginName: string | null;
+};
 
 function readMcpConfig(
   file: string,
   cache: ScanCache,
   note: (label: string, file: string, mtimeMs: number, size: number) => void,
+  pluginName: string | null = null,
 ): RawMcpServer[] {
   const config = cache.read(file);
   if (!config) return [];
@@ -447,7 +471,7 @@ function readMcpConfig(
   const servers: RawMcpServer[] = [];
   for (const [name, value] of Object.entries(parsed.mcpServers)) {
     if (!isRecord(value)) continue;
-    servers.push({ name, config: value, configPath });
+    servers.push({ name, config: value, configPath, pluginName });
   }
   return servers;
 }
@@ -466,7 +490,7 @@ function collectMcpServers(
   }
   for (const plugin of plugins) {
     const file = path.join(plugin.dir, "mcp_config.json");
-    for (const server of readMcpConfig(file, cache, note)) {
+    for (const server of readMcpConfig(file, cache, note, plugin.name)) {
       if (!byName.has(server.name)) byName.set(server.name, server);
     }
   }
@@ -520,9 +544,9 @@ function collectMcpServers(
     }
 
     const eager = eagerNames.has(name);
-    const serverTokens = eager
-      ? estimateTokensFromChars(eagerChars)
-      : toolCount * LAZY_TOKENS_PER_TOOL;
+    const lazyTokens = toolCount * LAZY_TOKENS_PER_TOOL;
+    const eagerTokens = estimateTokensFromChars(eagerChars);
+    const serverTokens = eager ? eagerTokens : lazyTokens;
 
     servers.push({
       name,
@@ -530,11 +554,50 @@ function collectMcpServers(
       toolCount,
       tokens: serverTokens,
       configPath: server.configPath,
+      lazyTokens,
+      eagerTokens,
+      pluginName: server.pluginName,
     });
     tokens += serverTokens;
   }
 
   return { servers, tokens };
+}
+
+/**
+ * Groups active skills and MCP servers by their owning plugin.
+ *
+ * `plugin.json` is read opportunistically for `configPath` only: it is never
+ * `note`d, so the fingerprint and `maxConfigMtimeMs` stay unchanged.
+ */
+function collectPlugins(
+  paths: GeminiPaths,
+  plugins: Array<{ name: string; dir: string }>,
+  skills: SkillItemSummary[],
+  servers: McpServerSummary[],
+  cache: ScanCache,
+): PluginItemSummary[] {
+  const result: PluginItemSummary[] = [];
+
+  for (const plugin of plugins) {
+    const pluginSkills = skills.filter((skill) => skill.source === plugin.name);
+    const pluginServers = servers.filter((server) => server.pluginName === plugin.name);
+    if (pluginSkills.length === 0 && pluginServers.length === 0) continue;
+
+    const pluginJson = path.join(plugin.dir, "plugin.json");
+    const configPath = cache.read(pluginJson) ? path.resolve(pluginJson) : paths.globalConfigPath;
+
+    result.push({
+      name: plugin.name,
+      configPath,
+      skillNames: pluginSkills.map((skill) => skill.name),
+      skillTokens: pluginSkills.reduce((sum, skill) => sum + skill.tokens, 0),
+      mcpServerNames: pluginServers.map((server) => server.name),
+      mcpTokens: pluginServers.reduce((sum, server) => sum + server.tokens, 0),
+    });
+  }
+
+  return result.sort((left, right) => compareByName(left.name, right.name));
 }
 
 /**
@@ -568,6 +631,7 @@ export function scanConfig(
   const plugins = enabledPluginNames(paths, cache, note);
   const skills = collectSkills(paths, plugins, cache, note);
   const mcp = collectMcpServers(paths, settings, plugins, cache, note);
+  const pluginItems = collectPlugins(paths, plugins, skills.items, mcp.servers, cache);
 
   let metaFiles = meta.metaFiles;
   const trimmedWorkspace = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
@@ -594,5 +658,6 @@ export function scanConfig(
     maxConfigMtimeMs,
     metaFiles,
     skills: skills.items,
+    plugins: pluginItems,
   };
 }

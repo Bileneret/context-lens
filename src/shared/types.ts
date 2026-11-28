@@ -33,6 +33,13 @@ export type LensSettings = {
   eagerMcpServers: string[];
   /** Conversation the user pinned in the UI; auto-follow is disabled meanwhile. */
   pinnedConversationId: string | null;
+  /**
+   * Threshold alert configuration.
+   *
+   * Optional so settings literals written before v0.3.0 keep compiling;
+   * `loadSettings` always fills it from {@link DEFAULT_ALERT_SETTINGS}.
+   */
+  alerts?: AlertSettings;
 };
 
 /**
@@ -48,6 +55,8 @@ export type LensSettingsPatch = {
   modelWindowOverrides?: Record<string, number | null>;
   eagerMcpServers?: string[];
   pinnedConversationId?: string | null;
+  /** Partial alert update; omitted fields keep their current values. */
+  alerts?: Partial<AlertSettings>;
 };
 
 /** Recursively makes every property and array element read-only. */
@@ -56,6 +65,29 @@ export type DeepReadonly<T> = T extends (infer U)[]
   : T extends object
     ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
     : T;
+
+/** Configurable threshold alerts persisted in `settings.json`. */
+export type AlertSettings = {
+  /** Master switch for threshold alerts. */
+  enabled: boolean;
+  /** Warn when compaction-scale usage reaches this percent (50..98). */
+  compactionWarnPercent: number;
+  /** Warn when prompt size crosses the 200K long-context tier. */
+  tier200kWarn: boolean;
+  /** Warn when the last step delta is at least this many tokens (0 disables). */
+  heavyStepTokens: number;
+  /** Warn when cache hit rate stays below this percent for 2+ steps (0 disables). */
+  brokenCacheHitPercent: number;
+};
+
+/** Threshold defaults, applied to settings files written before v0.3.0. */
+export const DEFAULT_ALERT_SETTINGS: DeepReadonly<AlertSettings> = Object.freeze({
+  enabled: true,
+  compactionWarnPercent: 75,
+  tier200kWarn: true,
+  heavyStepTokens: 25_000,
+  brokenCacheHitPercent: 30,
+});
 
 /**
  * Settings used before `${PLUGIN_DATA}/settings.json` exists.
@@ -70,6 +102,7 @@ export const DEFAULT_LENS_SETTINGS: DeepReadonly<LensSettings> = Object.freeze({
   modelWindowOverrides: Object.freeze({}),
   eagerMcpServers: Object.freeze([]),
   pinnedConversationId: null,
+  alerts: DEFAULT_ALERT_SETTINGS,
 });
 
 /** Shape of the locally stored session log that produced the numbers. */
@@ -212,6 +245,34 @@ export type SessionTotals = {
   partial: boolean;
 };
 
+/** Which threshold rule produced a {@link ContextAlert}. */
+export type ContextAlertKind =
+  | "compaction_near"
+  | "broken_cache"
+  | "tier_200k"
+  | "heavy_step";
+
+/** Visual urgency of an alert. */
+export type ContextAlertSeverity = "info" | "warn" | "danger";
+
+/** Quick action the view offers next to an alert. */
+export type ContextAlertAction = "handoff" | "cache_diag" | "inspect_messages";
+
+/** One active threshold alert computed on the server (never raw text). */
+export type ContextAlert = {
+  kind: ContextAlertKind;
+  severity: ContextAlertSeverity;
+  action: ContextAlertAction;
+  /** Primary numeric value (percent, tokens, or hit-rate percent by kind). */
+  value: number;
+  /** Configured threshold that was crossed. */
+  threshold: number;
+  /** Consecutive low-cache step count, for `broken_cache` only. */
+  streakCount?: number;
+  /** Optional sanitized metadata (e.g. the driver label for `heavy_step`). */
+  detail?: string;
+};
+
 /** One redacted row of a category drilldown (never raw message text). */
 export type DrilldownItem = {
   label: string;
@@ -272,8 +333,124 @@ export type CacheDiagnosticsPayload = {
   generatedAt: string;
 };
 
-/** Diagnostics payload opened from a lens card (drilldown or cache view). */
-export type ContextDiagnosticsPayload = CategoryDrilldownPayload | CacheDiagnosticsPayload;
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 — Handoff, What-If, diagnostic dump                                 */
+/* -------------------------------------------------------------------------- */
+
+/** Extraction mode of `build_handoff_summary`. */
+export type HandoffMode = "standard" | "structural";
+
+/** Ready-to-paste context handoff for a fresh chat ("fake compact"). */
+export type HandoffSummaryPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  mode: HandoffMode;
+  conversationId: string | null;
+  title: string;
+  model: string | null;
+  /** Redacted Markdown handoff, capped at `MAX_HANDOFF_CHARS`. */
+  markdown: string;
+  estimatedTokens: number;
+  /** Number of secret patterns masked while building the summary. */
+  redactionCount: number;
+  /** Basenames of the artifacts that contributed to the summary. */
+  artifactsIncluded: string[];
+  filesCount: number;
+  commandsCount: number;
+  generatedAt: string;
+};
+
+/** One enabled plugin contributing skills and/or MCP servers (What-If view). */
+export type WhatIfPluginGroup = {
+  name: string;
+  skillNames: string[];
+  mcpServerNames: string[];
+  /** Combined current token estimate for this plugin's skills + servers. */
+  totalTokens: number;
+  configFileUri?: string;
+};
+
+/** One active MCP server (What-If view). */
+export type WhatIfMcpServer = {
+  name: string;
+  pluginName: string | null;
+  toolCount: number;
+  eager: boolean;
+  /** Cost of listing tool names only (`toolCount * LAZY_TOKENS_PER_TOOL`). */
+  lazyTokens: number;
+  /** Cost of the full tool schemas (`estimateTokensFromChars(eagerChars)`). */
+  eagerTokens: number;
+  configFileUri?: string;
+};
+
+/** One active `SKILL.md` index entry (What-If view). */
+export type WhatIfSkillItem = {
+  name: string;
+  source: string;
+  tokens: number;
+  fileUri?: string;
+};
+
+/** One instruction/rules file (What-If view). */
+export type WhatIfMetaFile = {
+  label: string;
+  scope: "global" | "workspace";
+  tokens: number;
+  fileUri?: string;
+};
+
+/** Read-only catalog the What-If simulator computes savings from. */
+export type WhatIfCatalogPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "what_if";
+  breakdownSource: BreakdownSource;
+  baselinePromptTokens: number | null;
+  effectiveLimitTokens: number | null;
+  plugins: WhatIfPluginGroup[];
+  mcpServers: WhatIfMcpServer[];
+  skills: WhatIfSkillItem[];
+  metaFiles: WhatIfMetaFile[];
+  generatedAt: string;
+};
+
+/** Strictly anonymized environment dump for issue reports. */
+export type DiagnosticInfoPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "env";
+  pluginVersion: string;
+  nodeVersion: string;
+  platform: string;
+  arch: string;
+  status: ContextLensStatus;
+  breakdownSource: BreakdownSource;
+  generation: TranscriptGeneration;
+  effectiveLimitSource: EffectiveLimitSource;
+  sqliteAvailable: boolean;
+  dbPresent: boolean;
+  walPresent: boolean;
+  /** Table names only — never rows. */
+  dbTables: string[];
+  surfaces: SurfaceSettings;
+  alertsEnabled: boolean;
+  /** Counts only: never names, titles, paths or conversation IDs. */
+  counts: {
+    conversations: number;
+    plugins: number;
+    mcpServers: number;
+    eagerMcpServers: number;
+    skills: number;
+    metaFiles: number;
+  };
+  /** Preformatted anonymized Markdown/text dump ready for GitHub issues. */
+  text: string;
+  generatedAt: string;
+};
+
+/** Diagnostics payload opened from a lens card (drilldown, cache, what-if, env). */
+export type ContextDiagnosticsPayload =
+  | CategoryDrilldownPayload
+  | CacheDiagnosticsPayload
+  | WhatIfCatalogPayload
+  | DiagnosticInfoPayload;
 
 /** Everything the view needs to render a single snapshot. */
 export type ContextLensPayload = {
@@ -315,6 +492,8 @@ export type ContextLensPayload = {
   burnRate?: BurnRateMetrics | null;
   /** Full-session token accumulators (survives `CHECKPOINT`). */
   sessionTotals?: SessionTotals | null;
+  /** Threshold alerts active for this snapshot (empty when alerts are off). */
+  alerts?: ContextAlert[];
   /** Set to `"inline"` by `show_context_lens_inline` so the view renders a compact chat card. */
   surface?: PayloadSurface;
   /** Present only on the lightweight "nothing changed" response. */

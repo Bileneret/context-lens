@@ -358,6 +358,8 @@ export function decodeConversationMetadata(
 
 type SqliteStatementLike = {
   get: (...params: unknown[]) => unknown;
+  /** Optional so minimal test stubs that only implement `get` still fit. */
+  all?: (...params: unknown[]) => unknown[];
 };
 
 type SqliteDatabaseLike = {
@@ -548,4 +550,102 @@ export async function readConversationDb(
   }
 
   return cloneSnapshot(snapshot);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Diagnostic inspection                                                      */
+/* -------------------------------------------------------------------------- */
+
+/** Cheap, read-only facts about one conversation database. */
+export type DbInspection = {
+  sqliteAvailable: boolean;
+  dbPresent: boolean;
+  walPresent: boolean;
+  tables: string[];
+};
+
+/** Runs a loader, treating a rejected promise as "unavailable". */
+async function loadSqliteSafe(
+  loader: () => Promise<SqliteModuleLike | null>,
+): Promise<SqliteModuleLike | null> {
+  try {
+    return await loader();
+  } catch {
+    return null;
+  }
+}
+
+type TableNameRow = { name?: unknown };
+
+/** Table names from `sqlite_master`; `[]` when unavailable or unsupported. */
+function readTableNames(database: SqliteDatabaseLike): string[] {
+  try {
+    const statement = database.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+    );
+    if (typeof statement.all !== "function") return [];
+    const rows = statement.all();
+    if (!Array.isArray(rows)) return [];
+    const tables: string[] = [];
+    for (const row of rows) {
+      if (row === null || typeof row !== "object") continue;
+      const name = (row as TableNameRow).name;
+      if (typeof name === "string") tables.push(name);
+    }
+    return tables;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Inspects one conversation database for the diagnostic dump.
+ *
+ * Strictly read-only and never throws: a missing file, a locked database, a
+ * stub without `.all()`, or absent `node:sqlite` all degrade to safe values.
+ */
+export async function inspectConversationDb(
+  dbPath: string | null,
+  options: DbReaderOptions = {},
+): Promise<DbInspection> {
+  let sqliteAvailable = false;
+  let dbPresent = false;
+  let walPresent = false;
+  const tables: string[] = [];
+
+  try {
+    const sqlite =
+      options.disableSqlite === true
+        ? null
+        : await loadSqliteSafe(options.loadSqlite ?? loadNodeSqlite);
+    sqliteAvailable = sqlite !== null;
+
+    const path = typeof dbPath === "string" ? dbPath.trim() : "";
+    if (path.length > 0) {
+      const stat = statConversationDb(path);
+      dbPresent = stat !== null;
+      walPresent =
+        stat !== null && stat.walMtimeMs !== null && stat.walSize !== null;
+    }
+
+    if (sqlite !== null && dbPresent) {
+      let database: SqliteDatabaseLike | null = null;
+      try {
+        database = new sqlite.DatabaseSync(path, { readOnly: true });
+        tables.push(...readTableNames(database));
+      } catch {
+        // Locked, corrupt, or incompatible SQLite build.
+      } finally {
+        try {
+          database?.close();
+        } catch {
+          // Closing a half-open database is best-effort.
+        }
+      }
+    }
+  } catch {
+    // Never throw: keep whatever safe values were gathered so far.
+  }
+
+  return { sqliteAvailable, dbPresent, walPresent, tables };
 }

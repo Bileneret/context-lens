@@ -10,7 +10,9 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import path from "node:path";
 import { z } from "zod";
 import {
+  DEFAULT_ALERT_SETTINGS,
   DEFAULT_LENS_SETTINGS,
+  type AlertSettings,
   type LensSettings,
   type LensSettingsPatch,
   type SurfaceSettings,
@@ -33,6 +35,18 @@ const RawSettingsSchema = z.object({
   modelWindowOverrides: z.record(z.string(), z.unknown()).optional(),
   eagerMcpServers: z.array(z.unknown()).optional(),
   pinnedConversationId: z.string().nullable().optional(),
+  // Inner fields stay `unknown` so one corrupt alert cannot invalidate the
+  // whole file; `normalizeAlerts` validates and clamps each field on its own.
+  alerts: z
+    .object({
+      enabled: z.unknown().optional(),
+      compactionWarnPercent: z.unknown().optional(),
+      tier200kWarn: z.unknown().optional(),
+      heavyStepTokens: z.unknown().optional(),
+      brokenCacheHitPercent: z.unknown().optional(),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 type RawSettings = z.infer<typeof RawSettingsSchema>;
@@ -82,6 +96,64 @@ function normalizePinned(value: unknown): string | null {
   return trimmed;
 }
 
+function clampAlertNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+function alertBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+/**
+ * Normalizes an arbitrary `alerts` value from disk.
+ *
+ * Total by construction: every missing or corrupt field falls back to
+ * {@link DEFAULT_ALERT_SETTINGS}, so a bad alert never sinks the whole file.
+ * Always returns a fresh, mutable object (never the frozen singleton).
+ */
+export function normalizeAlerts(raw: unknown): AlertSettings {
+  const value =
+    typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  return {
+    enabled: alertBoolean(value.enabled, DEFAULT_ALERT_SETTINGS.enabled),
+    compactionWarnPercent: clampAlertNumber(
+      value.compactionWarnPercent,
+      50,
+      98,
+      DEFAULT_ALERT_SETTINGS.compactionWarnPercent,
+    ),
+    tier200kWarn: alertBoolean(value.tier200kWarn, DEFAULT_ALERT_SETTINGS.tier200kWarn),
+    heavyStepTokens: clampAlertNumber(
+      value.heavyStepTokens,
+      0,
+      10_000_000,
+      DEFAULT_ALERT_SETTINGS.heavyStepTokens,
+    ),
+    brokenCacheHitPercent: clampAlertNumber(
+      value.brokenCacheHitPercent,
+      0,
+      95,
+      DEFAULT_ALERT_SETTINGS.brokenCacheHitPercent,
+    ),
+  };
+}
+
+function cloneAlerts(alerts: AlertSettings): AlertSettings {
+  return {
+    enabled: alerts.enabled,
+    compactionWarnPercent: alerts.compactionWarnPercent,
+    tier200kWarn: alerts.tier200kWarn,
+    heavyStepTokens: alerts.heavyStepTokens,
+    brokenCacheHitPercent: alerts.brokenCacheHitPercent,
+  };
+}
+
 function toSettings(raw: RawSettings): LensSettings {
   return {
     language: raw.language ?? "en",
@@ -94,6 +166,7 @@ function toSettings(raw: RawSettings): LensSettings {
     modelWindowOverrides: normalizeLimits(raw.modelWindowOverrides),
     eagerMcpServers: normalizeEager(raw.eagerMcpServers),
     pinnedConversationId: normalizePinned(raw.pinnedConversationId),
+    alerts: normalizeAlerts(raw.alerts),
   };
 }
 
@@ -106,6 +179,7 @@ function cloneDefaults(): LensSettings {
     modelWindowOverrides: { ...DEFAULT_LENS_SETTINGS.modelWindowOverrides },
     eagerMcpServers: [...DEFAULT_LENS_SETTINGS.eagerMcpServers],
     pinnedConversationId: DEFAULT_LENS_SETTINGS.pinnedConversationId,
+    alerts: cloneAlerts(DEFAULT_ALERT_SETTINGS),
   };
 }
 
@@ -117,6 +191,7 @@ function cloneSettings(settings: LensSettings): LensSettings {
     modelWindowOverrides: { ...settings.modelWindowOverrides },
     eagerMcpServers: [...settings.eagerMcpServers],
     pinnedConversationId: settings.pinnedConversationId,
+    alerts: cloneAlerts(settings.alerts ?? DEFAULT_ALERT_SETTINGS),
   };
 }
 
@@ -182,6 +257,41 @@ function applyLimitPatch(
   return next;
 }
 
+/**
+ * Applies a partial alert patch on top of `current`.
+ *
+ * Fields absent from the patch, or carrying an invalid value, keep their
+ * current values — the same "ignore the bad value" rule as `surfaces`.
+ */
+function mergeAlerts(
+  current: AlertSettings,
+  patch: Partial<AlertSettings> | undefined,
+): AlertSettings {
+  if (!patch) return cloneAlerts(current);
+  return {
+    enabled: alertBoolean(patch.enabled, current.enabled),
+    compactionWarnPercent: clampAlertNumber(
+      patch.compactionWarnPercent,
+      50,
+      98,
+      current.compactionWarnPercent,
+    ),
+    tier200kWarn: alertBoolean(patch.tier200kWarn, current.tier200kWarn),
+    heavyStepTokens: clampAlertNumber(
+      patch.heavyStepTokens,
+      0,
+      10_000_000,
+      current.heavyStepTokens,
+    ),
+    brokenCacheHitPercent: clampAlertNumber(
+      patch.brokenCacheHitPercent,
+      0,
+      95,
+      current.brokenCacheHitPercent,
+    ),
+  };
+}
+
 function mergeSettings(current: LensSettings, patch: LensSettingsPatch): LensSettings {
   const language =
     patch.language === "en" || patch.language === "ru" ? patch.language : current.language;
@@ -225,6 +335,7 @@ function mergeSettings(current: LensSettings, patch: LensSettingsPatch): LensSet
     modelWindowOverrides,
     eagerMcpServers,
     pinnedConversationId,
+    alerts: mergeAlerts(current.alerts ?? DEFAULT_ALERT_SETTINGS, patch.alerts),
   };
 }
 
