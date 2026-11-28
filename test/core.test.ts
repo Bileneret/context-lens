@@ -78,10 +78,29 @@ describe("redact", () => {
     }
   });
 
+  it("masks the whole github gh?_ token family", () => {
+    for (const token of [
+      "ghp_abcdefghij1234567890",
+      "gho_abcdefghijklmnopqrst",
+      "ghu_abcdefghijklmnopqrst",
+      "ghs_abcdefghijklmnopqrst",
+      "ghr_abcdefghijklmnopqrst",
+    ]) {
+      assert.equal(redactText(token), REDACTED, `failed for ${token}`);
+      assert.equal(redactText(`token ${token}`), `token ${REDACTED}`, `failed for ${token}`);
+    }
+  });
+
   it("leaves ordinary text untouched", () => {
     const plain = "Fix the flaky test in models.ts (no secrets here)";
     assert.equal(redactText(plain), plain);
     assert.equal(redactText("sk-short"), "sk-short");
+  });
+
+  it("leaves whitespace-joined ordinary text untouched", () => {
+    const plain = "Plan\r\nfor\r\ntuesday:\tmeet sk soon (no dash)";
+    assert.equal(redactText(plain), plain);
+    assert.equal(sanitizeTitle(plain), "Plan for tuesday: meet sk soon (no dash)");
   });
 
   it("collapses whitespace and redacts inside titles", () => {
@@ -92,6 +111,25 @@ describe("redact", () => {
     assert.equal(
       sanitizeTitle("leaked sk-ABCDEFGH12345678 here"),
       `leaked ${REDACTED} here`,
+    );
+  });
+
+  it("redacts secrets split by a newline", () => {
+    // The raw patterns cannot span the newline; the whitespace-stripped
+    // sweep has to catch these.
+    assert.equal(redactText("sk-\nABCDEFGH12345678"), REDACTED);
+    assert.equal(redactText("ghp_\nabcdefghij1234567890"), REDACTED);
+    assert.equal(
+      redactText("leaked sk-\nABCDEFGH12345678 (pasted)"),
+      `leaked ${REDACTED} (pasted)`,
+    );
+    // Adjacent (unsplit) secrets keep redacting.
+    assert.equal(redactText("sk-ABCDEFGH12345678"), REDACTED);
+    assert.equal(redactText("ghp_abcdefghij1234567890"), REDACTED);
+    assert.equal(sanitizeTitle("sk-\nABCDEFGH12345678"), REDACTED);
+    assert.equal(
+      sanitizeTitle("leaked ghp_\nabcdefghij1234567890 (pasted)"),
+      `leaked ${REDACTED} (pasted)`,
     );
   });
 
