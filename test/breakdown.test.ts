@@ -83,6 +83,17 @@ function makeAnalysis(overrides: Partial<TranscriptAnalysis> = {}): TranscriptAn
     totalCompactionSavedTokens: 0,
     isPostCompaction: false,
     topHeavySteps: [],
+    activeUserTurns: 0,
+    activeUserTurnSnapshots: [],
+    lastStepDriver: null,
+    systemMessageStepIndices: [],
+    postCheckpointStepIndex: null,
+    sessionInputTokens: 0,
+    sessionCacheReadTokens: 0,
+    sessionOutputTokens: 0,
+    sessionPlannerSteps: 0,
+    sessionTotalsPartial: false,
+    detectedWorkspaceDir: null,
     ...overrides,
   };
 }
@@ -97,6 +108,8 @@ function makeConfig(overrides: Partial<ConfigScanResult> = {}): ConfigScanResult
     mcpTokens: 0,
     configFingerprint: "config-v1",
     maxConfigMtimeMs: 0,
+    metaFiles: [],
+    skills: [],
     ...overrides,
   };
 }
@@ -137,6 +150,7 @@ function step(inputTokens: number, cacheReadTokens = 0, stepIndex = 1) {
     cacheReadTokens,
     outputTokens: 10,
     model: "gemini-4-neon",
+    createdAt: null,
   };
 }
 

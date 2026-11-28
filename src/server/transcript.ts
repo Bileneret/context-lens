@@ -14,12 +14,16 @@
  * Only numbers and safe metadata leave this module — never raw text.
  */
 
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { sanitizeTitle } from "../shared/redact.ts";
-import type { TopHeavyStep, TranscriptGeneration } from "../shared/types.ts";
+import { redactText, sanitizeTitle } from "../shared/redact.ts";
+import type {
+  TopHeavyStep,
+  TopHeavyStepKind,
+  TranscriptGeneration,
+} from "../shared/types.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
 
 /** Upper bound for a full/active read of `transcript.jsonl`. */
@@ -38,6 +42,15 @@ export type PlannerStepInfo = {
   cacheReadTokens: number;
   outputTokens: number;
   model: string | null;
+  /** ISO-8601 timestamp of the request, when the log carries it. */
+  createdAt: string | null;
+};
+
+/** Heaviest step that preceded the newest token-bearing request. */
+export type LastStepDriver = {
+  label: string;
+  kind: TopHeavyStepKind;
+  tokens: number;
 };
 
 /** Newest request in the whole file (used for window usage and hit rate). */
@@ -101,6 +114,28 @@ export type TranscriptAnalysis = {
   isPostCompaction: boolean;
   /** Up to five heaviest steps/tool calls of the active window (redacted). */
   topHeavySteps: TopHeavyStep[];
+  /** `USER_INPUT` records inside the active window. */
+  activeUserTurns: number;
+  /** Newest `input + cache_read` observed for each active-window user turn. */
+  activeUserTurnSnapshots: number[];
+  /** Heaviest step seen just before the newest token-bearing request. */
+  lastStepDriver: LastStepDriver | null;
+  /** Step indices of `SYSTEM_MESSAGE` records inside the active window. */
+  systemMessageStepIndices: number[];
+  /** First planner step right after the last checkpoint. */
+  postCheckpointStepIndex: number | null;
+  /** Whole-session prompt tokens; never reset by a checkpoint. */
+  sessionInputTokens: number;
+  /** Whole-session cache-read tokens; never reset by a checkpoint. */
+  sessionCacheReadTokens: number;
+  /** Whole-session output tokens; never reset by a checkpoint. */
+  sessionOutputTokens: number;
+  /** Number of token-bearing planner steps in the whole session. */
+  sessionPlannerSteps: number;
+  /** `true` when the session accumulators miss bytes (`!readFromStart || isPartial`). */
+  sessionTotalsPartial: boolean;
+  /** Best-effort workspace root inferred from absolute tool-argument paths. */
+  detectedWorkspaceDir: string | null;
 };
 
 type RawRecord = Record<string, unknown>;
@@ -139,6 +174,22 @@ type FoldState = {
   /** `before` of the last checkpoint whose first post-compaction step is unseen. */
   pendingCompactionBeforeTokens: number | null;
   topHeavySteps: TopHeavyStep[];
+  /** Active-window counters, all reset by a `CHECKPOINT`. */
+  activeUserTurns: number;
+  activeUserTurnSnapshots: number[];
+  /** `true` until the next token-bearing step snapshots the current user turn. */
+  awaitingTurnSnapshot: boolean;
+  lastStepDriver: LastStepDriver | null;
+  pendingStepDriver: LastStepDriver | null;
+  systemMessageStepIndices: number[];
+  postCheckpointStepIndex: number | null;
+  /** Whole-session counters, never reset by a `CHECKPOINT`. */
+  sessionInputTokens: number;
+  sessionCacheReadTokens: number;
+  sessionOutputTokens: number;
+  sessionPlannerSteps: number;
+  /** Unique normalized directories seen in tool arguments (never reset). */
+  workspaceCandidateDirs: string[];
 };
 
 /** A tool call awaiting its result, with the `SKILL.md` heuristic resolved. */
@@ -501,6 +552,221 @@ function resolveRecordText(record: RawRecord, resolver: FullTextResolver): Resol
 }
 
 /* -------------------------------------------------------------------------- */
+/* Workspace inference                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** Tool-argument keys that always describe a directory. */
+const DIRECTORY_ARG_KEYS = [
+  "DirectoryPath",
+  "directoryPath",
+  "SearchPath",
+  "searchPath",
+  "Cwd",
+  "cwd",
+] as const;
+
+/** Tool-argument keys that always describe a file. */
+const FILE_ARG_KEYS = ["file_path", "filePath", "TargetFile", "targetFile"] as const;
+
+/** Ambiguous keys: the presence of an extension decides file vs directory. */
+const GENERIC_PATH_ARG_KEYS = [
+  "Path",
+  "path",
+  "AbsolutePath",
+  "absolutePath",
+  "file",
+  "uri",
+] as const;
+
+/** Upper bound so a tool-heavy transcript cannot grow this list unbounded. */
+const MAX_WORKSPACE_CANDIDATES = 64;
+
+/** Files/directories whose presence marks a workspace root. */
+const WORKSPACE_MARKERS = [".git", ".agent", "GEMINI.md", "AGENTS.md", "package.json"] as const;
+
+/** Case-insensitive on Windows, exact elsewhere. */
+function samePath(left: string, right: string): boolean {
+  return process.platform === "win32"
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+/** `true` for absolute Windows (`C:\`, `C:/`) or POSIX paths. */
+function isAbsolutePathValue(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith("/");
+}
+
+/** `true` for the agent's own metadata directory, which is never a workspace. */
+function isAgentMetadataPath(value: string): boolean {
+  return /[/\\]\.gemini(?:[/\\]|$)/i.test(value);
+}
+
+/** `true` when the basename carries an extension (so the path is a file). */
+function looksLikeFilePath(value: string): boolean {
+  return path.extname(path.basename(value)).length > 0;
+}
+
+/** Normalizes one raw argument into a candidate workspace directory. */
+function workspaceCandidate(
+  value: string,
+  treatAsFile: boolean | "auto",
+): string | null {
+  let resolved = value.trim();
+  if (resolved.length === 0) return null;
+  if (redactText(resolved) !== resolved) return null;
+
+  if (resolved.startsWith("file:")) {
+    try {
+      resolved = fileURLToPath(resolved);
+    } catch {
+      return null;
+    }
+  }
+  if (redactText(resolved) !== resolved) return null;
+  if (isAgentMetadataPath(resolved)) return null;
+  if (/skill\.md$/i.test(resolved)) return null;
+  if (!isAbsolutePathValue(resolved)) return null;
+
+  const normalized = path.normalize(resolved);
+  const isFile = treatAsFile === "auto" ? looksLikeFilePath(normalized) : treatAsFile;
+  let directory = isFile ? path.dirname(normalized) : normalized;
+  const root = path.parse(directory).root;
+  if (directory.length > root.length) {
+    directory = directory.replace(/[\\/]+$/, "");
+  }
+  if (samePath(directory, root)) return null;
+  return directory;
+}
+
+/** Adds a candidate directory, keeping the list unique and bounded. */
+function addWorkspaceCandidate(
+  state: FoldState,
+  raw: unknown,
+  treatAsFile: boolean | "auto",
+): void {
+  const value = str(raw);
+  if (value === null) return;
+
+  const directory = workspaceCandidate(value, treatAsFile);
+  if (directory === null) return;
+  if (state.workspaceCandidateDirs.some((existing) => samePath(existing, directory))) {
+    return;
+  }
+  if (state.workspaceCandidateDirs.length >= MAX_WORKSPACE_CANDIDATES) return;
+
+  state.workspaceCandidateDirs.push(directory);
+}
+
+/** Collects candidate directories from every `tool_calls[].args` object. */
+function collectWorkspaceCandidates(state: FoldState, toolCalls: readonly unknown[]): void {
+  for (const call of toolCalls) {
+    if (!isRecord(call)) continue;
+    const args = call.args;
+    if (!isRecord(args)) continue;
+
+    for (const key of DIRECTORY_ARG_KEYS) addWorkspaceCandidate(state, args[key], false);
+    for (const key of FILE_ARG_KEYS) addWorkspaceCandidate(state, args[key], true);
+    for (const key of GENERIC_PATH_ARG_KEYS) {
+      addWorkspaceCandidate(state, args[key], "auto");
+    }
+  }
+}
+
+/** Root-preserving path splitting, used by the common-ancestor search. */
+function pathSegments(value: string): string[] {
+  const root = path.parse(value).root;
+  const rest = value
+    .slice(root.length)
+    .split(/[\\/]+/)
+    .filter((part) => part.length > 0);
+  return [root, ...rest];
+}
+
+/** Longest shared directory prefix, or `null` when only the FS root is shared. */
+function commonDirectory(dirs: readonly string[]): string | null {
+  if (dirs.length === 0) return null;
+
+  const first = pathSegments(path.normalize(dirs[0]));
+  let length = first.length;
+
+  for (const dir of dirs.slice(1)) {
+    const segments = pathSegments(path.normalize(dir));
+    let index = 0;
+    while (
+      index < length &&
+      index < segments.length &&
+      samePath(first[index], segments[index])
+    ) {
+      index += 1;
+    }
+    length = index;
+    if (length <= 1) return null;
+  }
+
+  if (length <= 1) return null;
+  let shared = first[0];
+  for (let index = 1; index < length; index += 1) {
+    shared = path.join(shared, first[index]);
+  }
+  return shared;
+}
+
+function hasWorkspaceMarker(directory: string): boolean {
+  return WORKSPACE_MARKERS.some((marker) => existsSync(path.join(directory, marker)));
+}
+
+/**
+ * Best-effort workspace root from absolute directories seen in tool arguments.
+ *
+ * The dominant filesystem-root group wins, its longest common ancestor is
+ * computed, and the result is walked up (at most six levels) until a workspace
+ * marker is found. Never throws: any filesystem failure falls back to the plain
+ * common ancestor, or `null`.
+ */
+function detectWorkspaceDir(candidates: readonly string[]): string | null {
+  if (candidates.length === 0) return null;
+
+  const groups = new Map<string, string[]>();
+  for (const dir of candidates) {
+    const root = path.parse(dir).root;
+    const key = process.platform === "win32" ? root.toLowerCase() : root;
+    const bucket = groups.get(key);
+    if (bucket === undefined) groups.set(key, [dir]);
+    else bucket.push(dir);
+  }
+
+  let best: string[] | null = null;
+  for (const bucket of groups.values()) {
+    if (best === null || bucket.length > best.length) best = bucket;
+  }
+  if (best === null) return null;
+
+  const shared = commonDirectory(best);
+  if (shared === null) return null;
+
+  try {
+    if (!statSync(shared).isDirectory()) return shared;
+  } catch {
+    return shared;
+  }
+
+  try {
+    let current = shared;
+    for (let level = 0; level < 7; level += 1) {
+      if (hasWorkspaceMarker(current)) return current;
+      const parent = path.dirname(current);
+      // Stop before the filesystem root: it is never a workspace of its own.
+      if (samePath(parent, current) || samePath(parent, path.parse(parent).root)) break;
+      current = parent;
+    }
+  } catch {
+    return shared;
+  }
+
+  return shared;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Fold                                                                       */
 /* -------------------------------------------------------------------------- */
 
@@ -536,6 +802,18 @@ function createEmptyState(): FoldState {
     totalCompactionSavedTokens: 0,
     pendingCompactionBeforeTokens: null,
     topHeavySteps: [],
+    activeUserTurns: 0,
+    activeUserTurnSnapshots: [],
+    awaitingTurnSnapshot: false,
+    lastStepDriver: null,
+    pendingStepDriver: null,
+    systemMessageStepIndices: [],
+    postCheckpointStepIndex: null,
+    sessionInputTokens: 0,
+    sessionCacheReadTokens: 0,
+    sessionOutputTokens: 0,
+    sessionPlannerSteps: 0,
+    workspaceCandidateDirs: [],
   };
 }
 
@@ -551,6 +829,12 @@ function cloneFoldState(state: FoldState): FoldState {
     lastUsage: state.lastUsage === null ? null : { ...state.lastUsage },
     pendingCalls: state.pendingCalls.map((call) => ({ ...call })),
     topHeavySteps: state.topHeavySteps.map((step) => ({ ...step })),
+    activeUserTurnSnapshots: [...state.activeUserTurnSnapshots],
+    lastStepDriver: state.lastStepDriver === null ? null : { ...state.lastStepDriver },
+    pendingStepDriver:
+      state.pendingStepDriver === null ? null : { ...state.pendingStepDriver },
+    systemMessageStepIndices: [...state.systemMessageStepIndices],
+    workspaceCandidateDirs: [...state.workspaceCandidateDirs],
   };
 }
 
@@ -570,6 +854,13 @@ function resetActiveWindow(state: FoldState): void {
   state.mediaTokens = 0;
   state.pendingCalls = [];
   state.topHeavySteps = [];
+  state.activeUserTurns = 0;
+  state.activeUserTurnSnapshots = [];
+  state.awaitingTurnSnapshot = false;
+  state.lastStepDriver = null;
+  state.pendingStepDriver = null;
+  state.systemMessageStepIndices = [];
+  state.postCheckpointStepIndex = null;
 }
 
 type FoldOptions = {
@@ -649,6 +940,29 @@ function textTokens(chars: number): number {
   return estimateTokensFromChars(chars);
 }
 
+/**
+ * Remembers the heaviest step seen since the last token-bearing request.
+ *
+ * Only a redacted label, a kind and a rounded token estimate are retained, so
+ * the incremental `append` path and a cold `reparse` select the same winner.
+ */
+function recordDriverCandidate(
+  state: FoldState,
+  kind: TopHeavyStepKind,
+  label: string,
+  tokens: number,
+): void {
+  if (!Number.isFinite(tokens) || tokens <= 0) return;
+  const clean = sanitizeTitle(label, 60);
+  if (clean.length === 0) return;
+
+  const rounded = Math.round(tokens);
+  const current = state.pendingStepDriver;
+  if (current === null || rounded > current.tokens) {
+    state.pendingStepDriver = { label: clean, kind, tokens: rounded };
+  }
+}
+
 /** Model names are the only free-form strings exposed; keep them clean. */
 function sanitizeModelName(value: unknown): string | null {
   const raw = str(value);
@@ -667,6 +981,7 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
     case "SYSTEM_MESSAGE": {
       const { content } = resolveRecordText(record, options.resolver);
       state.systemMessageChars += content?.length ?? 0;
+      if (stepIndex !== null) state.systemMessageStepIndices.push(stepIndex);
       break;
     }
 
@@ -693,6 +1008,16 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         tokens: textTokens(textChars) + media.tokens,
         estimated: true,
       });
+
+      // The next token-bearing step snapshots the prompt size for this turn.
+      state.activeUserTurns += 1;
+      state.awaitingTurnSnapshot = true;
+      recordDriverCandidate(
+        state,
+        "user",
+        "User message",
+        textTokens(textChars) + media.tokens,
+      );
       break;
     }
 
@@ -733,6 +1058,7 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
           cacheReadTokens,
           outputTokens,
           model,
+          createdAt: str(record.created_at),
         };
 
         state.lastUsage = {
@@ -742,6 +1068,31 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
           stepIndex: stepIndex ?? 0,
           createdAt: str(record.created_at),
         };
+
+        if (state.hasCheckpoint && state.activePlannerSteps.length === 0) {
+          state.postCheckpointStepIndex = stepIndex ?? 0;
+        }
+
+        const totalTokens = inputTokens + cacheReadTokens;
+        if (state.awaitingTurnSnapshot) {
+          state.activeUserTurnSnapshots.push(totalTokens);
+          state.awaitingTurnSnapshot = false;
+        } else if (state.activeUserTurnSnapshots.length > 0) {
+          state.activeUserTurnSnapshots[state.activeUserTurnSnapshots.length - 1] =
+            totalTokens;
+        }
+
+        // Session totals accumulate across checkpoints and survive resets.
+        state.sessionInputTokens += inputTokens;
+        state.sessionCacheReadTokens += cacheReadTokens;
+        state.sessionOutputTokens += outputTokens;
+        state.sessionPlannerSteps += 1;
+
+        // Freeze the heaviest step of the interval that just ended. The
+        // candidates recorded below belong to the next interval.
+        state.lastStepDriver = state.pendingStepDriver;
+        state.pendingStepDriver = null;
+
         state.activePlannerSteps.push(step);
         if (state.firstActiveStep === null) state.firstActiveStep = step;
 
@@ -763,6 +1114,13 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
 
       state.assistantTextChars += content?.length ?? 0;
       state.thinkingChars += thinking?.length ?? 0;
+
+      recordDriverCandidate(
+        state,
+        "assistant",
+        "Assistant reply",
+        textTokens((content?.length ?? 0) + (thinking?.length ?? 0)),
+      );
 
       pushHeavyStep(state, {
         stepIndex: stepIndex ?? 0,
@@ -786,7 +1144,9 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
           tokens: textTokens(callChars),
           estimated: true,
         });
+        recordDriverCandidate(state, "tool_call", toolCallLabel(call), textTokens(callChars));
       }
+      collectWorkspaceCandidates(state, calls);
       // Results are matched positionally to the calls of the latest planner.
       state.pendingCalls = describeToolCalls(calls);
       break;
@@ -813,6 +1173,12 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         tokens: textTokens(chars) + media.tokens,
         estimated: true,
       });
+      recordDriverCandidate(
+        state,
+        "tool_result",
+        pending ? `Result: ${pending.label}` : "Tool result",
+        textTokens(chars) + media.tokens,
+      );
       break;
     }
 
@@ -852,6 +1218,13 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         tokens: textTokens(content?.length ?? 0),
         estimated: true,
       });
+      // The summary is part of the next interval's input, not this one's.
+      recordDriverCandidate(
+        state,
+        "checkpoint",
+        "Checkpoint summary",
+        textTokens(content?.length ?? 0),
+      );
       break;
     }
 
@@ -1056,7 +1429,11 @@ function conversationBaseDir(transcriptFile: string): string {
 /* Snapshot                                                                   */
 /* -------------------------------------------------------------------------- */
 
-function buildAnalysis(state: FoldState, isPartial: boolean): TranscriptAnalysis {
+function buildAnalysis(
+  state: FoldState,
+  isPartial: boolean,
+  readFromStart: boolean,
+): TranscriptAnalysis {
   let model: string | null = null;
   let inherited = false;
 
@@ -1117,6 +1494,17 @@ function buildAnalysis(state: FoldState, isPartial: boolean): TranscriptAnalysis
     isPostCompaction:
       state.hasCheckpoint && state.activePlannerSteps.length === 0,
     topHeavySteps: state.topHeavySteps.map((step) => ({ ...step })),
+    activeUserTurns: state.activeUserTurns,
+    activeUserTurnSnapshots: [...state.activeUserTurnSnapshots],
+    lastStepDriver: state.lastStepDriver === null ? null : { ...state.lastStepDriver },
+    systemMessageStepIndices: [...state.systemMessageStepIndices],
+    postCheckpointStepIndex: state.postCheckpointStepIndex,
+    sessionInputTokens: state.sessionInputTokens,
+    sessionCacheReadTokens: state.sessionCacheReadTokens,
+    sessionOutputTokens: state.sessionOutputTokens,
+    sessionPlannerSteps: state.sessionPlannerSteps,
+    sessionTotalsPartial: !readFromStart || isPartial,
+    detectedWorkspaceDir: detectWorkspaceDir(state.workspaceCandidateDirs),
   };
 }
 
@@ -1129,12 +1517,16 @@ function cloneAnalysis(analysis: TranscriptAnalysis): TranscriptAnalysis {
     firstActiveStep:
       analysis.firstActiveStep === null ? null : { ...analysis.firstActiveStep },
     topHeavySteps: analysis.topHeavySteps.map((step) => ({ ...step })),
+    activeUserTurnSnapshots: [...analysis.activeUserTurnSnapshots],
+    lastStepDriver:
+      analysis.lastStepDriver === null ? null : { ...analysis.lastStepDriver },
+    systemMessageStepIndices: [...analysis.systemMessageStepIndices],
   };
 }
 
 /** Zeroed analysis used when no conversation (or no transcript) is available. */
 export function emptyTranscriptAnalysis(): TranscriptAnalysis {
-  return buildAnalysis(createEmptyState(), false);
+  return buildAnalysis(createEmptyState(), false, true);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1239,7 +1631,7 @@ export class TranscriptCache {
 
     // A checkpoint inside the appended bytes makes the active window complete.
     const isPartial = cached.isPartial && !state.hasCheckpoint;
-    const snapshot = buildAnalysis(state, isPartial);
+    const snapshot = buildAnalysis(state, isPartial, cached.readFromStart);
 
     this.entries.set(filePath, {
       mtimeMs,
@@ -1278,7 +1670,7 @@ export class TranscriptCache {
         state.firstStep = readFirstStepFromHead(filePath, size, baseDir);
       }
 
-      const snapshot = buildAnalysis(state, parsed.isPartial);
+      const snapshot = buildAnalysis(state, parsed.isPartial, parsed.readFromStart);
       this.entries.set(filePath, {
         mtimeMs,
         size,
@@ -1292,7 +1684,7 @@ export class TranscriptCache {
       return snapshot;
     }
 
-    const snapshot = buildAnalysis(state, false);
+    const snapshot = buildAnalysis(state, false, true);
     this.entries.set(filePath, {
       mtimeMs,
       size: 0,

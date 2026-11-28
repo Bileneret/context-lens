@@ -260,6 +260,7 @@ describe("transcript generations", () => {
         cacheReadTokens: 500,
         outputTokens: 20,
         model: "gemini-4-neon-xhigh",
+        createdAt: createdAt(1),
       },
     ]);
   });
@@ -315,6 +316,7 @@ describe("checkpoints", () => {
         cacheReadTokens: 1500,
         outputTokens: 20,
         model: "gemini-4-neon",
+        createdAt: createdAt(5),
       },
     ]);
     assert.equal(result.lastUsage?.stepIndex, 5);
@@ -637,6 +639,7 @@ describe("incremental cache", () => {
         cacheReadTokens: 0,
         outputTokens: 7,
         model: "claude-opus-5-5",
+        createdAt: createdAt(4),
       },
     ]);
     assert.equal(afterCheckpoint.userTextChars, 0);

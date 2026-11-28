@@ -178,6 +178,103 @@ export type TopHeavyStep = {
 /** Host surface that requested this snapshot. */
 export type PayloadSurface = "panel" | "inline";
 
+/** Growth of the newest active step over the previous one. */
+export type StepDelta = {
+  tokens: number;
+  stepIndex: number;
+  driverLabel: string | null;
+  driverKind: TopHeavyStepKind | null;
+};
+
+/** One point of the rolling burn-rate series. */
+export type BurnRatePoint = {
+  stepIndex: number;
+  totalTokens: number;
+  deltaTokens: number;
+};
+
+/** Rolling burn-rate series and forecasts for the active window. */
+export type BurnRateMetrics = {
+  series: BurnRatePoint[];
+  tokensPerAgentStep: number | null;
+  tokensPerUserTurn: number | null;
+  estAgentStepsLeft: number | null;
+  estUserTurnsLeft: number | null;
+};
+
+/** Full-session token accumulators that survive `CHECKPOINT`. */
+export type SessionTotals = {
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  cacheSavedTokens: number;
+  plannerSteps: number;
+  partial: boolean;
+};
+
+/** One redacted row of a category drilldown (never raw message text). */
+export type DrilldownItem = {
+  label: string;
+  tokens: number;
+  estimated: boolean;
+  /** Optional short tag: "Lazy", "Eager", "builtin", "workspace", "3 tools", etc. */
+  meta?: string;
+  /** Safe `file:///` URI for local config/rule/skill files (never message content). */
+  fileUri?: string;
+  /** Optional grouping header key: "db" | "files" | "steps" | "servers" | "skills". */
+  group?: string;
+};
+
+/** Drilldown payload for a single context category. */
+export type CategoryDrilldownPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "category";
+  categoryId: CategoryId;
+  breakdownSource: BreakdownSource;
+  totalTokens: number;
+  items: DrilldownItem[];
+  hasEstimatedMismatchNote: boolean;
+  generatedAt: string;
+};
+
+/** Why cache hit rate dropped at a given step. */
+export type CacheDropReasonKind =
+  | "checkpoint"
+  | "model_switch"
+  | "ttl_pause"
+  | "config_changed"
+  | "system_message"
+  | "prefix_shift";
+
+/** One explanation attached to a cache drop event. */
+export type CacheDropReason = {
+  kind: CacheDropReasonKind;
+  confidence: "exact" | "heuristic";
+  /** Optional safe metadata: e.g. pauseMinutes, fromModel, toModel. */
+  detail?: string;
+};
+
+/** A single drop of the cache hit rate between two steps. */
+export type CacheDropEvent = {
+  stepIndex: number;
+  fromHitRate: number | null;
+  toHitRate: number;
+  dropPoints: number;
+  reasons: CacheDropReason[];
+};
+
+/** Cache diagnostics payload (drops and their reasons). */
+export type CacheDiagnosticsPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "cache";
+  activeSteps: number;
+  drops: CacheDropEvent[];
+  generatedAt: string;
+};
+
+/** Diagnostics payload opened from a lens card (drilldown or cache view). */
+export type ContextDiagnosticsPayload = CategoryDrilldownPayload | CacheDiagnosticsPayload;
+
 /** Everything the view needs to render a single snapshot. */
 export type ContextLensPayload = {
   schemaVersion: typeof SCHEMA_VERSION;
@@ -212,6 +309,12 @@ export type ContextLensPayload = {
   settings: LensSettings;
   /** Stable fingerprint used by `refresh_context_lens` to skip recomputation. */
   revision: string;
+  /** Growth of the newest active step over the previous one, or `null`. */
+  delta?: StepDelta | null;
+  /** Rolling burn-rate series and forecasts for the active window. */
+  burnRate?: BurnRateMetrics | null;
+  /** Full-session token accumulators (survives `CHECKPOINT`). */
+  sessionTotals?: SessionTotals | null;
   /** Set to `"inline"` by `show_context_lens_inline` so the view renders a compact chat card. */
   surface?: PayloadSurface;
   /** Present only on the lightweight "nothing changed" response. */

@@ -25,12 +25,32 @@ export const LAZY_TOKENS_PER_TOOL = 9;
 /** Separator/formatting overhead per skill index entry. */
 const SKILL_ENTRY_OVERHEAD_CHARS = 4;
 
+/** One instruction file contributing to the meta-context bucket. */
+export type MetaFileSummary = {
+  label: string;
+  path: string;
+  chars: number;
+  tokens: number;
+  scope: "global" | "workspace";
+};
+
+/** One active `SKILL.md` entry as it is billed in the skill index. */
+export type SkillItemSummary = {
+  name: string;
+  path: string;
+  chars: number;
+  tokens: number;
+  source: "builtin" | "global" | string;
+};
+
 /** One MCP server contribution to the prompt. */
 export type McpServerSummary = {
   name: string;
   eager: boolean;
   toolCount: number;
   tokens: number;
+  /** Absolute path of the config file that declares the server, if known. */
+  configPath?: string | null;
 };
 
 /** Everything the breakdown engine needs from local configuration. */
@@ -50,6 +70,10 @@ export type ConfigScanResult = {
   configFingerprint: string;
   /** Newest mtime among the consulted files/directories. */
   maxConfigMtimeMs: number;
+  /** Itemized global + workspace instruction files (v0.2.0 drill-down). */
+  metaFiles: MetaFileSummary[];
+  /** Itemized active `SKILL.md` index entries (v0.2.0 drill-down). */
+  skills: SkillItemSummary[];
 };
 
 type FileRead = { text: string; mtimeMs: number; size: number };
@@ -152,6 +176,18 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** Locale-independent ascending sort for directory entry names. */
+function compareByName(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+/** Path identity used to de-duplicate itemized files across scopes. */
+function pathKey(resolved: string): string {
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 /**
  * Reads YAML frontmatter `name` and `description` without a YAML dependency.
  * Supports plain, quoted and simple block (`|` / `>`) scalars.
@@ -204,36 +240,98 @@ function readMetaContext(
   paths: GeminiPaths,
   cache: ScanCache,
   note: (label: string, file: string, mtimeMs: number, size: number) => void,
-): number {
+): { chars: number; metaFiles: MetaFileSummary[] } {
   let chars = 0;
+  const metaFiles: MetaFileSummary[] = [];
+
+  const addFile = (label: string, file: string, text: string): void => {
+    metaFiles.push({
+      label,
+      path: path.resolve(file),
+      chars: text.length,
+      tokens: estimateTokensFromChars(text.length),
+      scope: "global",
+    });
+    chars += text.length;
+  };
 
   const geminiMd = cache.read(paths.globalGeminiMdPath);
   if (geminiMd) {
-    chars += geminiMd.text.length;
+    addFile("GEMINI.md", paths.globalGeminiMdPath, geminiMd.text);
     note("gemini", paths.globalGeminiMdPath, geminiMd.mtimeMs, geminiMd.size);
   }
 
   const agentsMdPath = path.join(paths.configDir, "AGENTS.md");
   const agentsMd = cache.read(agentsMdPath);
   if (agentsMd) {
-    chars += agentsMd.text.length;
+    addFile("AGENTS.md", agentsMdPath, agentsMd.text);
     note("agents", agentsMdPath, agentsMd.mtimeMs, agentsMd.size);
   }
 
   const rulesDir = cache.list(paths.globalRulesDir);
   if (rulesDir) {
     note("rules-dir", paths.globalRulesDir, rulesDir.mtimeMs, rulesDir.entries.length);
-    for (const entry of rulesDir.entries) {
+    const entries = [...rulesDir.entries].sort((left, right) => compareByName(left.name, right.name));
+    for (const entry of entries) {
       if (!entry.isFile || !entry.name.toLowerCase().endsWith(".md")) continue;
       const file = path.join(paths.globalRulesDir, entry.name);
       const rule = cache.read(file);
       if (!rule) continue;
-      chars += rule.text.length;
+      addFile(`rules/${entry.name}`, file, rule.text);
       note("rule", file, rule.mtimeMs, rule.size);
     }
   }
 
-  return chars;
+  return { chars, metaFiles };
+}
+
+/**
+ * Best-effort scan of the workspace-level instruction files.
+ *
+ * Files here are reported for the drill-down only: they are never `note`d and
+ * never contribute to `metaContextChars`, so the existing revision fingerprint
+ * stays deterministic. Missing or unreadable files are skipped silently by the
+ * underlying {@link ScanCache}.
+ */
+function readWorkspaceMetaContext(
+  workspaceDir: string,
+  cache: ScanCache,
+  known: Set<string>,
+): MetaFileSummary[] {
+  const metaFiles: MetaFileSummary[] = [];
+
+  const addFile = (label: string, file: string): void => {
+    const resolved = path.resolve(file);
+    const key = pathKey(resolved);
+    if (known.has(key)) return;
+
+    const fileRead = cache.read(resolved);
+    if (!fileRead) return;
+
+    known.add(key);
+    metaFiles.push({
+      label,
+      path: resolved,
+      chars: fileRead.text.length,
+      tokens: estimateTokensFromChars(fileRead.text.length),
+      scope: "workspace",
+    });
+  };
+
+  addFile("GEMINI.md", path.join(workspaceDir, "GEMINI.md"));
+  addFile("AGENTS.md", path.join(workspaceDir, "AGENTS.md"));
+
+  const rulesDir = path.join(workspaceDir, ".agent", "rules");
+  const listing = cache.list(rulesDir);
+  if (!listing) return metaFiles;
+
+  const entries = [...listing.entries].sort((left, right) => compareByName(left.name, right.name));
+  for (const entry of entries) {
+    if (!entry.isFile || !entry.name.toLowerCase().endsWith(".md")) continue;
+    addFile(`.agent/rules/${entry.name}`, path.join(rulesDir, entry.name));
+  }
+
+  return metaFiles;
 }
 
 function enabledPluginNames(
@@ -267,12 +365,18 @@ function collectSkills(
   plugins: Array<{ name: string; dir: string }>,
   cache: ScanCache,
   note: (label: string, file: string, mtimeMs: number, size: number) => void,
-): { count: number; indexChars: number } {
+): { count: number; indexChars: number; items: SkillItemSummary[] } {
   const seen = new Set<string>();
   let count = 0;
   let indexChars = 0;
+  const items: SkillItemSummary[] = [];
 
-  const addSeed = (directory: string, label: string, rootFallbackName = ""): void => {
+  const addSeed = (
+    directory: string,
+    label: string,
+    source: string,
+    rootFallbackName = "",
+  ): void => {
     const listing = cache.list(directory);
     if (!listing) return;
     note(label, directory, listing.mtimeMs, listing.entries.length);
@@ -302,22 +406,30 @@ function collectSkills(
       const name = header.name ?? fallbackName;
       const description = header.description ?? "";
 
+      const entryChars = name.length + description.length + SKILL_ENTRY_OVERHEAD_CHARS;
       count += 1;
-      indexChars += name.length + description.length + SKILL_ENTRY_OVERHEAD_CHARS;
+      indexChars += entryChars;
+      items.push({
+        name,
+        path: resolved,
+        chars: entryChars,
+        tokens: estimateTokensFromChars(entryChars),
+        source,
+      });
     }
   };
 
-  addSeed(paths.builtinSkillsDir, "builtin-skills-dir");
-  addSeed(paths.globalSkillsDir, "global-skills-dir");
+  addSeed(paths.builtinSkillsDir, "builtin-skills-dir", "builtin");
+  addSeed(paths.globalSkillsDir, "global-skills-dir", "global");
 
   for (const plugin of plugins) {
-    addSeed(path.join(plugin.dir, "skills"), `plugin-skills:${plugin.name}`, plugin.name);
+    addSeed(path.join(plugin.dir, "skills"), `plugin-skills:${plugin.name}`, plugin.name, plugin.name);
   }
 
-  return { count, indexChars };
+  return { count, indexChars, items };
 }
 
-type RawMcpServer = { name: string; config: Record<string, unknown> };
+type RawMcpServer = { name: string; config: Record<string, unknown>; configPath: string };
 
 function readMcpConfig(
   file: string,
@@ -331,10 +443,11 @@ function readMcpConfig(
   const parsed = parseJson(config.text);
   if (!isRecord(parsed) || !isRecord(parsed.mcpServers)) return [];
 
+  const configPath = path.resolve(file);
   const servers: RawMcpServer[] = [];
   for (const [name, value] of Object.entries(parsed.mcpServers)) {
     if (!isRecord(value)) continue;
-    servers.push({ name, config: value });
+    servers.push({ name, config: value, configPath });
   }
   return servers;
 }
@@ -411,7 +524,13 @@ function collectMcpServers(
       ? estimateTokensFromChars(eagerChars)
       : toolCount * LAZY_TOKENS_PER_TOOL;
 
-    servers.push({ name, eager, toolCount, tokens: serverTokens });
+    servers.push({
+      name,
+      eager,
+      toolCount,
+      tokens: serverTokens,
+      configPath: server.configPath,
+    });
     tokens += serverTokens;
   }
 
@@ -424,10 +543,17 @@ function collectMcpServers(
  * The result is safe to cache only by its own fingerprint; callers compare
  * {@link ConfigScanResult.configFingerprint} to decide whether `systemBase`
  * can be reused after a `CHECKPOINT`.
+ *
+ * @param workspaceDir Optional absolute workspace root. When present, its
+ *   `GEMINI.md`, `AGENTS.md` and `.agent/rules/*.md` are itemized in
+ *   {@link ConfigScanResult.metaFiles} with `scope: "workspace"`. They are
+ *   informational only: they never change `metaContextChars`, the fingerprint
+ *   or `maxConfigMtimeMs`.
  */
 export function scanConfig(
   paths: GeminiPaths,
   settings: LensSettings,
+  workspaceDir?: string | null,
 ): ConfigScanResult {
   const cache = cacheFor(paths);
 
@@ -438,15 +564,27 @@ export function scanConfig(
     if (mtimeMs > maxConfigMtimeMs) maxConfigMtimeMs = mtimeMs;
   };
 
-  const metaContextChars = readMetaContext(paths, cache, note);
+  const meta = readMetaContext(paths, cache, note);
   const plugins = enabledPluginNames(paths, cache, note);
   const skills = collectSkills(paths, plugins, cache, note);
   const mcp = collectMcpServers(paths, settings, plugins, cache, note);
 
+  let metaFiles = meta.metaFiles;
+  const trimmedWorkspace = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
+  if (trimmedWorkspace.length > 0 && path.isAbsolute(trimmedWorkspace)) {
+    const known = new Set(metaFiles.map((file) => pathKey(path.resolve(file.path))));
+    const workspaceFiles = readWorkspaceMetaContext(
+      path.resolve(trimmedWorkspace),
+      cache,
+      known,
+    );
+    if (workspaceFiles.length > 0) metaFiles = [...metaFiles, ...workspaceFiles];
+  }
+
   fingerprint.sort();
 
   return {
-    metaContextChars,
+    metaContextChars: meta.chars,
     skillCount: skills.count,
     skillIndexChars: skills.indexChars,
     skillIndexTokens: estimateTokensFromChars(skills.indexChars),
@@ -454,5 +592,7 @@ export function scanConfig(
     mcpTokens: mcp.tokens,
     configFingerprint: fingerprint.join(";"),
     maxConfigMtimeMs,
+    metaFiles,
+    skills: skills.items,
   };
 }
