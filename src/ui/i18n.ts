@@ -658,7 +658,8 @@ export function formatTokens(tokens: number | null | undefined): string {
   const rounded = Math.round(tokens);
   const magnitude = Math.abs(rounded);
   if (magnitude < 1_000) return String(rounded);
-  if (magnitude < 1_000_000) return `${trimFraction((rounded / 1_000).toFixed(1))}K`;
+  // At `999.95K` the K form gains a 4th digit (`1000K`) — jump to M one tier early.
+  if (magnitude < 999_950) return `${trimFraction((rounded / 1_000).toFixed(1))}K`;
   return `${trimFraction((rounded / 1_000_000).toFixed(2))}M`;
 }
 
