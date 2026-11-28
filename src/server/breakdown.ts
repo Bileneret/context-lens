@@ -24,11 +24,16 @@ import type {
   LensSettings,
   TopHeavyStep,
 } from "../shared/types.ts";
-import { SCHEMA_VERSION } from "../shared/types.ts";
+import { DEFAULT_ALERT_SETTINGS, SCHEMA_VERSION } from "../shared/types.ts";
 import type { ConfigScanResult } from "./config_reader.ts";
 import type { DbConversationSnapshot, DbStat } from "./db_reader.ts";
 import { TOKEN_GROUP } from "./db_reader.ts";
-import { buildBurnRate, buildSessionTotals, buildStepDelta } from "./diagnostics.ts";
+import {
+  buildBurnRate,
+  buildContextAlerts,
+  buildSessionTotals,
+  buildStepDelta,
+} from "./diagnostics.ts";
 import type { ConversationEntry } from "./discovery.ts";
 import { resolveDualCapLimits } from "./models.ts";
 import type { TranscriptAnalysis } from "./transcript.ts";
@@ -89,6 +94,7 @@ function sortedLimitKey(record: Record<string, number>): string {
 }
 
 function settingsKey(settings: LensSettings): string {
+  const alerts = settings.alerts ?? DEFAULT_ALERT_SETTINGS;
   return [
     settings.language,
     settings.surfaces.auxPane ? "1" : "0",
@@ -98,6 +104,13 @@ function settingsKey(settings: LensSettings): string {
     sortedLimitKey(settings.modelWindowOverrides),
     [...settings.eagerMcpServers].sort().join(","),
     settings.pinnedConversationId ?? "",
+    [
+      alerts.enabled ? "1" : "0",
+      alerts.compactionWarnPercent,
+      alerts.tier200kWarn ? "1" : "0",
+      alerts.heavyStepTokens,
+      alerts.brokenCacheHitPercent,
+    ].join(":"),
   ].join("|");
 }
 
@@ -475,6 +488,7 @@ function copySettings(settings: LensSettings): LensSettings {
     modelWindowOverrides: { ...settings.modelWindowOverrides },
     eagerMcpServers: [...settings.eagerMcpServers],
     pinnedConversationId: settings.pinnedConversationId,
+    alerts: { ...(settings.alerts ?? DEFAULT_ALERT_SETTINGS) },
   };
 }
 
@@ -621,6 +635,16 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
   const burnRate = isPostCompaction ? null : buildBurnRate(analysis, effectiveLimitTokens);
   const sessionTotals = buildSessionTotals(analysis);
 
+  const alerts = buildContextAlerts({
+    status,
+    totalPromptTokens,
+    effectiveLimitTokens,
+    usedFraction,
+    delta,
+    analysis,
+    settings,
+  });
+
   const revision = computeRevision({
     conversationId: conversation?.id ?? null,
     transcriptStat: input.transcriptStat,
@@ -656,6 +680,7 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
     delta,
     burnRate,
     sessionTotals,
+    alerts,
     compaction: buildCompactionStats(analysis),
     topHeavySteps,
     conversations: buildConversationList(input, model),

@@ -20,6 +20,7 @@ import {
 } from "./breakdown.ts";
 import { scanConfig, type ConfigScanResult } from "./config_reader.ts";
 import {
+  inspectConversationDb,
   readConversationDb,
   statConversationDb,
   type DbConversationSnapshot,
@@ -28,12 +29,15 @@ import {
 import {
   buildCacheDiagnostics,
   buildCategoryDrilldown,
+  buildDiagnosticInfo,
+  buildWhatIfCatalog,
 } from "./diagnostics.ts";
 import {
   discoverConversations,
   resolveActiveConversation,
   type ConversationEntry,
 } from "./discovery.ts";
+import { buildHandoffSummary } from "./handoff.ts";
 import {
   conversationDbPath,
   resolveGeminiPaths,
@@ -181,6 +185,26 @@ async function loadSnapshotInputs(conversationId?: string | null): Promise<{
   const config = scanConfig(paths, settings, analysis.detectedWorkspaceDir);
 
   return { settings, conversation, analysis, stat, db, config };
+}
+
+/** Snapshot built from an already-loaded set of inputs (no conversation list). */
+function snapshotFromInputs(inputs: {
+  settings: ReturnType<typeof loadSettings>;
+  conversation: ConversationEntry | null;
+  analysis: TranscriptAnalysis;
+  stat: TranscriptStat | null;
+  db: DbConversationSnapshot | null;
+  config: ConfigScanResult;
+}): ContextLensPayload {
+  return buildContextLensPayload({
+    conversation: inputs.conversation,
+    conversations: [],
+    analysis: inputs.analysis,
+    db: inputs.db,
+    config: inputs.config,
+    settings: inputs.settings,
+    transcriptStat: inputs.stat,
+  });
 }
 
 async function buildSnapshot(conversationId?: string | null): Promise<ContextLensPayload> {
@@ -372,14 +396,65 @@ registerAppTool(
 
 registerAppTool(
   server,
+  "build_handoff_summary",
+  {
+    title: "Build Context Handoff Summary",
+    description:
+      "Build a redacted, ready-to-paste Markdown handoff of the current conversation on explicit user request.",
+    inputSchema: {
+      conversationId: z.string().optional(),
+      mode: z.enum(["standard", "structural"]).optional(),
+      locale: z.enum(["en", "ru"]).optional(),
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_RESOURCE_URI,
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ conversationId, mode, locale }) => {
+    const inputs = await loadSnapshotInputs(conversationId);
+    const payload = snapshotFromInputs(inputs);
+    const handoff = buildHandoffSummary({
+      conversationId: inputs.conversation?.id ?? null,
+      title: inputs.conversation?.title ?? "Untitled conversation",
+      model: payload.conversation?.model ?? inputs.analysis.model ?? null,
+      transcriptPath: inputs.conversation?.transcriptPath ?? null,
+      artifactsDir:
+        inputs.conversation === null
+          ? null
+          : path.join(paths.brainDir, inputs.conversation.id),
+      mode: mode ?? "standard",
+      locale: locale ?? inputs.settings.language,
+      totalPromptTokens: payload.totalPromptTokens,
+      effectiveLimitTokens: payload.effectiveLimitTokens,
+      compactionCount: inputs.analysis.compactionCount,
+      detectedWorkspaceDir: inputs.analysis.detectedWorkspaceDir,
+      generatedAt: payload.generatedAt,
+    });
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: `Context Lens handoff (${handoff.mode}): ~${handoff.estimatedTokens} tokens`,
+        },
+      ],
+      structuredContent: handoff,
+    };
+  },
+);
+
+registerAppTool(
+  server,
   "get_context_diagnostics",
   {
     title: "Context Lens Diagnostics",
     description:
-      "Return lazy category drill-down items or prompt-cache drop diagnostics for the selected conversation.",
+      "Return lazy data for the selected conversation: category drill-down, prompt-cache drops, the What-If savings catalog, or an anonymized environment dump.",
     inputSchema: {
       conversationId: z.string().optional(),
-      kind: z.enum(["category", "cache"]),
+      kind: z.enum(["category", "cache", "what_if", "env"]),
       categoryId: z
         .enum(["messages", "mcp_tools", "skills", "meta_context", "system_base"])
         .optional(),
@@ -407,6 +482,43 @@ registerAppTool(
       );
     }
 
+    if (kind === "what_if") {
+      const payload = snapshotFromInputs(inputs);
+      const catalog = buildWhatIfCatalog({
+        config: inputs.config,
+        baselinePromptTokens: payload.totalPromptTokens,
+        effectiveLimitTokens: payload.effectiveLimitTokens,
+        breakdownSource: payload.breakdownSource,
+      });
+      return diagnosticsResult(
+        `Context Lens diagnostics: what_if (${catalog.plugins.length} plugins, ${catalog.mcpServers.length} MCP servers)`,
+        catalog,
+      );
+    }
+
+    if (kind === "env") {
+      const payload = snapshotFromInputs(inputs);
+      const dbInfo = await inspectConversationDb(
+        inputs.conversation === null
+          ? null
+          : conversationDbPath(paths, inputs.conversation.id),
+      );
+      const conversations = discoverConversations(paths, {
+        limit: CONVERSATION_LIST_LIMIT,
+      });
+      const info = buildDiagnosticInfo({
+        pluginVersion: VERSION,
+        payload,
+        dbInfo,
+        config: inputs.config,
+        conversationCount: conversations.length,
+      });
+      return diagnosticsResult(
+        `Context Lens diagnostics: env (${info.status}, sqlite ${info.sqliteAvailable ? "available" : "unavailable"})`,
+        info,
+      );
+    }
+
     if (categoryId === undefined) {
       return {
         isError: true,
@@ -420,15 +532,7 @@ registerAppTool(
     }
 
     // Same source as the panel, so the total matches the row the user clicked.
-    const payload = buildContextLensPayload({
-      conversation: inputs.conversation,
-      conversations: [],
-      analysis: inputs.analysis,
-      db: inputs.db,
-      config: inputs.config,
-      settings: inputs.settings,
-      transcriptStat: inputs.stat,
-    });
+    const payload = snapshotFromInputs(inputs);
     const categoryTokens =
       payload.categories.find((category) => category.id === categoryId)?.tokens ?? 0;
     const diagnostics = buildCategoryDrilldown({
@@ -470,6 +574,15 @@ registerAppTool(
         .optional(),
       eagerMcpServers: z.array(z.string()).optional(),
       pinnedConversationId: z.string().nullable().optional(),
+      alerts: z
+        .object({
+          enabled: z.boolean().optional(),
+          compactionWarnPercent: z.number().optional(),
+          tier200kWarn: z.boolean().optional(),
+          heavyStepTokens: z.number().optional(),
+          brokenCacheHitPercent: z.number().optional(),
+        })
+        .optional(),
       /**
        * Conversation the view is currently showing. Settings saves must not
        * jump the UI back to the auto-followed chat.
@@ -492,6 +605,7 @@ registerAppTool(
       modelWindowOverrides: args.modelWindowOverrides,
       eagerMcpServers: args.eagerMcpServers,
       pinnedConversationId: args.pinnedConversationId,
+      alerts: args.alerts,
     };
 
     const after = saveSettings(dataDir, patch);

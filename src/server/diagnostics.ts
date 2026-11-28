@@ -29,14 +29,23 @@ import type {
   CacheDropReason,
   CategoryDrilldownPayload,
   CategoryId,
+  ContextAlert,
+  ContextLensPayload,
+  ContextLensStatus,
+  DiagnosticInfoPayload,
   DrilldownItem,
+  LensSettings,
   SessionTotals,
   StepDelta,
+  SurfaceSettings,
+  WhatIfCatalogPayload,
 } from "../shared/types.ts";
-import { SCHEMA_VERSION } from "../shared/types.ts";
+import { DEFAULT_ALERT_SETTINGS, SCHEMA_VERSION } from "../shared/types.ts";
 import type { ConfigScanResult } from "./config_reader.ts";
-import type { DbConversationSnapshot } from "./db_reader.ts";
+import { LAZY_TOKENS_PER_TOOL } from "./config_reader.ts";
+import type { DbConversationSnapshot, DbInspection } from "./db_reader.ts";
 import { TOKEN_GROUP } from "./db_reader.ts";
+import { normalizeAlerts } from "./storage.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
 import type { PlannerStepInfo, TranscriptAnalysis } from "./transcript.ts";
 
@@ -792,6 +801,397 @@ export function buildCacheDiagnostics(
     kind: "cache",
     activeSteps: steps.length,
     drops,
+    generatedAt: input.generatedAt ?? new Date().toISOString(),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 — Threshold alerts                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** Prompt size at which a session enters the 200K long-context tier. */
+export const TIER_200K_TOKENS = 200_000;
+
+/**
+ * Consecutive low-cache steps required before `broken_cache` fires.
+ *
+ * A single cold step right after a checkpoint is expected, so one bad step is
+ * never reported as a broken cache.
+ */
+export const BROKEN_CACHE_MIN_STREAK = 2;
+
+/** Statuses that carry no usable measurement, so no alert can be honest. */
+const ALERT_SILENT_STATUSES: ReadonlySet<ContextLensStatus> = new Set([
+  "empty",
+  "post_compaction",
+  "no_tokens",
+  "scaffold",
+]);
+
+/** Inputs of {@link buildContextAlerts}. */
+export type ContextAlertsInput = {
+  status: ContextLensStatus;
+  totalPromptTokens: number | null;
+  effectiveLimitTokens: number | null;
+  usedFraction: number | null;
+  delta: StepDelta | null;
+  analysis: TranscriptAnalysis;
+  settings: LensSettings;
+};
+
+/**
+ * Length of the trailing run of low-cache steps, plus the hit rate (0..1) of
+ * the newest step in that run.
+ *
+ * The walk goes from the tail backwards and stops at the first healthy step or
+ * at a step without prompt tokens. A zero-token step is not counted and also
+ * terminates the run: it carries no rate evidence either way.
+ */
+function brokenCacheStreak(
+  steps: readonly PlannerStepInfo[],
+  thresholdPercent: number,
+): { streak: number; latestRate: number } {
+  let streak = 0;
+  let latestRate = 0;
+
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step === undefined) break;
+
+    const total = totalTokensOf(step);
+    if (total <= 0) break;
+
+    const rate = step.cacheReadTokens / total;
+    if (rate * 100 + 1e-9 >= thresholdPercent) break;
+
+    // The first counted step is the newest one, so its rate is the headline.
+    if (streak === 0) latestRate = rate;
+    streak += 1;
+  }
+
+  return { streak, latestRate };
+}
+
+/**
+ * Active threshold alerts for the current snapshot, in a fixed priority order.
+ *
+ * Every value is a number taken from the payload or the transcript analysis;
+ * no text, path or message content is ever attached. `settings.alerts` is
+ * normalized first, so a settings file written before v0.3.0 still yields the
+ * documented defaults instead of "everything disabled".
+ */
+export function buildContextAlerts(input: ContextAlertsInput): ContextAlert[] {
+  const alerts = normalizeAlerts(input.settings.alerts);
+  if (!alerts.enabled) return [];
+  if (ALERT_SILENT_STATUSES.has(input.status)) return [];
+
+  const result: ContextAlert[] = [];
+  const { usedFraction, effectiveLimitTokens, totalPromptTokens, delta } = input;
+
+  // a. Compaction is approaching on the effective (not the native) budget.
+  if (
+    usedFraction !== null &&
+    effectiveLimitTokens !== null &&
+    usedFraction * 100 + 1e-9 >= alerts.compactionWarnPercent
+  ) {
+    result.push({
+      kind: "compaction_near",
+      severity: usedFraction + 1e-9 >= 0.9 ? "danger" : "warn",
+      action: "handoff",
+      value: Math.round(usedFraction * 100),
+      threshold: alerts.compactionWarnPercent,
+    });
+  }
+
+  // b. The prompt cache has stopped paying off for several steps in a row.
+  if (alerts.brokenCacheHitPercent > 0) {
+    const { streak, latestRate } = brokenCacheStreak(
+      input.analysis.activePlannerSteps,
+      alerts.brokenCacheHitPercent,
+    );
+    if (streak >= BROKEN_CACHE_MIN_STREAK) {
+      result.push({
+        kind: "broken_cache",
+        severity: "danger",
+        action: "cache_diag",
+        value: Math.round(latestRate * 100),
+        threshold: alerts.brokenCacheHitPercent,
+        streakCount: streak,
+      });
+    }
+  }
+
+  // c. The request crossed into the 200K long-context tier.
+  if (
+    alerts.tier200kWarn &&
+    totalPromptTokens !== null &&
+    totalPromptTokens >= TIER_200K_TOKENS
+  ) {
+    result.push({
+      kind: "tier_200k",
+      severity: "warn",
+      action: "handoff",
+      value: Math.round(totalPromptTokens),
+      threshold: TIER_200K_TOKENS,
+    });
+  }
+
+  // d. The newest step grew by at least the configured amount.
+  if (
+    alerts.heavyStepTokens > 0 &&
+    delta !== null &&
+    delta.tokens >= alerts.heavyStepTokens
+  ) {
+    result.push({
+      kind: "heavy_step",
+      severity: "info",
+      action: "inspect_messages",
+      value: Math.round(delta.tokens),
+      threshold: alerts.heavyStepTokens,
+      detail: delta.driverLabel
+        ? sanitizeTitle(delta.driverLabel, 60) || undefined
+        : undefined,
+    });
+  }
+
+  return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 — What-If catalog                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** Inputs of {@link buildWhatIfCatalog}. */
+export type WhatIfCatalogInput = {
+  config: ConfigScanResult;
+  baselinePromptTokens: number | null;
+  effectiveLimitTokens: number | null;
+  breakdownSource: BreakdownSource;
+  generatedAt?: string;
+};
+
+/** Non-negative integer token count; `config` numbers are estimates. */
+function nonNegativeTokens(value: number): number {
+  return Math.max(0, Math.round(value));
+}
+
+/**
+ * Read-only inventory the What-If simulator subtracts savings from.
+ *
+ * Rows are sorted heaviest first so the view can show the biggest levers
+ * without further work, and every free-form label is sanitized and capped. The
+ * skill list is truncated only after sorting, so the cap keeps the heaviest
+ * entries rather than an arbitrary slice of the scan order.
+ */
+export function buildWhatIfCatalog(
+  input: WhatIfCatalogInput,
+): WhatIfCatalogPayload {
+  const { config } = input;
+
+  const plugins = (config.plugins ?? [])
+    .map((plugin) => ({
+      name: sanitizeTitle(plugin.name, 80),
+      skillNames: plugin.skillNames
+        .map((name) => sanitizeTitle(name, 80))
+        .filter(Boolean),
+      mcpServerNames: plugin.mcpServerNames
+        .map((name) => sanitizeTitle(name, 80))
+        .filter(Boolean),
+      totalTokens: nonNegativeTokens(plugin.skillTokens + plugin.mcpTokens),
+      configFileUri: safeFileUri(plugin.configPath),
+    }))
+    .sort((left, right) => {
+      if (right.totalTokens !== left.totalTokens) {
+        return right.totalTokens - left.totalTokens;
+      }
+      return compareStrings(left.name, right.name);
+    });
+
+  const mcpServers = config.mcpServers
+    .map((server) => ({
+      name: sanitizeTitle(server.name, 80),
+      pluginName: server.pluginName
+        ? sanitizeTitle(server.pluginName, 80) || null
+        : null,
+      toolCount: nonNegativeTokens(server.toolCount),
+      eager: server.eager,
+      lazyTokens: nonNegativeTokens(
+        server.lazyTokens ??
+          (server.eager
+            ? server.toolCount * LAZY_TOKENS_PER_TOOL
+            : server.tokens),
+      ),
+      eagerTokens: nonNegativeTokens(
+        server.eagerTokens ?? (server.eager ? server.tokens : 0),
+      ),
+      configFileUri: safeFileUri(server.configPath),
+    }))
+    .sort((left, right) => {
+      const leftWeight = Math.max(left.lazyTokens, left.eagerTokens);
+      const rightWeight = Math.max(right.lazyTokens, right.eagerTokens);
+      if (rightWeight !== leftWeight) return rightWeight - leftWeight;
+      return compareStrings(left.name, right.name);
+    });
+
+  const skills = config.skills
+    .map((skill) => ({
+      name: sanitizeTitle(skill.name, 80),
+      source: sanitizeTitle(skill.source, 40),
+      tokens: nonNegativeTokens(skill.tokens),
+      fileUri: safeFileUri(skill.path),
+    }))
+    .sort((left, right) => {
+      if (right.tokens !== left.tokens) return right.tokens - left.tokens;
+      return compareStrings(left.name, right.name);
+    })
+    .slice(0, MAX_SKILL_ITEMS);
+
+  const metaFiles = config.metaFiles
+    .map((file) => ({
+      label: sanitizeTitle(file.label, 80),
+      scope: file.scope,
+      tokens: nonNegativeTokens(file.tokens),
+      fileUri: safeFileUri(file.path),
+    }))
+    .sort((left, right) => {
+      if (right.tokens !== left.tokens) return right.tokens - left.tokens;
+      return compareStrings(left.label, right.label);
+    });
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    kind: "what_if",
+    breakdownSource: input.breakdownSource,
+    baselinePromptTokens: input.baselinePromptTokens,
+    effectiveLimitTokens: input.effectiveLimitTokens,
+    plugins,
+    mcpServers,
+    skills,
+    metaFiles,
+    generatedAt: input.generatedAt ?? new Date().toISOString(),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 — Anonymized diagnostic dump                                        */
+/* -------------------------------------------------------------------------- */
+
+/** Inputs of {@link buildDiagnosticInfo}. */
+export type DiagnosticInfoInput = {
+  pluginVersion: string;
+  /** Snapshot of the same conversation; only aggregate fields are read (never titles/ids/paths). */
+  payload: ContextLensPayload | null;
+  dbInfo: DbInspection;
+  config: ConfigScanResult;
+  /** Number of conversations discovered on disk (payload.conversations is capped at 15). */
+  conversationCount: number;
+  generatedAt?: string;
+};
+
+/** `on` / `off` for the Markdown dump. */
+function onOff(value: boolean): string {
+  return value ? "on" : "off";
+}
+
+/** `yes` / `no` for the Markdown dump. */
+function yesNo(value: boolean): string {
+  return value ? "yes" : "no";
+}
+
+/**
+ * Strictly anonymized environment dump for issue reports.
+ *
+ * Only versions, OS/arch, enum values, booleans, numeric counts and sanitized
+ * table names are copied into the payload. Conversation titles and IDs, file
+ * paths, server/skill/plugin names and message text never enter the result,
+ * and the preformatted `text` is built from the same redacted fields rather
+ * than from the raw inputs.
+ */
+export function buildDiagnosticInfo(
+  input: DiagnosticInfoInput,
+): DiagnosticInfoPayload {
+  const { payload, dbInfo, config } = input;
+
+  const pluginVersion = sanitizeTitle(input.pluginVersion, 40) || "unknown";
+  const nodeVersion = process.version;
+  const platform = process.platform;
+  const arch = process.arch;
+
+  const status: ContextLensStatus = payload?.status ?? "empty";
+  const breakdownSource: BreakdownSource = payload?.breakdownSource ?? "none";
+  const generation = payload?.generation ?? "unknown";
+  const effectiveLimitSource = payload?.effectiveLimitSource ?? "unknown";
+
+  const surfaces: SurfaceSettings = {
+    ...(payload?.settings.surfaces ?? {
+      auxPane: false,
+      global: false,
+      inline: false,
+    }),
+  };
+
+  const alertsEnabled =
+    payload?.settings.alerts?.enabled ?? DEFAULT_ALERT_SETTINGS.enabled;
+
+  const { sqliteAvailable, dbPresent, walPresent } = dbInfo;
+  const dbTables = dbInfo.tables
+    .map((table) => sanitizeTitle(table, 40))
+    .filter(Boolean)
+    .slice(0, 40);
+
+  const counts = {
+    conversations: Math.max(0, Math.round(input.conversationCount)),
+    plugins: (config.plugins ?? []).length,
+    mcpServers: config.mcpServers.length,
+    eagerMcpServers: config.mcpServers.filter((server) => server.eager).length,
+    skills: config.skills.length,
+    metaFiles: config.metaFiles.length,
+  };
+
+  const text = [
+    "### Context Lens diagnostic info",
+    "",
+    `- Plugin: ${pluginVersion} (schema ${SCHEMA_VERSION})`,
+    `- Node: ${nodeVersion} · ${platform} ${arch}`,
+    `- Status: ${status}`,
+    `- Breakdown: ${breakdownSource} · generation: ${generation}`,
+    `- Limit source: ${effectiveLimitSource}`,
+    `- SQLite: ${sqliteAvailable ? "available" : "unavailable"} · db: ${yesNo(
+      dbPresent,
+    )} · wal: ${yesNo(walPresent)}`,
+    `- DB tables: ${dbTables.length > 0 ? dbTables.join(", ") : "none"}`,
+    `- Surfaces: auxPane ${onOff(surfaces.auxPane)} · global ${onOff(
+      surfaces.global,
+    )} · inline ${onOff(surfaces.inline)}`,
+    `- Alerts: ${onOff(alertsEnabled)}`,
+    `- Counts: conversations ${counts.conversations} · plugins ${
+      counts.plugins
+    } · MCP servers ${counts.mcpServers} (eager ${
+      counts.eagerMcpServers
+    }) · skills ${counts.skills} · meta files ${counts.metaFiles}`,
+    "",
+    "No paths, titles, conversation IDs, server names or message text are included.",
+  ].join("\n");
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    kind: "env",
+    pluginVersion,
+    nodeVersion,
+    platform,
+    arch,
+    status,
+    breakdownSource,
+    generation,
+    effectiveLimitSource,
+    sqliteAvailable,
+    dbPresent,
+    walPresent,
+    dbTables,
+    surfaces,
+    alertsEnabled,
+    counts,
+    text,
     generatedAt: input.generatedAt ?? new Date().toISOString(),
   };
 }

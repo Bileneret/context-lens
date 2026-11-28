@@ -523,6 +523,7 @@ describe("dist/server.mjs", () => {
       assert.deepEqual(
         Object.keys(save.inputSchema?.properties ?? {}).sort(),
         [
+          "alerts",
           "conversationId",
           "eagerMcpServers",
           "language",
