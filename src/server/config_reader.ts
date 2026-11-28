@@ -188,7 +188,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseJson(text: string): unknown {
   try {
-    return JSON.parse(text) as unknown;
+    // A leading UTF-8 BOM makes JSON.parse throw; trim() strips it (as in
+    // transcript.ts's record parser).
+    return JSON.parse(text.trim()) as unknown;
   } catch {
     return null;
   }
@@ -203,12 +205,16 @@ function compareByName(left: string, right: string): number {
 
 /** Path identity used to de-duplicate itemized files across scopes. */
 function pathKey(resolved: string): string {
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  // Case-insensitive on Windows and macOS (default APFS), exact elsewhere.
+  return process.platform === "win32" || process.platform === "darwin"
+    ? resolved.toLowerCase()
+    : resolved;
 }
 
 /**
  * Reads YAML frontmatter `name` and `description` without a YAML dependency.
- * Supports plain, quoted and simple block (`|` / `>`) scalars.
+ * Supports plain, quoted and simple block (`|` / `>`) scalars. Tolerates a
+ * leading UTF-8 BOM and CRLF line endings.
  */
 export function parseSkillHeader(
   text: string,
@@ -218,13 +224,18 @@ export function parseSkillHeader(
     description: null,
   };
 
+  // A UTF-8 BOM hides the opening `---` from startsWith().
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   if (!text.startsWith("---")) return result;
   const end = text.indexOf("\n---", 3);
   if (end < 0) return result;
 
   const lines = text.slice(3, end).split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
-    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(lines[index] ?? "");
+    // `indexOf("\n---")` leaves the CR of a CRLF ending on the last line, and
+    // `$` cannot match past it.
+    const line = (lines[index] ?? "").replace(/\r$/, "");
+    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
     if (!match) continue;
 
     const key = (match[1] ?? "").toLowerCase();
