@@ -19,6 +19,8 @@ import type {
   EffectiveLimitSource,
   Language,
   TopHeavyStepKind,
+  WhatIfCatalogPayload,
+  WhatIfMetaFile,
 } from "../shared/types.ts";
 
 /** Placeholder used wherever a value is genuinely unavailable. */
@@ -209,6 +211,97 @@ export const EN_MESSAGES = {
   "session.detail": "In {input} · Cache {cache} · Out {output}",
   "summary.burnRate": "Burn rate",
   "summary.session": "Session",
+
+  /* v0.3.0 — alerts, handoff, What-If simulator, alert settings, diag dump. */
+  "alerts.regionLabel": "Context alerts",
+  "alerts.badgeTooltip": "Active alerts: {count}",
+  "alerts.compaction_near.title": "Compaction at {percent}",
+  "alerts.compaction_near.body":
+    "Context fill crossed the {threshold}% warning line. Build a handoff before the checkpoint trims history.",
+  "alerts.broken_cache.title": "Prompt cache hit rate {percent}",
+  "alerts.broken_cache.body":
+    "{streak} steps in a row stayed below {threshold}%. The prompt prefix is being re-sent without cache hits.",
+  "alerts.tier_200k.title": "Long-context tier ({tokens} tokens)",
+  "alerts.tier_200k.body":
+    "The prompt crossed 200K tokens, so long-context pricing may apply.",
+  "alerts.heavy_step.title": "Heavy step: {delta}",
+  "alerts.heavy_step.body": "The last step added at least {threshold} tokens.",
+  "alerts.heavy_step.bodyDriver":
+    "The last step added at least {threshold} tokens ({driver}).",
+  "alerts.action.handoff": "Build handoff",
+  "alerts.action.cache_diag": "Cache details",
+  "alerts.action.inspect_messages": "Inspect messages",
+
+  "controls.handoff": "Handoff",
+  "controls.whatIf": "What-If",
+  "controls.alertsTitle": "Alerts",
+  "controls.alertsEnabled": "Enable threshold alerts",
+  "controls.alertsTier200k": "Warn at the 200K tier",
+  "controls.alertsCompactionPercent": "Compaction warn %",
+  "controls.alertsHeavyStepTokens": "Heavy step tokens",
+  "controls.alertsBrokenCachePercent": "Broken cache %",
+  "controls.alertsInvalid":
+    "Enter a valid value (compaction 50–98%, broken cache 0–95%, heavy step ≥ 0)",
+
+  "handoff.title": "Context handoff",
+  "handoff.close": "Close",
+  "handoff.modeLabel": "Mode",
+  "handoff.mode.standard": "Standard",
+  "handoff.mode.structural": "Structural (no quotes)",
+  "handoff.loading": "Building the handoff summary…",
+  "handoff.error": "Could not build the handoff summary.",
+  "handoff.empty": "No handoff content recorded for this conversation yet.",
+  "handoff.tokensBadge": "~{tokens} tokens",
+  "handoff.zeroLlmBadge": "0 LLM tokens",
+  "handoff.redactedBadge": "Redacted {count} secrets",
+  "handoff.metaCounts": "{files} files · {commands} commands · {artifacts} artifacts",
+  "handoff.copy": "Copy Handoff",
+  "handoff.copied": "Handoff copied to clipboard",
+  "handoff.copyFailed": "Clipboard blocked — copy from the preview field instead",
+  "handoff.startNewChat": "Start new chat",
+  "handoff.newChatSent": "Handoff sent to a new chat",
+  "handoff.newChatFallback": "Could not open a new chat — the handoff is copied instead",
+  "handoff.askAiSummary": "Ask chat for AI summary",
+  "handoff.aiSummarySent": "Summary request sent to this chat",
+  "handoff.aiSummaryFailed": "Could not send the summary request",
+  "handoff.aiHintRecommended": "Good window ({percent} fill): the request still fits before compaction.",
+  "handoff.aiHintHighFill": "At {percent} fill this request may itself trigger a checkpoint.",
+  "handoff.aiPrompt":
+    "Write a handoff summary of this conversation that I can paste into a new chat to continue the same task. Use these sections and keep each one short and factual: 1) Goal — what we are trying to achieve; 2) Completed work — what is already done; 3) Key files and decisions — paths plus the reasons behind the choices; 4) Current state and open items — what works, what is broken, what is pending; 5) Concrete next step — the single next action. No preamble, no restating this request and no long code dumps.",
+  "handoff.aiPromptFill": "Current context fill: {percent} (~{tokens} tokens).",
+
+  "whatif.title": "What-If optimizer",
+  "whatif.close": "Close",
+  "whatif.disclaimer": "Read-only simulation · local estimates",
+  "whatif.reset": "Reset",
+  "whatif.loading": "Loading the configuration catalog…",
+  "whatif.error": "Could not load the What-If catalog.",
+  "whatif.empty": "Nothing to simulate: no plugins, MCP servers, skills or rule files found.",
+  "whatif.savingsZero": "No simulated changes yet",
+  "whatif.savingsPositive": "Est. savings: {tokens}",
+  "whatif.savingsNegative": "Est. growth: +{tokens}",
+  "whatif.projected": "Projected prompt: {tokens} ({percent} of budget)",
+  "whatif.projectedNoLimit": "Projected prompt: {tokens}",
+  "whatif.changesCount": "Simulated changes: {count}",
+  "whatif.section.plugins": "Plugins",
+  "whatif.section.mcp": "MCP servers",
+  "whatif.section.skills": "Skills",
+  "whatif.section.meta": "Rules & meta",
+  "whatif.sectionEmpty": "Nothing here",
+  "whatif.pluginSummary": "{skills} skills · {servers} MCP servers",
+  "whatif.disabledByPlugin": "Disabled with plugin {plugin}",
+  "whatif.modeLazy": "Lazy",
+  "whatif.modeEager": "Eager",
+  "whatif.modeToggleAria": "Switch {name} to {mode} mode",
+  "whatif.copyName": "Copy name",
+  "whatif.openFile": "Open file",
+  "whatif.copiedName": "Copied: {name}",
+  "whatif.scope.global": "Global",
+  "whatif.scope.workspace": "Workspace",
+
+  "footer.copyDiag": "Copy diagnostic info",
+  "footer.diagCopied": "Diagnostic info copied",
+  "footer.diagFailed": "Could not copy diagnostic info",
 } as const;
 
 /** Every translatable key. */
@@ -404,6 +497,97 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "session.detail": "Вход {input} · Кэш {cache} · Выход {output}",
   "summary.burnRate": "Скорость роста",
   "summary.session": "Сессия",
+
+  /* v0.3.0 — alerts, handoff, What-If simulator, alert settings, diag dump. */
+  "alerts.regionLabel": "Предупреждения о контексте",
+  "alerts.badgeTooltip": "Активные предупреждения: {count}",
+  "alerts.compaction_near.title": "Компакция при {percent}",
+  "alerts.compaction_near.body":
+    "Заполнение контекста превысило порог {threshold}%. Соберите handoff до того, как контрольная точка обрежет историю.",
+  "alerts.broken_cache.title": "Попадание в prompt-кэш {percent}",
+  "alerts.broken_cache.body":
+    "{streak} шагов подряд держалось ниже {threshold}%. Префикс промпта отправляется без попаданий в кэш.",
+  "alerts.tier_200k.title": "Длинноконтекстный тир ({tokens} токенов)",
+  "alerts.tier_200k.body":
+    "Промпт превысил 200K токенов, поэтому может действовать тариф длинного контекста.",
+  "alerts.heavy_step.title": "Тяжёлый шаг: {delta}",
+  "alerts.heavy_step.body": "Последний шаг добавил не менее {threshold} токенов.",
+  "alerts.heavy_step.bodyDriver":
+    "Последний шаг добавил не менее {threshold} токенов ({driver}).",
+  "alerts.action.handoff": "Собрать handoff",
+  "alerts.action.cache_diag": "Детали кэша",
+  "alerts.action.inspect_messages": "Разобрать сообщения",
+
+  "controls.handoff": "Handoff",
+  "controls.whatIf": "What-If",
+  "controls.alertsTitle": "Предупреждения",
+  "controls.alertsEnabled": "Включить пороговые предупреждения",
+  "controls.alertsTier200k": "Предупреждать на тире 200K",
+  "controls.alertsCompactionPercent": "Порог компакции, %",
+  "controls.alertsHeavyStepTokens": "Токены тяжёлого шага",
+  "controls.alertsBrokenCachePercent": "Просадка кэша, %",
+  "controls.alertsInvalid":
+    "Введите корректное значение (компакция 50–98%, кэш 0–95%, тяжёлый шаг ≥ 0)",
+
+  "handoff.title": "Перенос контекста",
+  "handoff.close": "Закрыть",
+  "handoff.modeLabel": "Режим",
+  "handoff.mode.standard": "Стандартный",
+  "handoff.mode.structural": "Структурный (без цитат)",
+  "handoff.loading": "Сборка сводки для переноса…",
+  "handoff.error": "Не удалось собрать сводку для переноса.",
+  "handoff.empty": "Для этого диалога пока нет содержимого для переноса.",
+  "handoff.tokensBadge": "~{tokens} токенов",
+  "handoff.zeroLlmBadge": "0 токенов модели",
+  "handoff.redactedBadge": "Скрыто секретов: {count}",
+  "handoff.metaCounts": "{files} файлов · {commands} команд · {artifacts} артефактов",
+  "handoff.copy": "Копировать handoff",
+  "handoff.copied": "Handoff скопирован в буфер",
+  "handoff.copyFailed": "Буфер недоступен — скопируйте из поля предпросмотра",
+  "handoff.startNewChat": "Новый чат",
+  "handoff.newChatSent": "Handoff отправлен в новый чат",
+  "handoff.newChatFallback": "Не удалось открыть новый чат — handoff скопирован в буфер",
+  "handoff.askAiSummary": "Попросить ИИ о сводке",
+  "handoff.aiSummarySent": "Запрос сводки отправлен в этот чат",
+  "handoff.aiSummaryFailed": "Не удалось отправить запрос сводки",
+  "handoff.aiHintRecommended": "Удачный момент ({percent}): запрос ещё помещается до компакции.",
+  "handoff.aiHintHighFill": "При заполнении {percent} сам запрос может вызвать контрольную точку.",
+  "handoff.aiPrompt":
+    "Составь сводку этого диалога, которую можно вставить в новый чат и продолжить ту же задачу. Используй разделы и держи каждый коротким и фактическим: 1) Цель — чего мы добиваемся; 2) Сделанная работа — что уже готово; 3) Ключевые файлы и решения — пути и причины выбора; 4) Текущее состояние и открытые вопросы — что работает, что сломано, что осталось; 5) Конкретный следующий шаг — одно следующее действие. Без вступлений, без пересказа этой просьбы и без длинных дампов кода.",
+  "handoff.aiPromptFill": "Текущее заполнение контекста: {percent} (~{tokens} токенов).",
+
+  "whatif.title": "Оптимизатор What-If",
+  "whatif.close": "Закрыть",
+  "whatif.disclaimer": "Симуляция только для чтения · локальные оценки",
+  "whatif.reset": "Сброс",
+  "whatif.loading": "Загрузка каталога конфигурации…",
+  "whatif.error": "Не удалось загрузить каталог What-If.",
+  "whatif.empty": "Нечего симулировать: плагины, MCP-серверы, навыки и файлы правил не найдены.",
+  "whatif.savingsZero": "Симулированных изменений пока нет",
+  "whatif.savingsPositive": "Оценка экономии: {tokens}",
+  "whatif.savingsNegative": "Оценка роста: +{tokens}",
+  "whatif.projected": "Прогноз промпта: {tokens} ({percent} от бюджета)",
+  "whatif.projectedNoLimit": "Прогноз промпта: {tokens}",
+  "whatif.changesCount": "Симулированных изменений: {count}",
+  "whatif.section.plugins": "Плагины",
+  "whatif.section.mcp": "MCP-серверы",
+  "whatif.section.skills": "Навыки",
+  "whatif.section.meta": "Правила и мета",
+  "whatif.sectionEmpty": "Здесь пусто",
+  "whatif.pluginSummary": "{skills} навыков · {servers} MCP-серверов",
+  "whatif.disabledByPlugin": "Отключено вместе с плагином {plugin}",
+  "whatif.modeLazy": "Lazy",
+  "whatif.modeEager": "Eager",
+  "whatif.modeToggleAria": "Переключить {name} в режим {mode}",
+  "whatif.copyName": "Копировать имя",
+  "whatif.openFile": "Открыть файл",
+  "whatif.copiedName": "Скопировано: {name}",
+  "whatif.scope.global": "Глобально",
+  "whatif.scope.workspace": "Воркспейс",
+
+  "footer.copyDiag": "Копировать диагностику",
+  "footer.diagCopied": "Диагностика скопирована",
+  "footer.diagFailed": "Не удалось скопировать диагностику",
 };
 
 /** Picks the dictionary for a locale; unknown values fall back to English. */
@@ -1022,4 +1206,232 @@ export function breakdownSourceLabel(
   if (source === "exact_db") return t(locale, "accuracy.exact");
   if (source === "estimated") return t(locale, "accuracy.estimated");
   return t(locale, "accuracy.none");
+}
+
+/* -------------------------------------------------------------------------- */
+/* What-If simulator (pure math)                                              */
+/* -------------------------------------------------------------------------- */
+
+/** Simulated loading mode of one MCP server. */
+export type WhatIfMcpMode = "lazy" | "eager";
+
+/**
+ * Everything the user has toggled in the What-If panel.
+ *
+ * Keys are payload identifiers: plugin/server/skill names and
+ * {@link whatIfMetaKey} for rules and meta files. The sets and the map are
+ * read-only here so a caller can keep its own mutable copies.
+ */
+export type WhatIfSimState = {
+  disabledPlugins: ReadonlySet<string>;
+  disabledMcpServers: ReadonlySet<string>;
+  mcpModeOverrides: ReadonlyMap<string, WhatIfMcpMode>;
+  disabledSkills: ReadonlySet<string>;
+  disabledMetaFiles: ReadonlySet<string>;
+};
+
+/** Outcome of one simulation pass over the catalog. */
+export type WhatIfSavingsResult = {
+  /** Tokens the simulated configuration would save (negative = costs more). */
+  savedTokens: number;
+  /** `baselinePromptTokens - savedTokens`, or `null` when the baseline is unknown. */
+  projectedPromptTokens: number | null;
+  /** `projectedPromptTokens / effectiveLimitTokens`, or `null`. */
+  projectedFraction: number | null;
+  /** Number of toggles that actually affect the catalog (drives the Reset button). */
+  activeChangesCount: number;
+  /** Servers switched off, directly or through a disabled plugin. */
+  effectiveDisabledMcpServers: Set<string>;
+  /** Skills switched off, directly or through a disabled plugin. */
+  effectiveDisabledSkills: Set<string>;
+};
+
+/** Empty simulation: everything on, nothing overridden. */
+export function createEmptyWhatIfSimState(): {
+  disabledPlugins: Set<string>;
+  disabledMcpServers: Set<string>;
+  mcpModeOverrides: Map<string, WhatIfMcpMode>;
+  disabledSkills: Set<string>;
+  disabledMetaFiles: Set<string>;
+} {
+  return {
+    disabledPlugins: new Set<string>(),
+    disabledMcpServers: new Set<string>(),
+    mcpModeOverrides: new Map<string, WhatIfMcpMode>(),
+    disabledSkills: new Set<string>(),
+    disabledMetaFiles: new Set<string>(),
+  };
+}
+
+/**
+ * Stable key for a rules/meta file.
+ *
+ * Labels are only unique per scope (a workspace `AGENTS.md` and a global one
+ * share the label), so the scope is part of the key.
+ */
+export function whatIfMetaKey(file: Pick<WhatIfMetaFile, "scope" | "label">): string {
+  return `${file.scope}:${file.label}`;
+}
+
+/** Treats a missing or non-finite estimate as `0` instead of poisoning the sum. */
+function tokensOf(value: number): number {
+  return Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Recomputes the whole simulation from scratch.
+ *
+ * Disabling a plugin turns off its skills and its MCP servers *without*
+ * double-counting: the effective sets are built once, so an item that is both
+ * individually disabled and covered by a plugin is still charged once. Mode
+ * overrides move a server between its lazy and eager estimates and may just as
+ * well increase the prompt (`Lazy → Eager` yields a negative saving).
+ */
+export function computeWhatIfSavings(
+  catalog: WhatIfCatalogPayload,
+  sim: WhatIfSimState,
+): WhatIfSavingsResult {
+  const catalogPluginNames = new Set<string>();
+  for (const plugin of catalog.plugins) catalogPluginNames.add(plugin.name);
+
+  const effectiveDisabledSkills = new Set<string>();
+  const effectiveDisabledMcpServers = new Set<string>();
+
+  for (const name of sim.disabledSkills) effectiveDisabledSkills.add(name);
+  for (const name of sim.disabledMcpServers) effectiveDisabledMcpServers.add(name);
+
+  // A disabled plugin covers its skills and its own MCP servers. Servers are
+  // matched twice: by the plugin's declared list and by the server's owner, so
+  // a server grouped under a plugin is caught even when the name list and the
+  // server entry disagree.
+  for (const pluginName of sim.disabledPlugins) {
+    if (!catalogPluginNames.has(pluginName)) continue;
+    const plugin = catalog.plugins.find((item) => item.name === pluginName);
+    if (plugin === undefined) continue;
+    for (const skillName of plugin.skillNames) effectiveDisabledSkills.add(skillName);
+    for (const serverName of plugin.mcpServerNames) {
+      effectiveDisabledMcpServers.add(serverName);
+    }
+  }
+  for (const server of catalog.mcpServers) {
+    if (server.pluginName !== null && sim.disabledPlugins.has(server.pluginName)) {
+      effectiveDisabledMcpServers.add(server.name);
+    }
+  }
+
+  let savedTokens = 0;
+
+  for (const server of catalog.mcpServers) {
+    const baseline = server.eager
+      ? tokensOf(server.eagerTokens)
+      : tokensOf(server.lazyTokens);
+    if (effectiveDisabledMcpServers.has(server.name)) {
+      savedTokens += baseline;
+      continue;
+    }
+
+    const override = sim.mcpModeOverrides.get(server.name);
+    if (override === undefined) continue;
+    const target =
+      override === "eager" ? tokensOf(server.eagerTokens) : tokensOf(server.lazyTokens);
+    savedTokens += baseline - target;
+  }
+
+  for (const skill of catalog.skills) {
+    if (effectiveDisabledSkills.has(skill.name)) savedTokens += tokensOf(skill.tokens);
+  }
+
+  for (const file of catalog.metaFiles) {
+    if (sim.disabledMetaFiles.has(whatIfMetaKey(file))) {
+      savedTokens += tokensOf(file.tokens);
+    }
+  }
+
+  let activeChangesCount = 0;
+  for (const name of sim.disabledPlugins) {
+    if (catalogPluginNames.has(name)) activeChangesCount += 1;
+  }
+  const catalogServerNames = new Set(catalog.mcpServers.map((server) => server.name));
+  for (const name of sim.disabledMcpServers) {
+    if (catalogServerNames.has(name)) activeChangesCount += 1;
+  }
+  const catalogSkillNames = new Set(catalog.skills.map((skill) => skill.name));
+  for (const name of sim.disabledSkills) {
+    if (catalogSkillNames.has(name)) activeChangesCount += 1;
+  }
+  const catalogMetaKeys = new Set(catalog.metaFiles.map((file) => whatIfMetaKey(file)));
+  for (const key of sim.disabledMetaFiles) {
+    if (catalogMetaKeys.has(key)) activeChangesCount += 1;
+  }
+  for (const server of catalog.mcpServers) {
+    const override = sim.mcpModeOverrides.get(server.name);
+    if (override === undefined) continue;
+    if ((override === "eager") !== server.eager) activeChangesCount += 1;
+  }
+
+  const baselinePromptTokens =
+    catalog.baselinePromptTokens !== null &&
+    Number.isFinite(catalog.baselinePromptTokens)
+      ? catalog.baselinePromptTokens
+      : null;
+  const projectedPromptTokens =
+    baselinePromptTokens === null
+      ? null
+      : Math.max(0, Math.round(baselinePromptTokens - savedTokens));
+
+  const limit = catalog.effectiveLimitTokens;
+  const projectedFraction =
+    projectedPromptTokens !== null &&
+    limit !== null &&
+    Number.isFinite(limit) &&
+    limit > 0
+      ? projectedPromptTokens / limit
+      : null;
+
+  return {
+    savedTokens,
+    projectedPromptTokens,
+    projectedFraction,
+    activeChangesCount,
+    effectiveDisabledMcpServers,
+    effectiveDisabledSkills,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* AI handoff prompt                                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Prompt sent to the *current* chat asking the model to write its own handoff.
+ *
+ * Deliberately built from payload metadata only: no message text, no titles, no
+ * paths. When the fill level is known a single compact line is appended so the
+ * model can judge how much room is left before a checkpoint.
+ */
+export function buildAiHandoffPrompt(
+  payload: Pick<
+    ContextLensPayload,
+    "totalPromptTokens" | "effectiveLimitTokens" | "usedFraction" | "conversation"
+  > | null,
+  locale: Language | string | null | undefined,
+): string {
+  const blocks = [t(locale, "handoff.aiPrompt")];
+
+  if (
+    payload !== null &&
+    payload.usedFraction !== null &&
+    Number.isFinite(payload.usedFraction) &&
+    payload.totalPromptTokens !== null &&
+    Number.isFinite(payload.totalPromptTokens)
+  ) {
+    blocks.push(
+      t(locale, "handoff.aiPromptFill", {
+        percent: formatPercent(payload.usedFraction),
+        tokens: formatTokens(payload.totalPromptTokens),
+      }),
+    );
+  }
+
+  return blocks.join("\n\n");
 }
