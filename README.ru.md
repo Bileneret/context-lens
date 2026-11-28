@@ -1,6 +1,8 @@
 <div align="center">
 
-# Context Lens
+<img src="assets/banner-ru.svg" width="100%" alt="Баннер Context Lens" />
+
+<br />
 
 [![CI](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Bileneret/context-lens)](https://github.com/Bileneret/context-lens/releases/latest)

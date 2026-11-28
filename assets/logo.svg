@@ -1,12 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Context Lens">
   <title>Context Lens</title>
-  <g fill="none" stroke="#6366F1" stroke-width="13" stroke-linecap="round">
-    <path d="M 64.00 18.00 A 46 46 0 0 1 106.02 45.29" opacity="1"/>
-    <path d="M 107.75 49.79 A 46 46 0 0 1 94.78 98.18" opacity="0.86"/>
-    <path d="M 91.04 101.21 A 46 46 0 0 1 41.00 103.84" opacity="0.72"/>
-    <path d="M 36.96 101.21 A 46 46 0 0 1 19.01 54.44" opacity="0.58"/>
-    <path d="M 20.25 49.79 A 46 46 0 0 1 59.19 18.25" opacity="0.44"/>
+  <defs>
+    <radialGradient id="cl-glass" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#312e81"/>
+      <stop offset="55%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </radialGradient>
+    <linearGradient id="cl-core" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="55%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+
+  <circle cx="64" cy="64" r="34" fill="url(#cl-glass)" stroke="#818cf8" stroke-opacity="0.35" stroke-width="2"/>
+
+  <g fill="none" stroke-width="11" stroke-linecap="round">
+    <path d="M 64.0 17.0 A 47 47 0 0 1 107.4 82.0" stroke="#6366f1"/>
+    <path d="M 98.8 95.6 A 47 47 0 0 1 60.5 110.9" stroke="#38bdf8"/>
+    <path d="M 44.8 106.9 A 47 47 0 0 1 26.8 92.8" stroke="#2dd4bf"/>
+    <path d="M 19.6 79.1 A 47 47 0 0 1 20.6 46.5" stroke="#fbbf24"/>
+    <path d="M 28.4 33.4 A 47 47 0 0 1 48.0 19.8" stroke="#94a3b8"/>
   </g>
-  <circle cx="64" cy="64" r="19" fill="none" stroke="#6366F1" stroke-width="7" opacity="0.9"/>
-  <circle cx="64" cy="64" r="6" fill="#6366F1"/>
+
+  <circle cx="64" cy="64" r="20" fill="none" stroke="url(#cl-core)" stroke-width="4.5"/>
+  <circle cx="64" cy="64" r="8.5" fill="url(#cl-core)"/>
+  <path d="M 49 48 A 22 22 0 0 1 64 42" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="3" stroke-linecap="round"/>
 </svg>
