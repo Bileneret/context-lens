@@ -28,6 +28,7 @@ import { SCHEMA_VERSION } from "../shared/types.ts";
 import type { ConfigScanResult } from "./config_reader.ts";
 import type { DbConversationSnapshot, DbStat } from "./db_reader.ts";
 import { TOKEN_GROUP } from "./db_reader.ts";
+import { buildBurnRate, buildSessionTotals, buildStepDelta } from "./diagnostics.ts";
 import type { ConversationEntry } from "./discovery.ts";
 import { resolveDualCapLimits } from "./models.ts";
 import type { TranscriptAnalysis } from "./transcript.ts";
@@ -614,6 +615,12 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
       ? totalPromptTokens / effectiveLimitTokens
       : null;
 
+  // Right after a compaction there is no comparable previous step, so the
+  // delta and the burn rate would describe two different windows.
+  const delta = isPostCompaction ? null : buildStepDelta(analysis);
+  const burnRate = isPostCompaction ? null : buildBurnRate(analysis, effectiveLimitTokens);
+  const sessionTotals = buildSessionTotals(analysis);
+
   const revision = computeRevision({
     conversationId: conversation?.id ?? null,
     transcriptStat: input.transcriptStat,
@@ -646,6 +653,9 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
     nativeWindowTokens: limits.nativeWindowTokens,
     outputTokens,
     breakdownSource,
+    delta,
+    burnRate,
+    sessionTotals,
     compaction: buildCompactionStats(analysis),
     topHeavySteps,
     conversations: buildConversationList(input, model),

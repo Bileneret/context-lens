@@ -9,6 +9,7 @@ import {
   APP_RESOURCE_MIME_TYPE,
   APP_RESOURCE_URI,
   SCHEMA_VERSION,
+  type ContextDiagnosticsPayload,
   type ContextLensPayload,
   type LensSettingsPatch,
 } from "../shared/types.ts";
@@ -17,8 +18,17 @@ import {
   computeRevision,
   type TranscriptStat,
 } from "./breakdown.ts";
-import { scanConfig } from "./config_reader.ts";
-import { readConversationDb, statConversationDb, type DbStat } from "./db_reader.ts";
+import { scanConfig, type ConfigScanResult } from "./config_reader.ts";
+import {
+  readConversationDb,
+  statConversationDb,
+  type DbConversationSnapshot,
+  type DbStat,
+} from "./db_reader.ts";
+import {
+  buildCacheDiagnostics,
+  buildCategoryDrilldown,
+} from "./diagnostics.ts";
 import {
   discoverConversations,
   resolveActiveConversation,
@@ -149,20 +159,36 @@ function resolveConversation(
   });
 }
 
-async function buildSnapshot(conversationId?: string | null): Promise<ContextLensPayload> {
+/** Inputs shared by the snapshot tool and the lazy diagnostics tool. */
+async function loadSnapshotInputs(conversationId?: string | null): Promise<{
+  settings: ReturnType<typeof loadSettings>;
+  conversation: ConversationEntry | null;
+  analysis: TranscriptAnalysis;
+  stat: TranscriptStat | null;
+  db: DbConversationSnapshot | null;
+  config: ConfigScanResult;
+}> {
   const settings = loadSettings(dataDir);
   const conversation = resolveConversation(conversationId, settings);
-  const conversations = discoverConversations(paths, {
-    limit: CONVERSATION_LIST_LIMIT,
-  });
-
   const { analysis, stat } = analyzeConversation(conversation);
 
   const db =
     conversation === null
       ? null
       : await readConversationDb(conversationDbPath(paths, conversation.id));
-  const config = scanConfig(paths, settings);
+  // Workspace files add breakdown rows but never change `configFingerprint`,
+  // so the panel and its drill-downs scan config with the detected workspace.
+  const config = scanConfig(paths, settings, analysis.detectedWorkspaceDir);
+
+  return { settings, conversation, analysis, stat, db, config };
+}
+
+async function buildSnapshot(conversationId?: string | null): Promise<ContextLensPayload> {
+  const { settings, conversation, analysis, stat, db, config } =
+    await loadSnapshotInputs(conversationId);
+  const conversations = discoverConversations(paths, {
+    limit: CONVERSATION_LIST_LIMIT,
+  });
 
   return buildContextLensPayload({
     conversation,
@@ -180,6 +206,8 @@ async function currentRevision(
 ): Promise<{ revision: string; conversation: ConversationEntry | null }> {
   const settings = loadSettings(dataDir);
   const conversation = resolveConversation(conversationId, settings);
+  // Deliberately no workspace dir: it only adds workspace file rows, which
+  // never affect `configFingerprint`, and this fast path must stay transcript-free.
   const config = scanConfig(paths, settings);
 
   const transcriptStat =
@@ -226,6 +254,20 @@ function toolResult(payload: ContextLensPayload): {
   return {
     content: [{ type: "text", text: summarize(payload) }],
     structuredContent: payload,
+  };
+}
+
+/** App-only diagnostics result: a short text summary plus the lazy payload. */
+function diagnosticsResult(
+  text: string,
+  diagnostics: ContextDiagnosticsPayload,
+): {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent: ContextDiagnosticsPayload;
+} {
+  return {
+    content: [{ type: "text", text }],
+    structuredContent: diagnostics,
   };
 }
 
@@ -325,6 +367,82 @@ registerAppTool(
     }
 
     return toolResult(await buildSnapshot(conversationId));
+  },
+);
+
+registerAppTool(
+  server,
+  "get_context_diagnostics",
+  {
+    title: "Context Lens Diagnostics",
+    description:
+      "Return lazy category drill-down items or prompt-cache drop diagnostics for the selected conversation.",
+    inputSchema: {
+      conversationId: z.string().optional(),
+      kind: z.enum(["category", "cache"]),
+      categoryId: z
+        .enum(["messages", "mcp_tools", "skills", "meta_context", "system_base"])
+        .optional(),
+    },
+    // App-only: no entrypoints key, so the model never sees this tool and it
+    // costs zero prompt tokens.
+    _meta: {
+      ui: {
+        resourceUri: APP_RESOURCE_URI,
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ conversationId, kind, categoryId }) => {
+    const inputs = await loadSnapshotInputs(conversationId);
+
+    if (kind === "cache") {
+      const diagnostics = buildCacheDiagnostics({
+        analysis: inputs.analysis,
+        config: inputs.config,
+      });
+      return diagnosticsResult(
+        `Context Lens diagnostics: cache (${diagnostics.drops.length} drops)`,
+        diagnostics,
+      );
+    }
+
+    if (categoryId === undefined) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text" as const,
+            text: 'Context Lens diagnostics: categoryId is required when kind is "category"',
+          },
+        ],
+      };
+    }
+
+    // Same source as the panel, so the total matches the row the user clicked.
+    const payload = buildContextLensPayload({
+      conversation: inputs.conversation,
+      conversations: [],
+      analysis: inputs.analysis,
+      db: inputs.db,
+      config: inputs.config,
+      settings: inputs.settings,
+      transcriptStat: inputs.stat,
+    });
+    const categoryTokens =
+      payload.categories.find((category) => category.id === categoryId)?.tokens ?? 0;
+    const diagnostics = buildCategoryDrilldown({
+      categoryId,
+      analysis: inputs.analysis,
+      db: inputs.db,
+      config: inputs.config,
+      breakdownSource: payload.breakdownSource,
+      categoryTokens,
+    });
+    return diagnosticsResult(
+      `Context Lens diagnostics: ${categoryId} (${diagnostics.items.length} items)`,
+      diagnostics,
+    );
   },
 );
 
