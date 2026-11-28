@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
+  DEFAULT_ALERT_SETTINGS,
   DEFAULT_LENS_SETTINGS,
+  type AlertSettings,
   type LensSettings,
 } from "../src/shared/types.ts";
 import { REDACTED, redactText, sanitizeTitle } from "../src/shared/redact.ts";
@@ -496,5 +506,300 @@ describe("storage", () => {
 
     assert.deepEqual(result.windowLimitOverrides, { good: 1024 });
     assert.deepEqual(result.eagerMcpServers, ["x"]);
+  });
+});
+
+describe("storage alerts", () => {
+  function requireAlerts(settings: LensSettings): AlertSettings {
+    const alerts = settings.alerts;
+    assert.ok(alerts, "loadSettings/saveSettings must always populate alerts");
+    return alerts;
+  }
+
+  function loadAlerts(alerts: unknown): AlertSettings {
+    const directory = makeTempDir();
+    writeFileSync(settingsPath(directory), JSON.stringify({ alerts }), "utf8");
+    return requireAlerts(loadSettings(directory));
+  }
+
+  it("fills default alerts for settings files written before v0.3.0", () => {
+    const directory = makeTempDir();
+    writeFileSync(
+      settingsPath(directory),
+      JSON.stringify({ language: "ru", surfaces: { auxPane: false } }),
+      "utf8",
+    );
+
+    const settings = loadSettings(directory);
+
+    assert.deepEqual(settings.alerts, DEFAULT_ALERT_SETTINGS);
+    assert.equal(settings.alerts?.enabled, true);
+    assert.equal(settings.alerts?.compactionWarnPercent, 75);
+    assert.equal(settings.alerts?.tier200kWarn, true);
+    assert.equal(settings.alerts?.heavyStepTokens, 25_000);
+    assert.equal(settings.alerts?.brokenCacheHitPercent, 30);
+    // The rest of the file survives the backfill.
+    assert.equal(settings.language, "ru");
+    assert.equal(settings.surfaces.auxPane, false);
+    assert.equal(settings.surfaces.global, true);
+    assert.equal(settings.surfaces.inline, false);
+    assert.deepEqual(settings.eagerMcpServers, []);
+  });
+
+  it("returns a mutable alerts copy that never aliases the frozen defaults", () => {
+    const loaded = loadSettings(null);
+    assert.deepEqual(loaded, DEFAULT_LENS_SETTINGS);
+
+    const alerts = requireAlerts(loaded);
+    assert.notEqual(alerts, DEFAULT_ALERT_SETTINGS);
+
+    // Must not throw: the returned object is a fresh, unfrozen copy.
+    alerts.compactionWarnPercent = 60;
+
+    assert.equal(DEFAULT_ALERT_SETTINGS.compactionWarnPercent, 75);
+    assert.deepEqual(loadSettings(null), DEFAULT_LENS_SETTINGS);
+  });
+
+  it("clamps compactionWarnPercent independently on load", () => {
+    const cases: Array<[unknown, number]> = [
+      [200, 98],
+      [49, 50],
+      [-5, 50],
+      [57, 57],
+      ["80", 75],
+      [null, 75],
+      ["x", 75],
+    ];
+
+    for (const [input, expected] of cases) {
+      assert.equal(
+        loadAlerts({ compactionWarnPercent: input }).compactionWarnPercent,
+        expected,
+        `compactionWarnPercent for ${JSON.stringify(input)}`,
+      );
+    }
+  });
+
+  it("clamps heavyStepTokens independently on load", () => {
+    const cases: Array<[unknown, number]> = [
+      [20_000_000, 10_000_000],
+      [-1, 0],
+      [0, 0],
+      [12_500, 12_500],
+      ["5000", 25_000],
+    ];
+
+    for (const [input, expected] of cases) {
+      assert.equal(
+        loadAlerts({ heavyStepTokens: input }).heavyStepTokens,
+        expected,
+        `heavyStepTokens for ${JSON.stringify(input)}`,
+      );
+    }
+  });
+
+  it("clamps brokenCacheHitPercent independently on load", () => {
+    const cases: Array<[unknown, number]> = [
+      [99, 95],
+      [-3, 0],
+      [0, 0],
+      [29, 29],
+      [null, 30],
+    ];
+
+    for (const [input, expected] of cases) {
+      assert.equal(
+        loadAlerts({ brokenCacheHitPercent: input }).brokenCacheHitPercent,
+        expected,
+        `brokenCacheHitPercent for ${JSON.stringify(input)}`,
+      );
+    }
+  });
+
+  it("floors fractional alert thresholds", () => {
+    const alerts = loadAlerts({
+      compactionWarnPercent: 80.9,
+      heavyStepTokens: 1000.7,
+      brokenCacheHitPercent: 29.9,
+    });
+
+    assert.equal(alerts.compactionWarnPercent, 80);
+    assert.equal(alerts.heavyStepTokens, 1000);
+    assert.equal(alerts.brokenCacheHitPercent, 29);
+  });
+
+  it("defaults non-boolean alert switches and accepts explicit false", () => {
+    assert.equal(loadAlerts({ enabled: "yes" }).enabled, true);
+    assert.equal(loadAlerts({ tier200kWarn: 0 }).tier200kWarn, true);
+    assert.equal(loadAlerts({}).enabled, true);
+    assert.equal(loadAlerts({}).tier200kWarn, true);
+
+    const explicitFalse = loadAlerts({ enabled: false, tier200kWarn: false });
+    assert.equal(explicitFalse.enabled, false);
+    assert.equal(explicitFalse.tier200kWarn, false);
+  });
+
+  it("keeps the rest of the file when the alerts value is corrupt", () => {
+    const corruptValues: unknown[] = ["nope", [1, 2]];
+
+    for (const alerts of corruptValues) {
+      const directory = makeTempDir();
+      writeFileSync(
+        settingsPath(directory),
+        JSON.stringify({
+          language: "ru",
+          surfaces: { auxPane: false, global: false, inline: true },
+          eagerMcpServers: ["context7", "dbhub"],
+          alerts,
+        }),
+        "utf8",
+      );
+
+      const settings = loadSettings(directory);
+      assert.deepEqual(
+        settings.alerts,
+        DEFAULT_ALERT_SETTINGS,
+        `alerts should reset for ${JSON.stringify(alerts)}`,
+      );
+      assert.equal(settings.language, "ru");
+      assert.deepEqual(settings.surfaces, {
+        auxPane: false,
+        global: false,
+        inline: true,
+      });
+      assert.deepEqual(settings.eagerMcpServers, ["context7", "dbhub"]);
+    }
+  });
+
+  it("falls back to defaults for a malformed top-level JSON file", () => {
+    const directory = makeTempDir();
+    writeFileSync(settingsPath(directory), "{ not valid json", "utf8");
+    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+  });
+
+  it("saves a partial alerts patch and reloads every field", () => {
+    const directory = makeTempDir();
+    const saved = saveSettings(directory, { alerts: { compactionWarnPercent: 90 } });
+    const savedAlerts = requireAlerts(saved);
+
+    assert.equal(savedAlerts.compactionWarnPercent, 90);
+    assert.equal(savedAlerts.enabled, DEFAULT_ALERT_SETTINGS.enabled);
+    assert.equal(savedAlerts.tier200kWarn, DEFAULT_ALERT_SETTINGS.tier200kWarn);
+    assert.equal(savedAlerts.heavyStepTokens, DEFAULT_ALERT_SETTINGS.heavyStepTokens);
+    assert.equal(
+      savedAlerts.brokenCacheHitPercent,
+      DEFAULT_ALERT_SETTINGS.brokenCacheHitPercent,
+    );
+
+    const reloaded = loadSettings(directory);
+    assert.deepEqual(reloaded, saved);
+    assert.equal(requireAlerts(reloaded).compactionWarnPercent, 90);
+  });
+
+  it("preserves untouched alert fields across later patches", () => {
+    const directory = makeTempDir();
+    saveSettings(directory, { alerts: { compactionWarnPercent: 90 } });
+
+    const second = saveSettings(directory, {
+      alerts: { enabled: false, heavyStepTokens: 0 },
+    });
+    const secondAlerts = requireAlerts(second);
+
+    assert.equal(secondAlerts.enabled, false);
+    assert.equal(secondAlerts.heavyStepTokens, 0);
+    assert.equal(secondAlerts.compactionWarnPercent, 90);
+    assert.equal(secondAlerts.brokenCacheHitPercent, 30);
+    assert.equal(secondAlerts.tier200kWarn, true);
+    assert.deepEqual(requireAlerts(loadSettings(directory)), secondAlerts);
+  });
+
+  it("preserves saved alert values when a patch omits alerts", () => {
+    const directory = makeTempDir();
+    saveSettings(directory, {
+      alerts: {
+        enabled: false,
+        compactionWarnPercent: 91,
+        tier200kWarn: false,
+        heavyStepTokens: 0,
+        brokenCacheHitPercent: 0,
+      },
+    });
+    const before = requireAlerts(loadSettings(directory));
+
+    assert.deepEqual(requireAlerts(saveSettings(directory, {})), before);
+    assert.deepEqual(
+      requireAlerts(saveSettings(directory, { language: "ru" })),
+      before,
+    );
+    assert.deepEqual(requireAlerts(loadSettings(directory)), before);
+    // Zero is a real value here, not "reset to default".
+    assert.equal(before.heavyStepTokens, 0);
+    assert.equal(before.brokenCacheHitPercent, 0);
+  });
+
+  it("keeps the current value for invalid patches and clamps valid ones", () => {
+    const directory = makeTempDir();
+    saveSettings(directory, { alerts: { compactionWarnPercent: 90 } });
+
+    // NaN (non-finite number) is not clamped to a bound; it keeps the current value.
+    const ignored = saveSettings(directory, {
+      alerts: { compactionWarnPercent: Number.NaN },
+    });
+    assert.equal(requireAlerts(ignored).compactionWarnPercent, 90);
+    assert.equal(requireAlerts(loadSettings(directory)).compactionWarnPercent, 90);
+
+    // A valid but out-of-range number is clamped to the lower bound.
+    const clamped = saveSettings(directory, {
+      alerts: { compactionWarnPercent: 10 },
+    });
+    assert.equal(requireAlerts(clamped).compactionWarnPercent, 50);
+    assert.equal(requireAlerts(loadSettings(directory)).compactionWarnPercent, 50);
+  });
+
+  it("returns isolated alert copies from saveSettings", () => {
+    const directory = makeTempDir();
+    const returned = saveSettings(directory, { alerts: { enabled: false } });
+    const returnedAlerts = requireAlerts(returned);
+
+    returnedAlerts.enabled = true;
+    returnedAlerts.heavyStepTokens = 1;
+
+    const reloaded = requireAlerts(loadSettings(directory));
+    assert.equal(reloaded.enabled, false);
+    assert.equal(reloaded.heavyStepTokens, DEFAULT_ALERT_SETTINGS.heavyStepTokens);
+    assert.equal(DEFAULT_ALERT_SETTINGS.enabled, true);
+    assert.equal(DEFAULT_ALERT_SETTINGS.heavyStepTokens, 25_000);
+  });
+
+  it("validates alerts without touching the disk when dataDir is null", () => {
+    const directory = makeTempDir();
+    const missing = path.join(directory, "nested", "data");
+    assert.equal(existsSync(missing), false);
+
+    const result = saveSettings(null, { alerts: { tier200kWarn: false } });
+
+    assert.equal(requireAlerts(result).tier200kWarn, false);
+    assert.equal(existsSync(missing), false);
+    assert.equal(existsSync(path.dirname(missing)), false);
+  });
+
+  it("persists all five alert keys into settings.json", () => {
+    const directory = makeTempDir();
+    saveSettings(directory, { alerts: { enabled: false } });
+
+    const onDisk = JSON.parse(readFileSync(settingsPath(directory), "utf8")) as {
+      alerts?: Record<string, unknown>;
+    };
+    const alerts = onDisk.alerts;
+    assert.ok(alerts, "settings.json must contain an alerts object");
+    assert.deepEqual(Object.keys(alerts).sort(), [
+      "brokenCacheHitPercent",
+      "compactionWarnPercent",
+      "enabled",
+      "heavyStepTokens",
+      "tier200kWarn",
+    ]);
+    assert.equal(alerts.enabled, false);
+    assert.equal(alerts.compactionWarnPercent, 75);
   });
 });

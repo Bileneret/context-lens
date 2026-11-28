@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -7,8 +15,10 @@ import {
   clearDbCache,
   decodeConversationMetadata,
   decodeWireFields,
+  inspectConversationDb,
   readConversationDb,
   statConversationDb,
+  type SqliteModuleLike,
   TOKEN_GROUP,
 } from "../src/server/db_reader.ts";
 
@@ -432,5 +442,428 @@ describe("readConversationDb", () => {
     database.close();
 
     assert.equal(await readConversationDb(file, { disableSqlite: true }), null);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Diagnostic inspection                                                      */
+/* -------------------------------------------------------------------------- */
+
+function makeInspectTempDir(): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-db-inspect-"));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+/** Creates a real database, runs the statements, and closes it again. */
+function createRealDatabase(file: string, statements: readonly string[]): void {
+  if (sqliteCtor === null) throw new Error("node:sqlite is unavailable");
+  const database = new sqliteCtor(file);
+  try {
+    for (const statement of statements) database.exec(statement);
+  } finally {
+    database.close();
+  }
+}
+
+/* Minimal structural stubs mirroring the optional `all()` on the statement. */
+
+type StubStatement = {
+  get: (...params: unknown[]) => unknown;
+  all?: (...params: unknown[]) => unknown[];
+};
+
+type StubDatabase = {
+  prepare: (sql: string) => StubStatement;
+  close: () => void;
+};
+
+type StubOpen = {
+  path: string;
+  readOnly: boolean | undefined;
+};
+
+type StubModule = {
+  sqlite: SqliteModuleLike;
+  opens: StubOpen[];
+  readonly closes: number;
+};
+
+/**
+ * Builds a `SqliteModuleLike` stub that records constructor arguments and
+ * `close()` calls. `factory` is invoked per constructed database.
+ */
+function makeSqliteStub(factory: () => StubDatabase): StubModule {
+  const opens: StubOpen[] = [];
+  const state = { closes: 0 };
+
+  const DatabaseSync = function (
+    this: unknown,
+    stubPath: string,
+    options?: { readOnly?: boolean },
+  ): StubDatabase {
+    opens.push({ path: stubPath, readOnly: options?.readOnly });
+    const database = factory();
+    return {
+      prepare: database.prepare,
+      close: () => {
+        state.closes += 1;
+        database.close();
+      },
+    };
+  };
+
+  return {
+    sqlite: { DatabaseSync } as unknown as SqliteModuleLike,
+    opens,
+    get closes() {
+      return state.closes;
+    },
+  };
+}
+
+/** A stub database that answers `sqlite_master` with `rows`. */
+function stubDatabaseWithRows(rows: () => unknown[]): StubDatabase {
+  return {
+    prepare: () => ({
+      get: () => undefined,
+      all: rows,
+    }),
+    close: () => {},
+  };
+}
+
+/** A stub database whose statement only implements `get`. */
+function stubDatabaseWithoutAll(): StubDatabase {
+  return {
+    prepare: () => ({ get: () => undefined }),
+    close: () => {},
+  };
+}
+
+describe("inspectConversationDb (real SQLite)", () => {
+  it("lists only real tables, sorted by name", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    createRealDatabase(file, [
+      "CREATE TABLE zeta (id INTEGER)",
+      "CREATE TABLE alpha (id INTEGER)",
+      "CREATE INDEX zeta_by_id ON zeta (id)",
+    ]);
+
+    const inspection = await inspectConversationDb(file);
+    assert.deepEqual(inspection, {
+      sqliteAvailable: true,
+      dbPresent: true,
+      walPresent: false,
+      tables: ["alpha", "zeta"],
+    });
+  });
+
+  it("reports a WAL sibling and still reads tables", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    const wal = `${file}-wal`;
+
+    try {
+      createRealDatabase(file, [
+        "CREATE TABLE beta (id INTEGER)",
+        "CREATE TABLE alpha (id INTEGER)",
+      ]);
+      // `statConversationDb` only stats the sibling; an empty file is enough.
+      writeFileSync(wal, "");
+
+      const inspection = await inspectConversationDb(file);
+      assert.equal(inspection.dbPresent, true);
+      assert.equal(inspection.walPresent, true);
+      assert.deepEqual(inspection.tables, ["alpha", "beta"]);
+    } finally {
+      rmSync(wal, { force: true });
+    }
+  });
+
+  it("is strictly read-only and does not create a missing database", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    createRealDatabase(file, ["CREATE TABLE alpha (id INTEGER)"]);
+
+    const sizeBefore = statSync(file).size;
+    const mtimeBefore = statSync(file).mtimeMs;
+    const entriesBefore = readdirSync(directory).sort();
+
+    const inspection = await inspectConversationDb(file);
+
+    assert.equal(statSync(file).size, sizeBefore);
+    assert.equal(statSync(file).mtimeMs, mtimeBefore);
+    assert.deepEqual(readdirSync(directory).sort(), entriesBefore);
+    assert.deepEqual(inspection.tables, ["alpha"]);
+
+    // A missing path is only stat'ed: nothing is created.
+    const missing = path.join(directory, "missing.db");
+    const absent = await inspectConversationDb(missing);
+    assert.equal(absent.dbPresent, false);
+    assert.equal(absent.walPresent, false);
+    assert.deepEqual(absent.tables, []);
+    assert.equal(existsSync(missing), false);
+  });
+
+  it("trims surrounding whitespace in the path", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    createRealDatabase(file, [
+      "CREATE TABLE alpha (id INTEGER)",
+      "CREATE TABLE zeta (id INTEGER)",
+    ]);
+
+    const inspection = await inspectConversationDb(`  ${file}  `);
+    assert.equal(inspection.dbPresent, true);
+    assert.deepEqual(inspection.tables, ["alpha", "zeta"]);
+  });
+});
+
+describe("inspectConversationDb (stubbed SqliteModuleLike)", () => {
+  it("keeps string table names in all() order and closes once with readOnly", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const stub = makeSqliteStub(() =>
+      stubDatabaseWithRows(() => [
+        { name: "beta" },
+        { name: "alpha" },
+        { other: 1 },
+        "junk",
+      ]),
+    );
+
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    // The implementation returns rows in `all()` order; no sorting in the test.
+    assert.deepEqual(inspection.tables, ["beta", "alpha"]);
+    assert.equal(inspection.sqliteAvailable, true);
+    assert.equal(inspection.dbPresent, true);
+    assert.equal(inspection.walPresent, false);
+    assert.equal(stub.closes, 1);
+    assert.equal(stub.opens.length, 1);
+    assert.equal(stub.opens[0]?.path, file);
+    assert.equal(stub.opens[0]?.readOnly, true);
+  });
+
+  it("degrades to empty tables when the statement has no all()", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const stub = makeSqliteStub(stubDatabaseWithoutAll);
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(inspection.sqliteAvailable, true);
+    assert.equal(inspection.dbPresent, true);
+    assert.equal(stub.closes, 1);
+  });
+
+  it("swallows a throwing all()", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const stub = makeSqliteStub(() =>
+      stubDatabaseWithRows(() => {
+        throw new Error("query failed");
+      }),
+    );
+
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(inspection.sqliteAvailable, true);
+    assert.equal(stub.closes, 1);
+  });
+
+  it("swallows a non-array all() result", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const stub = makeSqliteStub(() =>
+      stubDatabaseWithRows(() => "not-an-array" as unknown as unknown[]),
+    );
+
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(inspection.sqliteAvailable, true);
+  });
+
+  it("swallows a throwing DatabaseSync constructor", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const stub = makeSqliteStub(() => {
+      throw new Error("database is locked");
+    });
+
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    assert.equal(inspection.sqliteAvailable, true);
+    assert.equal(inspection.dbPresent, true);
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(stub.closes, 0);
+  });
+});
+
+describe("inspectConversationDb (safe degradation)", () => {
+  it("reports presence but skips SQLite when disabled", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    const wal = `${file}-wal`;
+    writeFileSync(file, "");
+    writeFileSync(wal, "");
+
+    try {
+      const inspection = await inspectConversationDb(file, { disableSqlite: true });
+      assert.equal(inspection.sqliteAvailable, false);
+      assert.deepEqual(inspection.tables, []);
+      assert.equal(inspection.dbPresent, true);
+      assert.equal(inspection.walPresent, true);
+    } finally {
+      rmSync(wal, { force: true });
+    }
+  });
+
+  it("does not invoke the loader when SQLite is disabled", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    let loaderCalls = 0;
+    const inspection = await inspectConversationDb(file, {
+      disableSqlite: true,
+      loadSqlite: async () => {
+        loaderCalls += 1;
+        throw new Error("should not be called");
+      },
+    });
+
+    assert.equal(loaderCalls, 0);
+    assert.equal(inspection.sqliteAvailable, false);
+  });
+
+  it("treats a null module as unavailable", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: async () => null,
+    });
+
+    assert.equal(inspection.sqliteAvailable, false);
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(inspection.dbPresent, true);
+  });
+
+  it("swallows a rejected loader promise", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const inspection = await inspectConversationDb(file, {
+      loadSqlite: () => Promise.reject(new Error("boom")),
+    });
+
+    assert.equal(inspection.sqliteAvailable, false);
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(inspection.dbPresent, true);
+  });
+
+  it("does not reject when the loaded module throws on construction", async () => {
+    const directory = makeInspectTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const stub = makeSqliteStub(() => {
+      throw new Error("database is locked");
+    });
+
+    await assert.doesNotReject(async () => {
+      const inspection = await inspectConversationDb(file, {
+        loadSqlite: async () => stub.sqlite,
+      });
+      assert.equal(inspection.sqliteAvailable, true);
+      assert.deepEqual(inspection.tables, []);
+    });
+  });
+
+  it("reports an absent database for a null path without opening anything", async () => {
+    const stub = makeSqliteStub(stubDatabaseWithoutAll);
+    const inspection = await inspectConversationDb(null, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    assert.deepEqual(inspection, {
+      sqliteAvailable: true,
+      dbPresent: false,
+      walPresent: false,
+      tables: [],
+    });
+    assert.equal(stub.opens.length, 0);
+  });
+
+  it("treats empty and blank paths as absent", async () => {
+    for (const candidate of ["", "   "]) {
+      const inspection = await inspectConversationDb(candidate, { disableSqlite: true });
+      assert.equal(inspection.dbPresent, false);
+      assert.equal(inspection.walPresent, false);
+      assert.deepEqual(inspection.tables, []);
+    }
+  });
+
+  it("does not construct DatabaseSync for a missing file", async () => {
+    const directory = makeInspectTempDir();
+    const missing = path.join(directory, "missing.db");
+    const stub = makeSqliteStub(stubDatabaseWithoutAll);
+
+    const inspection = await inspectConversationDb(missing, {
+      loadSqlite: async () => stub.sqlite,
+    });
+
+    assert.equal(inspection.dbPresent, false);
+    assert.deepEqual(inspection.tables, []);
+    assert.equal(stub.opens.length, 0);
+    assert.equal(stub.closes, 0);
+    assert.equal(existsSync(missing), false);
   });
 });

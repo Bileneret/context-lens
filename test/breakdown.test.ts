@@ -15,7 +15,9 @@ import { BURN_RATE_SERIES_LIMIT } from "../src/server/diagnostics.ts";
 import type { ConversationEntry } from "../src/server/discovery.ts";
 import type { TranscriptAnalysis } from "../src/server/transcript.ts";
 import {
+  DEFAULT_ALERT_SETTINGS,
   DEFAULT_LENS_SETTINGS,
+  type AlertSettings,
   type BreakdownCategory,
   type LensSettings,
   type TopHeavyStep,
@@ -902,5 +904,190 @@ describe("revision stability across analysis-derived sections", () => {
     assert.equal(rich.revision, computeRevision(revisionInput));
     assert.equal(sparse.revision, computeRevision(revisionInput));
     assert.equal(rich.revision, sparse.revision);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 — threshold alerts                                                  */
+/* -------------------------------------------------------------------------- */
+
+function makeAlerts(overrides: Partial<AlertSettings> = {}): AlertSettings {
+  return { ...DEFAULT_ALERT_SETTINGS, ...overrides };
+}
+
+const ALERT_CROSSING_LIMIT = 500_000;
+
+/**
+ * Fixture that crosses every default alert threshold at once: 400K of a 500K
+ * budget (80%), two consecutive low-cache steps in the tail, a 90K step delta
+ * and a prompt above the 200K tier.
+ */
+function makeAlertCrossingInput(
+  overrides: Partial<BreakdownInput> = {},
+): BreakdownInput {
+  return makeInput({
+    analysis: makeAnalysis({
+      activePlannerSteps: [step(300_000, 10_000, 1), step(390_000, 10_000, 2)],
+    }),
+    settings: makeSettings({
+      windowLimitOverrides: { "chat-1": ALERT_CROSSING_LIMIT },
+    }),
+    ...overrides,
+  });
+}
+
+describe("threshold alerts", () => {
+  it("returns no alerts for a healthy snapshot", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        // 50% cache hit, one step (no delta), 0.4% of the default budget.
+        analysis: makeAnalysis({ activePlannerSteps: [step(1000, 1000)] }),
+      }),
+    );
+
+    assert.equal(payload.status, "ok");
+    assert.ok(payload.alerts);
+    assert.deepEqual(payload.alerts, []);
+  });
+
+  it("reports every crossed threshold in priority order", () => {
+    const payload = buildContextLensPayload(makeAlertCrossingInput());
+
+    assert.equal(payload.status, "ok");
+    assert.equal(payload.totalPromptTokens, 400_000);
+    assert.equal(payload.effectiveLimitTokens, ALERT_CROSSING_LIMIT);
+    assert.equal(payload.usedFraction, 0.8);
+    assert.ok(payload.delta);
+    assert.equal(payload.delta.tokens, 90_000);
+    assert.ok(payload.alerts);
+    assert.deepEqual(
+      payload.alerts.map((alert) => alert.kind),
+      ["compaction_near", "broken_cache", "tier_200k", "heavy_step"],
+    );
+    assert.equal(payload.alerts[0]?.severity, "warn");
+    assert.equal(payload.alerts[1]?.streakCount, 2);
+  });
+
+  it("returns no alerts when the master switch is off", () => {
+    const payload = buildContextLensPayload(
+      makeAlertCrossingInput({
+        settings: makeSettings({
+          windowLimitOverrides: { "chat-1": ALERT_CROSSING_LIMIT },
+          alerts: makeAlerts({ enabled: false }),
+        }),
+      }),
+    );
+
+    // The same fixture would fire all four alerts with defaults enabled.
+    assert.equal(payload.totalPromptTokens, 400_000);
+    assert.equal(payload.usedFraction, 0.8);
+    assert.ok(payload.alerts);
+    assert.deepEqual(payload.alerts, []);
+  });
+
+  it("deep-copies alert settings instead of sharing the input object", () => {
+    const settings = makeSettings({ alerts: makeAlerts() });
+    const inputAlerts = settings.alerts;
+
+    const payload = buildContextLensPayload(makeInput({ settings }));
+
+    assert.ok(inputAlerts);
+    assert.ok(payload.settings.alerts);
+    // Distinct references at both levels...
+    assert.notEqual(payload.settings, settings);
+    assert.notEqual(payload.settings.alerts, inputAlerts);
+
+    // ...so mutating the returned snapshot cannot leak into the caller.
+    payload.settings.alerts.compactionWarnPercent = 1;
+    assert.equal(
+      inputAlerts.compactionWarnPercent,
+      DEFAULT_ALERT_SETTINGS.compactionWarnPercent,
+    );
+  });
+
+  it("keeps an alert-laden snapshot with a conversation list under 50 KB", () => {
+    const conversations = Array.from({ length: 20 }, (_, index) =>
+      makeEntry(`chat-${index}`, {
+        title: `Alert-heavy conversation ${index} ` + "y".repeat(60),
+      }),
+    );
+
+    const payload = buildContextLensPayload(
+      makeAlertCrossingInput({ conversations }),
+    );
+
+    assert.ok(payload.alerts);
+    assert.ok(payload.alerts.length > 0);
+    const serialized = JSON.stringify(payload);
+    assert.ok(Buffer.byteLength(serialized, "utf8") < 50 * 1024);
+    assert.equal(serialized.includes("Alert-heavy conversation"), true);
+  });
+});
+
+describe("alert settings revision", () => {
+  function alertRevisionInput(alerts?: AlertSettings) {
+    return {
+      conversationId: "chat-1",
+      transcriptStat: { mtimeMs: 1000, size: 10 },
+      dbStat: null,
+      configFingerprint: "config-v1",
+      settings: makeSettings(alerts === undefined ? {} : { alerts }),
+    };
+  }
+
+  it("changes when any single alert setting changes", () => {
+    const baseline = computeRevision(alertRevisionInput(makeAlerts()));
+
+    assert.notEqual(
+      computeRevision(alertRevisionInput(makeAlerts({ enabled: false }))),
+      baseline,
+    );
+    assert.notEqual(
+      computeRevision(alertRevisionInput(makeAlerts({ compactionWarnPercent: 76 }))),
+      baseline,
+    );
+    assert.notEqual(
+      computeRevision(alertRevisionInput(makeAlerts({ tier200kWarn: false }))),
+      baseline,
+    );
+    assert.notEqual(
+      computeRevision(alertRevisionInput(makeAlerts({ heavyStepTokens: 25_001 }))),
+      baseline,
+    );
+    assert.notEqual(
+      computeRevision(alertRevisionInput(makeAlerts({ brokenCacheHitPercent: 31 }))),
+      baseline,
+    );
+  });
+
+  it("is deterministic for structurally equal alert objects", () => {
+    const left: AlertSettings = {
+      enabled: true,
+      compactionWarnPercent: 75,
+      tier200kWarn: true,
+      heavyStepTokens: 25_000,
+      brokenCacheHitPercent: 30,
+    };
+    const right: AlertSettings = {
+      enabled: true,
+      compactionWarnPercent: 75,
+      tier200kWarn: true,
+      heavyStepTokens: 25_000,
+      brokenCacheHitPercent: 30,
+    };
+
+    assert.equal(
+      computeRevision(alertRevisionInput(left)),
+      computeRevision(alertRevisionInput(right)),
+    );
+  });
+
+  it("treats a missing alerts field like the explicit defaults", () => {
+    // `settingsKey` falls back to DEFAULT_ALERT_SETTINGS, so a pre-v0.3.0
+    // settings file must not look like a settings change.
+    assert.equal(
+      computeRevision(alertRevisionInput()),
+      computeRevision(alertRevisionInput(makeAlerts())),
+    );
   });
 });

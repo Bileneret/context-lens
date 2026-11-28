@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
   clearConfigCache,
+  LAZY_TOKENS_PER_TOOL,
   parseSkillHeader,
   scanConfig,
 } from "../src/server/config_reader.ts";
@@ -476,5 +477,361 @@ describe("scanConfig workspace meta files", () => {
 
     assert.equal(withWorkspace.metaFiles.length, globalOnly.metaFiles.length + 3);
     assert.equal(withWorkspace.metaContextChars, globalOnly.metaContextChars);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0: MCP lazy/eager token breakdown, plugin attribution and plugins     */
+/* -------------------------------------------------------------------------- */
+
+/** Writes a global `config/mcp_config.json` with the given server blocks. */
+function writeGlobalMcp(paths: GeminiPaths, servers: Record<string, unknown>): void {
+  write(paths.globalMcpConfigPath, JSON.stringify({ mcpServers: servers }));
+}
+
+/** Writes a plugin-level `mcp_config.json`. */
+function writePluginMcp(pluginDir: string, servers: Record<string, unknown>): void {
+  write(path.join(pluginDir, "mcp_config.json"), JSON.stringify({ mcpServers: servers }));
+}
+
+/** Writes `config/config.json` with the given `plugins` map. */
+function writePluginToggles(paths: GeminiPaths, plugins: Record<string, unknown>): void {
+  write(paths.globalConfigPath, JSON.stringify({ plugins }));
+}
+
+/** Seeds `<antigravity>/mcp/<dirName>` with cached tool schemas and instructions. */
+function seedMcpCache(
+  paths: GeminiPaths,
+  dirName: string,
+  tools: string[],
+  instructions?: string,
+): void {
+  tools.forEach((tool, index) => {
+    write(path.join(paths.mcpCacheDir, dirName, `tool-${index + 1}.json`), tool);
+  });
+  if (instructions !== undefined) {
+    write(path.join(paths.mcpCacheDir, dirName, "instructions.md"), instructions);
+  }
+}
+
+/** Seeds one plugin skill at `<pluginDir>/skills/<dirName>/SKILL.md`. */
+function seedPluginSkill(
+  pluginDir: string,
+  dirName: string,
+  name: string,
+  description: string,
+): void {
+  write(
+    path.join(pluginDir, "skills", dirName, "SKILL.md"),
+    `---\nname: ${name}\ndescription: ${description}\n---\n`,
+  );
+}
+
+/** Sum of the matching `skills` entries' token estimates. */
+function sumSkillTokens(
+  result: ReturnType<typeof scanConfig>,
+  pluginName: string,
+): number {
+  return result.skills
+    .filter((skill) => skill.source === pluginName)
+    .reduce((sum, skill) => sum + skill.tokens, 0);
+}
+
+/** Sum of the matching `mcpServers` entries' token estimates. */
+function sumMcpTokens(
+  result: ReturnType<typeof scanConfig>,
+  pluginName: string,
+): number {
+  return result.mcpServers
+    .filter((server) => server.pluginName === pluginName)
+    .reduce((sum, server) => sum + server.tokens, 0);
+}
+
+describe("scanConfig MCP token breakdown (v0.3.0)", () => {
+  it("reports lazy and eager tokens with a null plugin for a global server", () => {
+    const paths = makePaths();
+    const tools = [
+      '{"name":"one"}',
+      '{"name":"two","description":"second"}',
+      '{"name":"three","description":"third tool schema"}',
+    ];
+    const instructions = "Call this server for weather.\n";
+    const totalChars =
+      tools.reduce((sum, tool) => sum + tool.length, 0) + instructions.length;
+
+    seedMcpCache(paths, "weather", tools, instructions);
+    writeGlobalMcp(paths, { weather: { command: "node" } });
+
+    const lazyResult = scanConfig(paths, makeSettings());
+    const lazy = lazyResult.mcpServers.find((server) => server.name === "weather");
+    assert.ok(lazy);
+    assert.equal(lazy.toolCount, 3);
+    assert.equal(lazy.lazyTokens, 3 * LAZY_TOKENS_PER_TOOL);
+    assert.equal(lazy.eagerTokens, Math.ceil(totalChars / 4));
+    assert.equal(lazy.pluginName, null);
+    assert.equal(lazy.eager, false);
+    assert.equal(lazy.tokens, lazy.lazyTokens);
+    assert.notEqual(lazy.eagerTokens, lazy.lazyTokens);
+
+    const eagerResult = scanConfig(paths, makeSettings({ eagerMcpServers: ["weather"] }));
+    const eager = eagerResult.mcpServers.find((server) => server.name === "weather");
+    assert.ok(eager);
+    assert.equal(eager.eager, true);
+    assert.equal(eager.tokens, eager.eagerTokens);
+    assert.equal(eager.lazyTokens, lazy.lazyTokens);
+  });
+
+  it("attributes a plugin MCP server to its owning plugin directory", () => {
+    const paths = makePaths();
+    const pluginDir = path.join(paths.pluginsDir, "own-plugin");
+    writePluginMcp(pluginDir, { "owned-server": { command: "node" } });
+
+    const result = scanConfig(paths, makeSettings());
+    const server = result.mcpServers.find((item) => item.name === "owned-server");
+    assert.ok(server);
+    assert.equal(server.pluginName, "own-plugin");
+    assert.equal(path.isAbsolute(server.configPath ?? ""), true);
+    assert.equal(server.configPath, path.resolve(path.join(pluginDir, "mcp_config.json")));
+  });
+
+  it("lets the global definition win over a plugin definition of the same name", () => {
+    const paths = makePaths();
+    const pluginDir = path.join(paths.pluginsDir, "collide-plugin");
+    writeGlobalMcp(paths, { shared: { command: "global" } });
+    writePluginMcp(pluginDir, {
+      shared: { command: "plugin" },
+      "plugin-only": { command: "node" },
+    });
+
+    const result = scanConfig(paths, makeSettings());
+    const shared = result.mcpServers.filter((server) => server.name === "shared");
+    assert.equal(shared.length, 1);
+    assert.equal(shared[0]?.pluginName, null);
+    assert.equal(shared[0]?.configPath, path.resolve(paths.globalMcpConfigPath));
+
+    const pluginOnly = result.mcpServers.find((server) => server.name === "plugin-only");
+    assert.ok(pluginOnly);
+    assert.equal(pluginOnly.pluginName, "collide-plugin");
+  });
+
+  it("keeps the eager instruction cost for a server with no cached tools", () => {
+    const paths = makePaths();
+    const instructions = "No tools, only guidance.\n";
+    seedMcpCache(paths, "guidance", [], instructions);
+    writeGlobalMcp(paths, { guidance: { command: "node" } });
+
+    const result = scanConfig(paths, makeSettings());
+    const server = result.mcpServers.find((item) => item.name === "guidance");
+    assert.ok(server);
+    assert.equal(server.toolCount, 0);
+    assert.equal(server.lazyTokens, 0);
+    assert.equal(server.eagerTokens, Math.ceil(instructions.length / 4));
+    assert.ok((server.eagerTokens ?? 0) > 0);
+    assert.equal(server.eager, false);
+    assert.equal(server.tokens, 0);
+  });
+
+  it("omits a disabled server from mcpServers and the token total", () => {
+    const paths = makePaths();
+    writeGlobalMcp(paths, {
+      active: { command: "node" },
+      "switched-off": { command: "node", disabled: true },
+    });
+    seedMcpCache(paths, "switched-off", ['{"name":"hidden"}']);
+
+    const result = scanConfig(paths, makeSettings());
+    assert.deepEqual(result.mcpServers.map((server) => server.name), ["active"]);
+    assert.equal(result.mcpServers.some((server) => server.name === "switched-off"), false);
+    assert.equal(result.mcpTokens, 0);
+  });
+});
+
+describe("scanConfig plugins summary (v0.3.0)", () => {
+  it("groups enabled plugin skills and MCP servers, sorted by name", () => {
+    const paths = makePaths();
+    const alphaDir = path.join(paths.pluginsDir, "alpha-plugin");
+    const betaDir = path.join(paths.pluginsDir, "beta-plugin");
+
+    seedPluginSkill(alphaDir, "alpha-one", "alpha-one", "First alpha skill");
+    seedPluginSkill(alphaDir, "alpha-two", "alpha-two", "Second alpha skill");
+    writePluginMcp(alphaDir, { "alpha-server": { command: "node" } });
+    seedMcpCache(paths, "alpha-server", ['{"name":"alpha-tool"}', '{"name":"alpha-tool-2"}']);
+
+    seedPluginSkill(betaDir, "beta-one", "beta-one", "Only beta skill");
+    writePluginToggles(paths, {
+      "alpha-plugin": { enabled: true },
+      "beta-plugin": { enabled: true },
+    });
+
+    const result = scanConfig(paths, makeSettings());
+    const plugins = result.plugins ?? [];
+    assert.equal(plugins.length, 2);
+    assert.deepEqual(
+      plugins.map((plugin) => plugin.name),
+      ["alpha-plugin", "beta-plugin"],
+    );
+
+    const alpha = plugins[0];
+    const beta = plugins[1];
+    assert.ok(alpha);
+    assert.ok(beta);
+
+    assert.deepEqual([...alpha.skillNames].sort(), ["alpha-one", "alpha-two"]);
+    assert.deepEqual(alpha.mcpServerNames, ["alpha-server"]);
+    assert.deepEqual(beta.skillNames, ["beta-one"]);
+    assert.deepEqual(beta.mcpServerNames, []);
+
+    // Tokens are compared against the scan result, never hard-coded.
+    assert.equal(alpha.skillTokens, sumSkillTokens(result, "alpha-plugin"));
+    assert.equal(beta.skillTokens, sumSkillTokens(result, "beta-plugin"));
+    assert.equal(alpha.mcpTokens, sumMcpTokens(result, "alpha-plugin"));
+    assert.equal(alpha.mcpTokens, 2 * LAZY_TOKENS_PER_TOOL);
+    assert.equal(beta.mcpTokens, sumMcpTokens(result, "beta-plugin"));
+    assert.equal(beta.mcpTokens, 0);
+  });
+
+  it("skips a disabled plugin and everything it would contribute", () => {
+    const paths = makePaths();
+    const gammaDir = path.join(paths.pluginsDir, "gamma-plugin");
+    seedPluginSkill(gammaDir, "gamma-one", "gamma-one", "Hidden skill");
+    writePluginMcp(gammaDir, { "gamma-server": { command: "node" } });
+    writePluginToggles(paths, { "gamma-plugin": { enabled: false } });
+
+    const result = scanConfig(paths, makeSettings());
+    assert.deepEqual(result.plugins, []);
+    assert.equal(result.skills.some((skill) => skill.source === "gamma-plugin"), false);
+    assert.equal(result.mcpServers.some((server) => server.name === "gamma-server"), false);
+  });
+
+  it("omits an enabled plugin that contributes nothing", () => {
+    const paths = makePaths();
+    mkdirSync(path.join(paths.pluginsDir, "empty-plugin"), { recursive: true });
+    writePluginToggles(paths, { "empty-plugin": { enabled: true } });
+
+    const result = scanConfig(paths, makeSettings());
+    assert.deepEqual(result.plugins, []);
+  });
+
+  it("keeps plugins that contribute only MCP servers or only skills", () => {
+    const paths = makePaths();
+    const mcpOnly = path.join(paths.pluginsDir, "mcp-only-plugin");
+    const skillsOnly = path.join(paths.pluginsDir, "skills-only-plugin");
+
+    writePluginMcp(mcpOnly, { "mcp-only-server": { command: "node" } });
+    seedPluginSkill(skillsOnly, "skills-only-one", "skills-only-one", "Only a skill");
+
+    const result = scanConfig(paths, makeSettings());
+    const plugins = result.plugins ?? [];
+    assert.deepEqual(
+      plugins.map((plugin) => plugin.name),
+      ["mcp-only-plugin", "skills-only-plugin"],
+    );
+
+    const mcpEntry = plugins[0];
+    const skillEntry = plugins[1];
+    assert.ok(mcpEntry);
+    assert.ok(skillEntry);
+    assert.deepEqual(mcpEntry.skillNames, []);
+    assert.equal(mcpEntry.skillTokens, 0);
+    assert.deepEqual(mcpEntry.mcpServerNames, ["mcp-only-server"]);
+
+    assert.deepEqual(skillEntry.skillNames, ["skills-only-one"]);
+    assert.deepEqual(skillEntry.mcpServerNames, []);
+    assert.equal(skillEntry.mcpTokens, 0);
+  });
+
+  it("resolves configPath to plugin.json when readable and to the global config otherwise", () => {
+    const paths = makePaths();
+    const withManifest = path.join(paths.pluginsDir, "with-manifest");
+    const withoutManifest = path.join(paths.pluginsDir, "without-manifest");
+
+    seedPluginSkill(withManifest, "manifest-skill", "manifest-skill", "Has plugin.json");
+    write(path.join(withManifest, "plugin.json"), JSON.stringify({ name: "with-manifest" }));
+
+    seedPluginSkill(withoutManifest, "plain-skill", "plain-skill", "No plugin.json");
+
+    const result = scanConfig(paths, makeSettings());
+    const byName = new Map((result.plugins ?? []).map((plugin) => [plugin.name, plugin]));
+
+    const manifestPlugin = byName.get("with-manifest");
+    assert.ok(manifestPlugin);
+    assert.equal(path.isAbsolute(manifestPlugin.configPath ?? ""), true);
+    assert.equal(manifestPlugin.configPath, path.resolve(path.join(withManifest, "plugin.json")));
+
+    const plainPlugin = byName.get("without-manifest");
+    assert.ok(plainPlugin);
+    assert.equal(plainPlugin.configPath, paths.globalConfigPath);
+  });
+
+  it("returns a deterministic plugin order and fingerprint on consecutive scans", () => {
+    const paths = makePaths();
+    seedPluginSkill(path.join(paths.pluginsDir, "zulu-plugin"), "zulu-skill", "zulu-skill", "Z");
+    seedPluginSkill(path.join(paths.pluginsDir, "alpha-plugin"), "alpha-skill", "alpha-skill", "A");
+    writePluginMcp(path.join(paths.pluginsDir, "alpha-plugin"), {
+      "alpha-server": { command: "node" },
+    });
+
+    const first = scanConfig(paths, makeSettings());
+    const second = scanConfig(paths, makeSettings());
+
+    const names = (first.plugins ?? []).map((plugin) => plugin.name);
+    assert.deepEqual(names, ["alpha-plugin", "zulu-plugin"]);
+    assert.deepEqual(first.plugins, second.plugins);
+    assert.deepEqual(
+      (second.plugins ?? []).map((plugin) => plugin.name),
+      names,
+    );
+    assert.equal(first.configFingerprint, second.configFingerprint);
+    assert.equal(first.maxConfigMtimeMs, second.maxConfigMtimeMs);
+  });
+
+  it("does not let plugin.json change the fingerprint or the newest mtime", () => {
+    const paths = makePaths();
+    const pluginDir = path.join(paths.pluginsDir, "manifest-plugin");
+    seedPluginSkill(pluginDir, "manifest-skill", "manifest-skill", "Manifest test");
+
+    const before = scanConfig(paths, makeSettings());
+    const beforePlugin = (before.plugins ?? [])[0];
+    assert.ok(beforePlugin);
+    assert.equal(beforePlugin.configPath, paths.globalConfigPath);
+
+    write(path.join(pluginDir, "plugin.json"), JSON.stringify({ name: "manifest-plugin" }));
+
+    const after = scanConfig(paths, makeSettings());
+    const afterPlugin = (after.plugins ?? [])[0];
+    assert.ok(afterPlugin);
+    assert.equal(afterPlugin.configPath, path.resolve(path.join(pluginDir, "plugin.json")));
+
+    // `plugin.json` is read for `configPath` only: it is never fingerprinted.
+    assert.equal(after.configFingerprint, before.configFingerprint);
+    assert.equal(after.maxConfigMtimeMs, before.maxConfigMtimeMs);
+  });
+
+  it("always exposes an array of plugins for a missing or malformed config.json", () => {
+    const missing = makePaths();
+    const missingResult = scanConfig(missing, makeSettings());
+    assert.ok(Array.isArray(missingResult.plugins));
+    assert.deepEqual(missingResult.plugins, []);
+
+    const malformed = makePaths();
+    write(malformed.globalConfigPath, "{ this is not json");
+    const malformedResult = scanConfig(malformed, makeSettings());
+    assert.ok(Array.isArray(malformedResult.plugins));
+    assert.deepEqual(malformedResult.plugins, []);
+  });
+
+  it("treats every plugin as enabled when config.json cannot be parsed", () => {
+    const paths = makePaths();
+    const pluginDir = path.join(paths.pluginsDir, "unparsed-plugin");
+    seedPluginSkill(pluginDir, "unparsed-skill", "unparsed-skill", "Fallback default");
+    write(paths.globalConfigPath, "{ this is not json");
+
+    const result = scanConfig(paths, makeSettings());
+    // Malformed JSON yields an empty plugins map, so `enabled: false` cannot be
+    // observed and the plugin is counted as enabled.
+    assert.deepEqual(
+      (result.plugins ?? []).map((plugin) => plugin.name),
+      ["unparsed-plugin"],
+    );
   });
 });

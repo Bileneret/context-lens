@@ -8,10 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverPath = path.join(projectRoot, "dist", "server.mjs");
@@ -429,6 +429,177 @@ function createWorkspaceFixture(): WorkspaceFixture {
   );
 
   return { geminiDir, dataDir, conversationId, workspaceDir, geminiMdPath };
+}
+
+type HandoffFixture = Fixture & { harnessRoot: string };
+
+/** Creates parent directories and writes one UTF-8 fixture file. */
+function writeFixtureFile(file: string, content: string): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content, "utf8");
+}
+
+/**
+ * Handoff fixture: artifacts, a usable command, an edited file and a user turn
+ * that carries both a secret and a marker the summary must keep.
+ *
+ * Layout: `<root>/gemini/antigravity/brain/<id>/{task.md,implementation_plan.md,scratch/,transcript}`.
+ */
+function createHandoffFixture(): HandoffFixture {
+  const root = makeTempDir("context-lens-handoff-");
+  const geminiDir = path.join(root, "gemini");
+  const dataDir = path.join(root, "data");
+  const conversationId = "handoff-chat-1";
+
+  const brainDir = path.join(geminiDir, "antigravity", "brain", conversationId);
+  const logs = path.join(brainDir, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+
+  writeFileSync(path.join(brainDir, "task.md"), "# Plan\n- [x] done\n- [ ] open\n", "utf8");
+  writeFileSync(
+    path.join(brainDir, "implementation_plan.md"),
+    "# Implementation plan\n- [ ] step one\n",
+    "utf8",
+  );
+  const scratchDir = path.join(brainDir, "scratch");
+  mkdirSync(scratchDir, { recursive: true });
+  writeFileSync(path.join(scratchDir, "notes.md"), "# Scratch notes\n", "utf8");
+
+  // Absolute path under the temp root: the summary must reduce it to a basename.
+  const editedFile = path.join(root, "workspace", "src", "app.ts");
+
+  const records = [
+    {
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:00.000Z",
+      content: "SMOKEUSERMARKER use key sk-smoketest1234567890 for the build",
+    },
+    {
+      step_index: 1,
+      type: "CHECKPOINT",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:05.000Z",
+      content: "SMOKEGOALMARKER finish the smoke fixture",
+    },
+    {
+      step_index: 2,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:10.000Z",
+      model: "gemini-4-neon",
+      input_tokens: 1200,
+      cache_read_tokens: 800,
+      output_tokens: 30,
+      content: "SMOKEASSISTANTMARKER",
+      tool_calls: [
+        { name: "run_command", args: { CommandLine: "npm run build" } },
+        { name: "write_file", args: { file_path: editedFile } },
+      ],
+    },
+  ];
+  writeFileSync(
+    path.join(logs, "transcript.jsonl"),
+    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+    "utf8",
+  );
+
+  const annotations = path.join(geminiDir, "antigravity", "annotations");
+  mkdirSync(annotations, { recursive: true });
+  writeFileSync(
+    path.join(annotations, `${conversationId}.pbtxt`),
+    'title:"ZZSMOKETITLEZZ"\nlast_user_view_time:{seconds:1767225600 nanos:0}\n',
+    "utf8",
+  );
+
+  // ---- Configuration on disk, mirroring test/config_reader.test.ts --------
+  const configDir = path.join(geminiDir, "config");
+
+  // Global instruction file: one `scope: "global"` meta row.
+  writeFixtureFile(
+    path.join(geminiDir, "GEMINI.md"),
+    "# Global rules\nPrefer tests.\n",
+  );
+
+  // Global MCP server with two cached tool schemas (lazy + eager > 0).
+  writeFixtureFile(
+    path.join(configDir, "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: { ZZSMOKEMCPZZ: { command: "node", args: ["server.js"] } },
+    }),
+  );
+  const mcpCacheDir = path.join(geminiDir, "antigravity", "mcp", "ZZSMOKEMCPZZ");
+  writeFixtureFile(path.join(mcpCacheDir, "tool_a.json"), '{"name":"tool_a"}');
+  writeFixtureFile(
+    path.join(mcpCacheDir, "tool_b.json"),
+    '{"name":"tool_b","description":"second tool schema"}',
+  );
+
+  // Global skill.
+  writeFixtureFile(
+    path.join(configDir, "skills", "zz-smoke-skill", "SKILL.md"),
+    "---\nname: zz-smoke-skill\ndescription: Smoke skill for diagnostics\n---\n",
+  );
+
+  // Enabled plugin with its own MCP server and skill.
+  const pluginDir = path.join(configDir, "plugins", "zz-smoke-plugin");
+  writeFixtureFile(
+    path.join(pluginDir, "plugin.json"),
+    JSON.stringify({ name: "zz-smoke-plugin" }),
+  );
+  const pluginMcp = JSON.stringify({
+    mcpServers: { ZZSMOKEPLUGINMCPZZ: { command: "node" } },
+  });
+  // The scanner reads `mcp_config.json`; the dot-prefixed variant is harmless.
+  writeFixtureFile(path.join(pluginDir, "mcp_config.json"), pluginMcp);
+  writeFixtureFile(path.join(pluginDir, ".mcp_config.json"), pluginMcp);
+  writeFixtureFile(
+    path.join(pluginDir, "skills", "zz-plugin-skill", "SKILL.md"),
+    "---\nname: zz-plugin-skill\ndescription: Plugin skill\n---\n",
+  );
+  writeFixtureFile(
+    path.join(configDir, "config.json"),
+    JSON.stringify({ plugins: { "zz-smoke-plugin": { enabled: true } } }),
+  );
+
+  return { geminiDir, dataDir, conversationId, harnessRoot: root };
+}
+
+/** Partial `file:///` check for every row that carries a URI. */
+function assertSafeFileUris(rows: unknown, label: string, rootUri: string): void {
+  assert.ok(Array.isArray(rows), `${label} is not an array`);
+  for (const row of rows) {
+    assert.ok(
+      row !== null && typeof row === "object",
+      `${label} row is not an object`,
+    );
+    const record = row as Record<string, unknown>;
+    for (const key of ["fileUri", "configFileUri"] as const) {
+      const uri = record[key];
+      if (uri === undefined) continue;
+      assert.equal(typeof uri, "string", `${label}.${key} is not a string`);
+      const href = uri as string;
+      assert.ok(
+        href.startsWith("file:///"),
+        `${label}.${key} is not an absolute file URI: ${String(uri)}`,
+      );
+      assert.ok(
+        href.startsWith(rootUri),
+        `${label}.${key} escapes the fixture tree: ${String(uri)}`,
+      );
+    }
+  }
+}
+
+/** `settings.alerts` of a settings-bearing tool result, or `undefined`. */
+function alertsOf(result: ToolCallResult): Record<string, unknown> | undefined {
+  const settings = result.structuredContent?.settings;
+  if (settings === null || typeof settings !== "object") return undefined;
+  const alerts = (settings as Record<string, unknown>).alerts;
+  return alerts !== null && typeof alerts === "object"
+    ? (alerts as Record<string, unknown>)
+    : undefined;
 }
 
 /**
@@ -924,6 +1095,341 @@ describe("dist/server.mjs", () => {
         sameAbsolutePath(resolved, expected),
         `workspace row points at ${resolved}, expected ${expected}`,
       );
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("v0.3.0 handoff and diagnostics tools", () => {
+  it("registers build_handoff_summary as app-only and entrypoint-free", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const tools = await client.request<ToolListResult>("tools/list");
+      const handoff = findTool(tools, "build_handoff_summary");
+      assert.ok(handoff, "build_handoff_summary is not registered");
+
+      const metadata = metaOf(handoff);
+      const ui = metadata.ui as Record<string, unknown> | undefined;
+      assert.ok(ui, "build_handoff_summary is missing _meta.ui");
+      assert.deepEqual(ui.visibility, ["app"]);
+      assert.equal(ui.resourceUri, APP_URI);
+      // App-only: no host entrypoints key, so the model never sees this tool.
+      assert.equal(metadata["com.google.antigravity/ui"], undefined);
+      // Default settings register no model-facing inline card (0 prompt tokens).
+      assert.equal(findTool(tools, "show_context_lens_inline"), undefined);
+
+      assert.deepEqual(
+        Object.keys(handoff.inputSchema?.properties ?? {}).sort(),
+        ["conversationId", "locale", "mode"],
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("builds a redacted standard handoff with files, commands and artifacts", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "build_handoff_summary",
+        arguments: { mode: "standard" },
+      });
+      assert.notEqual(result.isError, true, "standard handoff reported an error");
+
+      const payload = result.structuredContent ?? {};
+      assert.equal(payload.mode, "standard");
+      assert.equal(payload.schemaVersion, 1);
+      assert.equal(payload.conversationId, fixture.conversationId);
+
+      const markdown = payload.markdown as string;
+      const redactionCount = payload.redactionCount as number;
+      assert.ok(redactionCount > 0, "the pasted secret was not counted");
+      assert.equal(markdown.includes("sk-smoketest"), false);
+      assert.ok(markdown.includes("[redacted]"));
+
+      // The user quote is kept, the secret inside it is not.
+      assert.ok(markdown.includes("SMOKEUSERMARKER"), "the user quote is missing");
+      assert.ok(markdown.includes("## Artifacts"));
+      assert.ok(markdown.includes("task.md"));
+      assert.ok(markdown.includes("## Commands"));
+      // `- [x] done` + `- [ ] open` from task.md.
+      assert.ok(markdown.includes("1/2 done"));
+
+      assert.ok((payload.filesCount as number) >= 1);
+      assert.ok((payload.commandsCount as number) >= 1);
+      assert.ok(
+        (payload.artifactsIncluded as string[]).includes("task.md"),
+        "task.md was not reported as included",
+      );
+      // `scratch/` is never an artifact.
+      assert.equal((payload.artifactsIncluded as string[]).includes("notes.md"), false);
+
+      assert.equal(payload.estimatedTokens, Math.ceil(markdown.length / 4));
+      assert.ok(markdown.length <= 12_000, `markdown length was ${markdown.length}`);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("omits free-form conversation text in structural mode", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "build_handoff_summary",
+        arguments: { mode: "structural" },
+      });
+      assert.notEqual(result.isError, true, "structural handoff reported an error");
+
+      const payload = result.structuredContent ?? {};
+      assert.equal(payload.mode, "structural");
+
+      const markdown = payload.markdown as string;
+      assert.equal(markdown.includes("SMOKEUSERMARKER"), false);
+      assert.equal(markdown.includes("SMOKEASSISTANTMARKER"), false);
+      assert.equal(markdown.includes("sk-smoketest"), false);
+      // Files, commands and artifact metadata survive structural mode.
+      assert.ok(markdown.includes("task.md"));
+      assert.ok(markdown.includes("npm run build"));
+
+      // Actual behavior: structural mode reads no quotes, so nothing matched a
+      // secret pattern and the tally stays at zero (no `> 0` guarantee here).
+      assert.equal(payload.redactionCount, 0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("localizes the handoff headings for the ru locale", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "build_handoff_summary",
+        arguments: { mode: "standard", locale: "ru" },
+      });
+      assert.notEqual(result.isError, true, "ru handoff reported an error");
+
+      const markdown = (result.structuredContent ?? {}).markdown as string;
+      assert.ok(markdown.includes("# Handoff по контексту"));
+      assert.ok(markdown.includes("## Файлы"));
+      assert.ok(markdown.includes("## Команды"));
+      assert.ok(markdown.includes("## Артефакты"));
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("returns a non-vacuous what-if catalog with safe file URIs", async () => {
+    const fixture = createHandoffFixture();
+    const rootUri = pathToFileURL(fixture.harnessRoot).href.replace(/\/$/, "");
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: { conversationId: fixture.conversationId, kind: "what_if" },
+      });
+      assert.notEqual(result.isError, true, "what_if diagnostics reported an error");
+
+      const payload = diagnosticsPayloadOf(result);
+      assert.equal(payload.kind, "what_if");
+      assert.equal(payload.schemaVersion, 1);
+      // The fixture has planner steps, so both numbers are real.
+      assert.equal(typeof payload.baselinePromptTokens, "number");
+      assert.equal(typeof payload.effectiveLimitTokens, "number");
+
+      // MCP servers: the global one and the plugin-declared one.
+      const servers = payload.mcpServers as Array<Record<string, unknown>>;
+      assert.ok(servers.length >= 2, `expected >= 2 MCP servers, got ${servers.length}`);
+      for (const server of servers) {
+        assert.equal(typeof server.name, "string");
+        assert.ok((server.name as string).length > 0);
+        assert.equal(typeof server.lazyTokens, "number");
+        assert.equal(typeof server.eagerTokens, "number");
+        assert.equal(typeof server.eager, "boolean");
+      }
+      const globalServer = servers.find((server) => server.name === "ZZSMOKEMCPZZ");
+      assert.ok(globalServer, "global MCP server is missing");
+      assert.equal(globalServer.pluginName, null);
+      assert.ok((globalServer.lazyTokens as number) > 0);
+      assert.ok((globalServer.eagerTokens as number) > 0);
+
+      const pluginServer = servers.find(
+        (server) => server.name === "ZZSMOKEPLUGINMCPZZ",
+      );
+      assert.ok(pluginServer, "plugin MCP server is missing");
+      assert.equal(pluginServer.pluginName, "zz-smoke-plugin");
+
+      // Skills: one global, one owned by the enabled plugin.
+      const skills = payload.skills as Array<Record<string, unknown>>;
+      assert.ok(skills.length >= 2, `expected >= 2 skills, got ${skills.length}`);
+      assert.ok(skills.some((skill) => skill.name === "zz-smoke-skill"));
+      assert.ok(skills.some((skill) => skill.name === "zz-plugin-skill"));
+
+      const metaFiles = payload.metaFiles as Array<Record<string, unknown>>;
+      assert.ok(metaFiles.length >= 1, "expected at least one meta file");
+      assert.ok(metaFiles.every((file) => file.scope === "global"));
+      assert.ok(metaFiles.some((file) => file.label === "GEMINI.md"));
+
+      // Plugin grouping: skills and its own MCP server.
+      const plugins = payload.plugins as Array<Record<string, unknown>>;
+      assert.ok(plugins.length >= 1, "expected at least one plugin");
+      const plugin = plugins.find((entry) => entry.name === "zz-smoke-plugin");
+      assert.ok(plugin, "zz-smoke-plugin was not grouped");
+      assert.ok(Array.isArray(plugin.skillNames));
+      assert.ok((plugin.skillNames as string[]).length > 0);
+      assert.ok(Array.isArray(plugin.mcpServerNames));
+      assert.ok((plugin.mcpServerNames as string[]).includes("ZZSMOKEPLUGINMCPZZ"));
+      assert.ok((plugin.totalTokens as number) > 0);
+
+      // Non-vacuous URI check: every row resolves inside the fixture root.
+      for (const key of ["plugins", "mcpServers", "skills", "metaFiles"]) {
+        assert.ok(Array.isArray(payload[key]), `${key} is not an array`);
+        assertSafeFileUris(payload[key], key, rootUri);
+      }
+      const uriRows = [...plugins, ...servers, ...skills, ...metaFiles];
+      assert.ok(
+        uriRows.some(
+          (row) =>
+            typeof row.fileUri === "string" ||
+            typeof row.configFileUri === "string",
+        ),
+        "no row exposed a file URI, so the URI check would be vacuous",
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("returns a strictly anonymized environment dump", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: { conversationId: fixture.conversationId, kind: "env" },
+      });
+      assert.notEqual(result.isError, true, "env diagnostics reported an error");
+
+      const payload = diagnosticsPayloadOf(result);
+      assert.equal(payload.kind, "env");
+      assert.equal(payload.schemaVersion, 1);
+      assert.equal(payload.pluginVersion, "0.2.0");
+      assert.equal(payload.nodeVersion, process.version);
+
+      const text = payload.text as string;
+      assert.equal(typeof text, "string");
+      assert.ok(text.length > 0, "env text is empty");
+
+      const counts = payload.counts as Record<string, number>;
+      assert.ok(counts !== null && typeof counts === "object");
+      for (const [key, value] of Object.entries(counts)) {
+        assert.equal(typeof value, "number", `counts.${key} is not a number`);
+      }
+      // The enriched fixture stays visible only as non-zero counters.
+      assert.ok(counts.plugins >= 1, "plugin count was lost");
+      assert.ok(counts.mcpServers >= 2, "MCP server count was lost");
+      assert.ok(counts.skills >= 2, "skill count was lost");
+      assert.ok(counts.metaFiles >= 1, "meta-file count was lost");
+      assert.ok(text.includes(`plugins ${counts.plugins}`), "text lost the plugin count");
+      assert.ok(
+        text.includes(`MCP servers ${counts.mcpServers}`),
+        "text lost the MCP server count",
+      );
+      assert.ok(text.includes(`skills ${counts.skills}`), "text lost the skill count");
+      assert.ok(
+        text.includes(`meta files ${counts.metaFiles}`),
+        "text lost the meta-file count",
+      );
+
+      // JSON escapes backslashes on Windows, so probe both forms.
+      const serialized = JSON.stringify(result);
+      const needles = [
+        fixture.harnessRoot,
+        fixture.conversationId,
+        "ZZSMOKETITLEZZ",
+        "ZZSMOKEMCPZZ",
+        "zz-smoke-plugin",
+        "zz-smoke-skill",
+      ];
+      for (const needle of needles) {
+        const escaped = JSON.stringify(needle).slice(1, -1);
+        assert.equal(serialized.includes(needle), false, `JSON leaked ${needle}`);
+        assert.equal(serialized.includes(escaped), false, `JSON leaked escaped ${needle}`);
+        assert.equal(text.includes(needle), false, `text leaked ${needle}`);
+      }
+
+      // Skip the home-directory probe only when the temp dir already lives
+      // inside it (the fixture path would then match for an unrelated reason).
+      const home = homedir();
+      const temp = tmpdir();
+      const homeContainsTemp =
+        home.length > 0 &&
+        (temp.startsWith(home) || temp.toLowerCase().startsWith(home.toLowerCase()));
+      if (home.length > 0 && !homeContainsTemp) {
+        assert.equal(serialized.includes(home), false, "JSON leaked the home directory");
+        assert.equal(text.includes(home), false, "text leaked the home directory");
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("persists partial alert settings and honours the master switch", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const saved = await client.request<ToolCallResult>("tools/call", {
+        name: "save_lens_settings",
+        arguments: { alerts: { compactionWarnPercent: 90, heavyStepTokens: 1000 } },
+      });
+      const alerts = alertsOf(saved);
+      assert.ok(alerts, "saved settings have no alerts block");
+      assert.equal(alerts.compactionWarnPercent, 90);
+      assert.equal(alerts.heavyStepTokens, 1000);
+      // A partial patch must keep the fields it did not mention.
+      assert.equal(alerts.brokenCacheHitPercent, 30);
+      assert.equal(alerts.enabled, true);
+      assert.equal(alerts.tier200kWarn, true);
+
+      const refreshed = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: {},
+      });
+      const refreshedAlerts = alertsOf(refreshed);
+      assert.ok(refreshedAlerts);
+      assert.equal(refreshedAlerts.compactionWarnPercent, 90);
+
+      const onDisk = JSON.parse(
+        readFileSync(path.join(fixture.dataDir, "settings.json"), "utf8"),
+      ) as {
+        alerts?: {
+          enabled?: boolean;
+          compactionWarnPercent?: number;
+          heavyStepTokens?: number;
+        };
+      };
+      assert.ok(onDisk.alerts, "settings.json has no alerts block");
+      assert.equal(onDisk.alerts.compactionWarnPercent, 90);
+      assert.equal(onDisk.alerts.heavyStepTokens, 1000);
+
+      const disabled = await client.request<ToolCallResult>("tools/call", {
+        name: "save_lens_settings",
+        arguments: { alerts: { enabled: false } },
+      });
+      const disabledAlerts = alertsOf(disabled);
+      assert.ok(disabledAlerts);
+      assert.equal(disabledAlerts.enabled, false);
+      assert.deepEqual(disabled.structuredContent?.alerts, []);
+
+      const afterDisable = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: {},
+      });
+      assert.deepEqual(afterDisable.structuredContent?.alerts, []);
     } finally {
       await client.close();
     }
