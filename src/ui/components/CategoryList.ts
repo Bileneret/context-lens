@@ -7,7 +7,14 @@
  * "Exact" / "Est." badges stay consistent.
  */
 
-import type { BreakdownCategory, ContextLensPayload, Language } from "../../shared/types.ts";
+import type {
+  BreakdownCategory,
+  CategoryDrilldownPayload,
+  CategoryId,
+  ContextLensPayload,
+  DrilldownItem,
+  Language,
+} from "../../shared/types.ts";
 import {
   categoryLabel,
   DASH,
@@ -18,12 +25,21 @@ import {
 } from "../i18n.ts";
 import { clear, el, setHidden, setPressed, setText } from "./dom.ts";
 
+/** Async state of the per-category drilldown drawer. */
+export type DrilldownState =
+  | { status: "idle" }
+  | { status: "loading"; categoryId: CategoryId }
+  | { status: "error"; categoryId: CategoryId }
+  | { status: "loaded"; categoryId: CategoryId; payload: CategoryDrilldownPayload };
+
 export type CategoryList = {
   /** The five-category card. */
   element: HTMLElement;
   /** The collapsible Top-5 heaviest steps card (empty list hides it). */
   heavyElement: HTMLElement;
   update(payload: ContextLensPayload, locale: Language): void;
+  /** Replaces the drawer contents of the pinned category (no-op when unpinned). */
+  setDrilldownState(state: DrilldownState): void;
 };
 
 export type CategoryListOptions = {
@@ -32,6 +48,10 @@ export type CategoryListOptions = {
    * row pins it until the next click. The callback drives the bar highlight.
    */
   onHighlight: (id: BreakdownCategory["id"] | null) => void;
+  /** Fires after a click: the newly pinned category id, or `null` when unpinned. */
+  onInspectCategory?: (id: CategoryId | null) => void;
+  /** Opens one local config/rule/skill file from a drilldown row. */
+  onOpenFile?: (fileUri: string) => void;
 };
 
 const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
@@ -45,6 +65,8 @@ const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
 type Row = {
   item: HTMLElement;
   button: HTMLButtonElement;
+  /** Collapsible drilldown container, always the button's next sibling. */
+  drawer: HTMLElement;
   label: HTMLElement;
   tokens: HTMLElement;
   percent: HTMLElement;
@@ -67,7 +89,12 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     // pins it, so the list replaces the old duplicated legend inside the bar.
     const button = el("button", {
       className: "lens-cat",
-      attrs: { type: "button", "aria-pressed": "false" },
+      attrs: {
+        type: "button",
+        "aria-pressed": "false",
+        "aria-expanded": "false",
+        "aria-controls": `lens-drilldown-${id}`,
+      },
       children: [
         el("span", {
           className: `lens-dot lens-dot--${id}`,
@@ -80,19 +107,140 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
       ],
     });
 
-    const item = el("li", { className: "lens-cat__row", children: [button] });
+    // The drawer is a sibling of the row button so its own buttons never
+    // toggle the pin. It starts hidden and is filled on demand.
+    const drawer = el("div", {
+      className: "lens-drilldown",
+      attrs: { id: `lens-drilldown-${id}` },
+    });
+    setHidden(drawer, true);
 
-    rows.push({ item, button, label, tokens, percent, badge });
+    const item = el("li", { className: "lens-cat__row", children: [button, drawer] });
+
+    rows.push({ item, button, drawer, label, tokens, percent, badge });
     list.append(item);
   }
 
   let pinned: BreakdownCategory["id"] | null = null;
   let hovered: BreakdownCategory["id"] | null = null;
+  /** Locale of the last payload; drawers are re-localised in `update()`. */
+  let currentLocale: Language = "en";
+  let currentDrilldown: DrilldownState = { status: "idle" };
 
   function applyHighlight(): void {
     options.onHighlight(hovered ?? pinned);
     rows.forEach((row, index) => {
-      setPressed(row.button, CATEGORY_IDS[index] === pinned);
+      const isPinned = CATEGORY_IDS[index] === pinned;
+      setPressed(row.button, isPinned);
+      row.button.setAttribute("aria-expanded", isPinned ? "true" : "false");
+    });
+  }
+
+  /** Builds one drilldown row in the order the CSS grid expects. */
+  function drilldownItemNode(item: DrilldownItem, locale: Language): HTMLElement {
+    const mainChildren: HTMLElement[] = [
+      el("span", { className: "lens-drilldown__label", text: item.label }),
+    ];
+    if (typeof item.meta === "string" && item.meta.length > 0) {
+      mainChildren.push(el("span", { className: "lens-drilldown__meta", text: item.meta }));
+    }
+
+    const children: HTMLElement[] = [
+      el("span", { className: "lens-drilldown__main", children: mainChildren }),
+    ];
+
+    const fileUri = item.fileUri;
+    if (typeof fileUri === "string" && fileUri.length > 0) {
+      const openButton = el("button", {
+        className: "lens-drilldown__open",
+        text: t(locale, "drilldown.openFile"),
+        attrs: { type: "button", title: fileUri },
+      });
+      openButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        options.onOpenFile?.(fileUri);
+      });
+      children.push(openButton);
+    }
+
+    children.push(
+      el("span", { className: "lens-drilldown__tokens", text: formatTokens(item.tokens) }),
+      el("span", {
+        className: `lens-badge lens-badge--${item.estimated ? "estimated" : "exact"}`,
+        text: item.estimated ? t(locale, "category.estimated") : t(locale, "category.exact"),
+      }),
+    );
+
+    return el("li", { className: "lens-drilldown__item", children });
+  }
+
+  /** Fills a drawer; the container itself is never recreated. */
+  function renderDrilldown(
+    drawer: HTMLElement,
+    state: DrilldownState,
+    locale: Language,
+  ): void {
+    clear(drawer);
+
+    if (state.status === "idle") return;
+
+    if (state.status === "loading") {
+      drawer.append(
+        el("p", { className: "lens-drilldown__status", text: t(locale, "drilldown.loading") }),
+      );
+      return;
+    }
+
+    if (state.status === "error") {
+      drawer.append(
+        el("p", {
+          className: "lens-drilldown__status lens-drilldown__status--error",
+          text: t(locale, "drilldown.error"),
+        }),
+      );
+      return;
+    }
+
+    const { payload } = state;
+    if (payload.items.length === 0) {
+      drawer.append(
+        el("p", { className: "lens-drilldown__status", text: t(locale, "drilldown.empty") }),
+      );
+    } else {
+      const listNode = el("ul", { className: "lens-drilldown__list" });
+      for (const item of payload.items) listNode.append(drilldownItemNode(item, locale));
+      drawer.append(listNode);
+    }
+
+    if (payload.hasEstimatedMismatchNote) {
+      drawer.append(
+        el("p", { className: "lens-drilldown__note", text: t(locale, "drilldown.mismatchNote") }),
+      );
+    }
+  }
+
+  /** Shows the drawer only for the pinned category with a non-idle state. */
+  function renderDrilldowns(): void {
+    const drilldown = currentDrilldown;
+    const pinnedId = pinned;
+    const locale = currentLocale;
+
+    rows.forEach((row, index) => {
+      const id = CATEGORY_IDS[index];
+      if (
+        id === undefined ||
+        pinnedId === null ||
+        pinnedId !== id ||
+        drilldown.status === "idle" ||
+        drilldown.categoryId !== id
+      ) {
+        clear(row.drawer);
+        setHidden(row.drawer, true);
+        return;
+      }
+
+      renderDrilldown(row.drawer, drilldown, locale);
+      setHidden(row.drawer, false);
     });
   }
 
@@ -119,6 +267,8 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     row.button.addEventListener("click", () => {
       pinned = pinned === id ? null : id;
       applyHighlight();
+      renderDrilldowns();
+      options.onInspectCategory?.(pinned);
     });
   });
 
@@ -139,6 +289,8 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
   setHidden(heavyDetails, true);
 
   function update(payload: ContextLensPayload, locale: Language): void {
+    currentLocale = locale;
+
     const byId = new Map<BreakdownCategory["id"], BreakdownCategory>();
     for (const category of payload.categories) byId.set(category.id, category);
 
@@ -163,9 +315,22 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     });
 
     const hasCategories = payload.categories.length > 0;
+
+    // An empty / post-compaction snapshot drops the pinned category; without
+    // this reset the bar would keep a ghost highlight and an orphan drawer.
+    if (pinned !== null && !byId.has(pinned)) {
+      pinned = null;
+      currentDrilldown = { status: "idle" };
+      applyHighlight();
+      options.onInspectCategory?.(null);
+    }
+
     setHidden(list, !hasCategories);
     setHidden(emptyNote, hasCategories);
     if (!hasCategories) setText(emptyNote, t(locale, "bar.empty"));
+
+    // Re-render with the new locale so an open drawer follows EN/RU switches.
+    renderDrilldowns();
 
     setText(heavySummary, t(locale, "heavy.title"));
     clear(heavyList);
@@ -195,5 +360,10 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     });
   }
 
-  return { element, heavyElement: heavyDetails, update };
+  function setDrilldownState(state: DrilldownState): void {
+    currentDrilldown = state;
+    renderDrilldowns();
+  }
+
+  return { element, heavyElement: heavyDetails, update, setDrilldownState };
 }

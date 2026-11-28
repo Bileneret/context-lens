@@ -1,5 +1,6 @@
 /**
- * Cache footer: the two honest hit-rate metrics plus the compaction summary.
+ * Cache footer: the two honest hit-rate metrics plus the compaction summary,
+ * an inline cache-diagnostics drawer and the session totals.
  *
  * The server computes both rates with the same formula the plan fixes:
  * `cache_read / (input + cache_read)`, once for the newest request and once
@@ -7,20 +8,40 @@
  * only formats them, so a missing value stays `—` instead of becoming `0%`.
  */
 
-import type { ContextLensPayload, Language } from "../../shared/types.ts";
+import type {
+  CacheDiagnosticsPayload,
+  CacheDropReason,
+  ContextLensPayload,
+  Language,
+} from "../../shared/types.ts";
 import { DASH, formatPercent, formatTokens, t } from "../i18n.ts";
-import { clamp, el, setHidden, setText } from "./dom.ts";
+import { clamp, clear, el, setHidden, setText } from "./dom.ts";
+
+/** State of the cache-diagnostics request shown inside the drawer. */
+export type CacheDiagState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "loaded"; payload: CacheDiagnosticsPayload };
+
+/** Callbacks the owner of the footer may hook into. */
+export type CacheFooterOptions = {
+  onInspectCache?: (open: boolean) => void;
+};
 
 export type CacheFooter = {
   element: HTMLElement;
   update(payload: ContextLensPayload, locale: Language): void;
+  setDiagnosticsState(state: CacheDiagState): void;
 };
 
 type Meter = {
-  row: HTMLElement;
+  row: HTMLButtonElement;
   value: HTMLElement;
   fill: HTMLElement;
 };
+
+const DIAG_ID = "lens-cache-diag";
 
 function createMeter(labelText: string): Meter {
   const value = el("span", { className: "lens-cache__value", text: DASH });
@@ -30,8 +51,13 @@ function createMeter(labelText: string): Meter {
     attrs: { "aria-hidden": "true" },
     children: [fill],
   });
-  const row = el("div", {
-    className: "lens-cache__row",
+  const row = el("button", {
+    className: "lens-cache__row lens-cache__row--interactive",
+    attrs: {
+      type: "button",
+      "aria-expanded": "false",
+      "aria-controls": DIAG_ID,
+    },
     children: [
       el("span", { className: "lens-cache__label", text: labelText }),
       value,
@@ -41,9 +67,37 @@ function createMeter(labelText: string): Meter {
   return { row, value, fill };
 }
 
-export function createCacheFooter(): CacheFooter {
+/** Localised explanation for one cache-drop reason. */
+function formatDropReason(locale: Language, reason: CacheDropReason): string {
+  switch (reason.kind) {
+    case "checkpoint":
+      return t(locale, "cache.reason.checkpoint");
+    case "model_switch":
+      return reason.detail
+        ? t(locale, "cache.reason.model_switch", { detail: reason.detail })
+        : t(locale, "cache.reason.model_switch_plain");
+    case "ttl_pause":
+      return reason.detail
+        ? t(locale, "cache.reason.ttl_pause", { detail: reason.detail })
+        : t(locale, "cache.reason.ttl_pause_plain");
+    case "config_changed":
+      return t(locale, "cache.reason.config_changed");
+    case "system_message":
+      return t(locale, "cache.reason.system_message");
+    case "prefix_shift":
+      return t(locale, "cache.reason.prefix_shift");
+  }
+}
+
+export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter {
   const lastTurn = createMeter("");
   const activeWindow = createMeter("");
+
+  const diagDrawer = el("div", {
+    className: "lens-cache-diag",
+    attrs: { id: DIAG_ID },
+  });
+  setHidden(diagDrawer, true);
 
   const note = el("p", { className: "lens-card__note" });
   setHidden(note, true);
@@ -60,10 +114,154 @@ export function createCacheFooter(): CacheFooter {
   });
   setHidden(compactionRow, true);
 
+  const sessionTitle = el("span", {
+    className: "lens-cache__label",
+    text: t("en", "session.title"),
+  });
+  const sessionValue = el("span", { className: "lens-cache__value" });
+  const sessionDetail = el("span", { className: "lens-cache__meta" });
+  const sessionRow = el("div", {
+    className: "lens-cache__row lens-cache__row--compaction lens-session-totals",
+    children: [sessionTitle, sessionValue, sessionDetail],
+  });
+  setHidden(sessionRow, true);
+
   const element = el("section", {
     className: "lens-card lens-cache",
-    children: [lastTurn.row, activeWindow.row, note, compactionRow],
+    children: [
+      lastTurn.row,
+      activeWindow.row,
+      diagDrawer,
+      note,
+      compactionRow,
+      sessionRow,
+    ],
   });
+
+  let diagOpen = false;
+  let currentLocale: Language = "en";
+  let currentDiagState: CacheDiagState = { status: "idle" };
+
+  /** The single place that keeps `aria-expanded` in sync with `diagOpen`. */
+  function syncExpanded(): void {
+    const expanded = diagOpen ? "true" : "false";
+    lastTurn.row.setAttribute("aria-expanded", expanded);
+    activeWindow.row.setAttribute("aria-expanded", expanded);
+  }
+
+  function renderDiag(): void {
+    clear(diagDrawer);
+
+    const visible = diagOpen && currentDiagState.status !== "idle";
+    setHidden(diagDrawer, !visible);
+    if (!visible) return;
+
+    const locale = currentLocale;
+    const state = currentDiagState;
+
+    switch (state.status) {
+      case "loading":
+        diagDrawer.append(
+          el("p", {
+            className: "lens-cache-diag__status",
+            text: t(locale, "cache.diagLoading"),
+          }),
+        );
+        return;
+      case "error":
+        diagDrawer.append(
+          el("p", {
+            className: "lens-cache-diag__status lens-cache-diag__status--error",
+            text: t(locale, "cache.diagError"),
+          }),
+        );
+        return;
+      case "loaded": {
+        const payload = state.payload;
+        diagDrawer.append(
+          el("p", {
+            className: "lens-cache-diag__title",
+            text: t(locale, "cache.diagTitle"),
+          }),
+        );
+
+        if (payload.drops.length === 0) {
+          diagDrawer.append(
+            el("p", {
+              className: "lens-cache-diag__status",
+              text: t(locale, "cache.noDrops"),
+            }),
+          );
+          return;
+        }
+
+        const list = el("ul", { className: "lens-cache-diag__list" });
+        // Newest drop first: the user opens the drawer right after noticing it.
+        for (const drop of [...payload.drops].reverse()) {
+          const reasons = el("div", { className: "lens-cache-diag__reasons" });
+          for (const reason of drop.reasons) {
+            reasons.append(
+              el("div", {
+                className: "lens-cache-diag__reason",
+                children: [
+                  el("span", {
+                    className: `lens-reason-pill lens-reason-pill--${reason.confidence}`,
+                    text: t(
+                      locale,
+                      reason.confidence === "exact"
+                        ? "cache.confidence.exact"
+                        : "cache.confidence.heuristic",
+                    ),
+                  }),
+                  el("span", {
+                    className: "lens-reason-text",
+                    text: formatDropReason(locale, reason),
+                  }),
+                ],
+              }),
+            );
+          }
+
+          const headline =
+            drop.fromHitRate === null
+              ? t(locale, "cache.dropPostCheckpoint", {
+                  index: drop.stepIndex,
+                  to: formatPercent(drop.toHitRate),
+                })
+              : t(locale, "cache.dropLine", {
+                  index: drop.stepIndex,
+                  from: formatPercent(drop.fromHitRate),
+                  to: formatPercent(drop.toHitRate),
+                  points: drop.dropPoints,
+                });
+
+          list.append(
+            el("li", {
+              className: "lens-cache-diag__item",
+              children: [
+                el("p", { className: "lens-cache-diag__headline", text: headline }),
+                reasons,
+              ],
+            }),
+          );
+        }
+        diagDrawer.append(list);
+        return;
+      }
+      case "idle":
+        return;
+    }
+  }
+
+  function toggleDiag(): void {
+    diagOpen = !diagOpen;
+    syncExpanded();
+    renderDiag();
+    options.onInspectCache?.(diagOpen);
+  }
+
+  lastTurn.row.addEventListener("click", toggleDiag);
+  activeWindow.row.addEventListener("click", toggleDiag);
 
   function applyMeter(meter: Meter, rate: number | null, detail: string): void {
     if (rate === null) {
@@ -79,7 +277,43 @@ export function createCacheFooter(): CacheFooter {
     meter.row.title = detail;
   }
 
+  function applySessionTotals(payload: ContextLensPayload, locale: Language): void {
+    const totals = payload.sessionTotals;
+    if (totals === null || totals === undefined || totals.plannerSteps <= 0) {
+      setHidden(sessionRow, true);
+      setText(sessionValue, "");
+      setText(sessionDetail, "");
+      return;
+    }
+
+    const saved = formatTokens(totals.cacheSavedTokens);
+    setText(sessionTitle, t(locale, "session.title"));
+    setText(
+      sessionValue,
+      totals.partial
+        ? t(locale, "session.linePartial", {
+            steps: totals.plannerSteps,
+            saved,
+          })
+        : t(locale, "session.line", {
+            steps: totals.plannerSteps,
+            saved,
+          }),
+    );
+    setText(
+      sessionDetail,
+      t(locale, "session.detail", {
+        input: formatTokens(totals.inputTokens),
+        cache: formatTokens(totals.cacheReadTokens),
+        output: formatTokens(totals.outputTokens),
+      }),
+    );
+    setHidden(sessionRow, false);
+  }
+
   function update(payload: ContextLensPayload, locale: Language): void {
+    currentLocale = locale;
+
     setText(lastTurn.row.querySelector(".lens-cache__label"), t(locale, "cache.lastTurn"));
     setText(
       activeWindow.row.querySelector(".lens-cache__label"),
@@ -91,14 +325,22 @@ export function createCacheFooter(): CacheFooter {
         ? payload.cache.inputTokens + (payload.cache.cacheReadTokens ?? 0)
         : null;
 
-    applyMeter(
-      lastTurn,
-      payload.cache.lastTurnHitRate,
+    const lastTurnDetail =
       promptTokens === null
         ? ""
-        : `${formatTokens(payload.cache.cacheReadTokens)} / ${formatTokens(promptTokens)}`,
-    );
+        : `${formatTokens(payload.cache.cacheReadTokens)} / ${formatTokens(promptTokens)}`;
+
+    applyMeter(lastTurn, payload.cache.lastTurnHitRate, lastTurnDetail);
     applyMeter(activeWindow, payload.cache.activeWindowHitRate, "");
+
+    // `applyMeter` owns the title for its own cases; re-assert it here so both
+    // rows always advertise the drawer, including the `null`-rate branch.
+    const inspectHint = t(locale, "cache.inspectHint");
+    lastTurn.row.title =
+      lastTurnDetail.length > 0
+        ? `${lastTurnDetail} · ${inspectHint}`
+        : inspectHint;
+    activeWindow.row.title = inspectHint;
 
     const hasAnyMetric =
       payload.cache.lastTurnHitRate !== null ||
@@ -110,31 +352,48 @@ export function createCacheFooter(): CacheFooter {
 
     const compaction = payload.compaction;
     setHidden(compactionRow, compaction.count <= 0);
-    if (compaction.count <= 0) return;
-
-    setText(compactionTitle, t(locale, "compaction.title"));
-    setText(compactionCount, t(locale, "compaction.count", { count: compaction.count }));
-
-    const parts: string[] = [];
-    if (compaction.lastBeforeTokens !== null && compaction.lastAfterTokens !== null) {
-      parts.push(
-        t(locale, "compaction.lastSaved", {
-          before: formatTokens(compaction.lastBeforeTokens),
-          after: formatTokens(compaction.lastAfterTokens),
-        }),
+    if (compaction.count > 0) {
+      setText(compactionTitle, t(locale, "compaction.title"));
+      setText(
+        compactionCount,
+        t(locale, "compaction.count", { count: compaction.count }),
       );
-    } else if (compaction.lastBeforeTokens !== null) {
-      parts.push(formatTokens(compaction.lastBeforeTokens));
+
+      const parts: string[] = [];
+      if (
+        compaction.lastBeforeTokens !== null &&
+        compaction.lastAfterTokens !== null
+      ) {
+        parts.push(
+          t(locale, "compaction.lastSaved", {
+            before: formatTokens(compaction.lastBeforeTokens),
+            after: formatTokens(compaction.lastAfterTokens),
+          }),
+        );
+      } else if (compaction.lastBeforeTokens !== null) {
+        parts.push(formatTokens(compaction.lastBeforeTokens));
+      }
+      if (compaction.totalSavedTokens > 0) {
+        parts.push(
+          t(locale, "compaction.totalSaved", {
+            tokens: formatTokens(compaction.totalSavedTokens),
+          }),
+        );
+      }
+      setText(compactionDetail, parts.join(" · "));
     }
-    if (compaction.totalSavedTokens > 0) {
-      parts.push(
-        t(locale, "compaction.totalSaved", {
-          tokens: formatTokens(compaction.totalSavedTokens),
-        }),
-      );
-    }
-    setText(compactionDetail, parts.join(" · "));
+
+    // Session totals are independent of compaction: a checkpoint may have just
+    // reset the active window while the whole-session numbers keep growing.
+    applySessionTotals(payload, locale);
+
+    renderDiag();
   }
 
-  return { element, update };
+  function setDiagnosticsState(state: CacheDiagState): void {
+    currentDiagState = state;
+    renderDiag();
+  }
+
+  return { element, update, setDiagnosticsState };
 }

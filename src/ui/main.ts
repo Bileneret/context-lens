@@ -24,8 +24,12 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
+import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   SCHEMA_VERSION,
+  type CacheDiagnosticsPayload,
+  type CategoryDrilldownPayload,
+  type CategoryId,
   type ContextLensPayload,
   type Language,
   type LensSettingsPatch,
@@ -34,6 +38,7 @@ import { createCacheFooter } from "./components/CacheFooter.ts";
 import { createCategoryList } from "./components/CategoryList.ts";
 import { createContextHeader, type ScaleMode } from "./components/ContextHeader.ts";
 import { createControlsBar } from "./components/ControlsBar.ts";
+import { createSparklineCard } from "./components/SparklineCard.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
 import { setHidden, setText } from "./components/dom.ts";
 import { formatContextSummaryText, formatRelativeTime, isInlineSurface, t } from "./i18n.ts";
@@ -104,6 +109,24 @@ function isUnchanged(
     isRecord(value) &&
     value.unchanged === true &&
     typeof value.revision === "string"
+  );
+}
+
+function isCategoryDrilldown(value: unknown): value is CategoryDrilldownPayload {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === SCHEMA_VERSION &&
+    value.kind === "category" &&
+    Array.isArray(value.items)
+  );
+}
+
+function isCacheDiagnostics(value: unknown): value is CacheDiagnosticsPayload {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === SCHEMA_VERSION &&
+    value.kind === "cache" &&
+    Array.isArray(value.drops)
   );
 }
 
@@ -240,12 +263,26 @@ const bar = createStackedBar({
   },
 });
 
+const sparkline = createSparklineCard();
+
 const categories = createCategoryList({
   // The list is the single source of category labels; hovering/focusing a row
   // previews its slice in the bar above and clicking pins the highlight.
   onHighlight: (id) => bar.setHighlight(id),
+  // The drilldown is fetched lazily: a click pins the row, then the request
+  // either fills the drawer or leaves an inline error/empty note in place.
+  onInspectCategory: (id) => {
+    void inspectCategory(id);
+  },
+  onOpenFile: (fileUri) => {
+    void openLocalFile(fileUri);
+  },
 });
-const cache = createCacheFooter();
+const cache = createCacheFooter({
+  onInspectCache: (open) => {
+    void inspectCache(open);
+  },
+});
 
 const controls = createControlsBar({
   onSelectConversation: (conversationId) => {
@@ -275,7 +312,12 @@ const controls = createControlsBar({
   },
 });
 
-primaryColumn.append(header.element, bar.element, categories.element);
+primaryColumn.append(
+  header.element,
+  bar.element,
+  sparkline.element,
+  categories.element,
+);
 secondaryColumn.append(cache.element, categories.heavyElement, controls.element);
 
 function syncControls(): void {
@@ -303,6 +345,7 @@ function render(): void {
 
   header.update(payload, state.locale, { scale: state.scale });
   bar.update(payload, state.locale, { scale: state.scale, view: state.view });
+  sparkline.update(payload, state.locale, state.scale);
   categories.update(payload, state.locale);
   cache.update(payload, state.locale);
   syncControls();
@@ -325,6 +368,11 @@ function applyPayload(raw: unknown): boolean {
     );
     return false;
   }
+
+  // The open drawers describe the previous snapshot; re-issue only when the
+  // revision or the conversation actually moved.
+  const prevRevision = state.payload?.revision ?? null;
+  const prevConversationId = state.payload?.conversation?.id ?? null;
 
   state.payload = raw;
   // The payload's own `surface` marker is the deterministic inline signal.
@@ -358,6 +406,17 @@ function applyPayload(raw: unknown): boolean {
   // "Connecting…" line that `ontoolinput` may have set.
   setText(connectionStatus, t(state.locale, "status.connected"));
   render();
+
+  if (
+    !inlineSurface &&
+    canRefresh &&
+    (prevRevision !== raw.revision ||
+      prevConversationId !== (raw.conversation?.id ?? null))
+  ) {
+    if (openCategoryId !== null) void inspectCategory(openCategoryId);
+    if (cacheDiagOpen) void inspectCache(true);
+  }
+
   return true;
 }
 
@@ -537,6 +596,174 @@ async function attachSummary(): Promise<void> {
   } catch {
     controls.showNotice(t(state.locale, "controls.attachFailed"));
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Lazy diagnostics                                                           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Which diagnostics the user currently has open. Both are lazy: closing a
+ * drawer resets the seq so any reply already in flight is discarded.
+ */
+let openCategoryId: CategoryId | null = null;
+let categoryReqSeq = 0;
+let cacheDiagOpen = false;
+let cacheReqSeq = 0;
+
+/** Chat the diagnostics belong to: the manual pick wins over the snapshot. */
+function activeDiagnosticsConversationId(): string | null {
+  return selectedConversationId ?? state.payload?.conversation?.id ?? null;
+}
+
+async function inspectCategory(categoryId: CategoryId | null): Promise<void> {
+  openCategoryId = categoryId;
+  categoryReqSeq += 1;
+  const seq = categoryReqSeq;
+
+  // The inline card is a frozen, read-only snapshot: never call the server.
+  if (categoryId === null || inlineSurface || !canRefresh) {
+    categories.setDrilldownState({ status: "idle" });
+    return;
+  }
+
+  categories.setDrilldownState({ status: "loading", categoryId });
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: "category",
+        categoryId,
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    // A newer click or a closed drawer wins over this reply.
+    if (seq !== categoryReqSeq || openCategoryId !== categoryId) return;
+
+    if (result.isError || !isCategoryDrilldown(result.structuredContent)) {
+      categories.setDrilldownState({ status: "error", categoryId });
+      return;
+    }
+
+    categories.setDrilldownState({
+      status: "loaded",
+      categoryId,
+      payload: result.structuredContent,
+    });
+  } catch {
+    if (seq === categoryReqSeq && openCategoryId === categoryId) {
+      categories.setDrilldownState({ status: "error", categoryId });
+    }
+  }
+}
+
+async function inspectCache(open: boolean): Promise<void> {
+  cacheDiagOpen = open;
+  cacheReqSeq += 1;
+  const seq = cacheReqSeq;
+
+  if (!open || inlineSurface || !canRefresh) {
+    cache.setDiagnosticsState({ status: "idle" });
+    return;
+  }
+
+  cache.setDiagnosticsState({ status: "loading" });
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: "cache",
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (seq !== cacheReqSeq || !cacheDiagOpen) return;
+
+    if (result.isError || !isCacheDiagnostics(result.structuredContent)) {
+      cache.setDiagnosticsState({ status: "error" });
+      return;
+    }
+
+    cache.setDiagnosticsState({ status: "loaded", payload: result.structuredContent });
+  } catch {
+    if (seq === cacheReqSeq && cacheDiagOpen) {
+      cache.setDiagnosticsState({ status: "error" });
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Opening local files                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** Turns a `file://` URI into a readable local path (best effort). */
+function fileUriToDisplayPath(uri: string): string {
+  let decoded = uri;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    decoded = uri;
+  }
+
+  // `file://` and `file:///` both leave the rest of the path intact.
+  let path = decoded.replace(/^file:\/\//i, "");
+
+  // `file:///C:/...` becomes `/C:/...`: drop the slash in front of the drive.
+  if (/^\/[a-zA-Z]:[\\/]/.test(path)) path = path.slice(1);
+
+  // A drive-letter path is Windows: normalise the separators.
+  if (/^[a-zA-Z]:[\\/]/.test(path)) path = path.replace(/\//g, "\\");
+
+  return path;
+}
+
+type HostRequest = (request: {
+  method: string;
+  params?: Record<string, unknown>;
+}) => Promise<unknown>;
+
+/**
+ * Sends a host request that is not part of `AppRequest`.
+ *
+ * `app.request` is typed down to the app protocol, so a custom
+ * `com.google.antigravity/...` method needs a narrow cast. `ResultSchema` is
+ * loose (passthrough), which keeps fields like `isError` visible in the reply.
+ */
+async function requestHost(request: Parameters<HostRequest>[0]): Promise<unknown> {
+  const send = app.request.bind(app) as unknown as (
+    req: Parameters<HostRequest>[0],
+    schema: typeof ResultSchema,
+  ) => Promise<unknown>;
+  return send(request, ResultSchema);
+}
+
+/** Asks the host to reveal a file; falls back to copying its path. */
+async function openLocalFile(fileUri: string): Promise<void> {
+  const displayPath = fileUriToDisplayPath(fileUri);
+
+  try {
+    const response = await requestHost({
+      method: "com.google.antigravity/toggle-aux-pane",
+      params: { tabType: "fileView", uri: fileUri },
+    });
+    // Anything but an explicit failure means the host handled the request.
+    if (!isRecord(response) || response.isError !== true) return;
+  } catch {
+    // Fall through to the clipboard fallback.
+  }
+
+  if (await writeClipboard(displayPath)) {
+    controls.showNotice(t(state.locale, "drilldown.pathCopied"));
+    return;
+  }
+
+  controls.showNotice(t(state.locale, "controls.copyFailed"));
+  controls.showFallbackText(displayPath);
 }
 
 /* -------------------------------------------------------------------------- */

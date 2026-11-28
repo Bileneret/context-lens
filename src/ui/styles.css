@@ -253,6 +253,10 @@ body {
 
 :root[data-surface="inline"] .lens-heavy,
 :root[data-surface="inline"] .lens-controls,
+:root[data-surface="inline"] .lens-sparkline,
+:root[data-surface="inline"] .lens-drilldown,
+:root[data-surface="inline"] .lens-cache-diag,
+:root[data-surface="inline"] .lens-session-totals,
 :root[data-surface="inline"] .lens__footer,
 :root[data-surface="inline"] .lens-bar__head,
 :root[data-surface="inline"] .lens-header .lens-segmented,
@@ -284,6 +288,16 @@ body {
   gap: 6px;
 }
 
+/* Inline cards are frozen snapshots: cache rows must not advertise a click. */
+:root[data-surface="inline"] .lens-cache__row--interactive {
+  cursor: default;
+}
+
+:root[data-surface="inline"] .lens-cache__row--interactive:hover,
+:root[data-surface="inline"] .lens-cache__row--interactive[aria-expanded="true"] {
+  background: transparent;
+}
+
 /* Short inline-style container: summary card, no clutter. */
 @media (max-height: 380px) {
   .lens {
@@ -293,6 +307,10 @@ body {
 
   .lens-heavy,
   .lens-controls,
+  .lens-sparkline,
+  .lens-drilldown,
+  .lens-cache-diag,
+  .lens-session-totals,
   .lens__footer {
     display: none;
   }
@@ -522,6 +540,33 @@ body {
   font-weight: 650;
 }
 
+/* Step delta since the previous sample: warn when growing, ok when shrinking. */
+.lens-header__delta {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--cl-mono);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lens-header__delta--up {
+  background: var(--cl-warn-bg);
+  color: var(--cl-warn-fg);
+}
+
+.lens-header__delta--down {
+  background: var(--cl-ok-bg);
+  color: var(--cl-ok-fg);
+}
+
+.lens-header__delta--flat {
+  background: var(--cl-bg-raised);
+  color: var(--cl-fg-muted);
+}
+
 .lens-header__secondary {
   margin: 0;
   display: flex;
@@ -539,6 +584,72 @@ body {
   margin: 0;
   font-size: 12px;
   color: var(--cl-fg-muted);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sparkline                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/* The section carries `.lens-card` for its frame; only the inner atoms are
+   styled here. Colours come from the theme variables so both surfaces match. */
+.lens-sparkline__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lens-sparkline__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--cl-fg-muted);
+}
+
+.lens-sparkline__svg {
+  width: 100%;
+  height: 56px;
+  display: block;
+  overflow: visible;
+}
+
+.lens-sparkline__area {
+  fill: var(--cl-accent-soft);
+  stroke: none;
+}
+
+.lens-sparkline__line {
+  fill: none;
+  stroke: var(--cl-accent);
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+}
+
+.lens-sparkline__threshold {
+  stroke: var(--cl-fg-faint);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.65;
+}
+
+.lens-sparkline__threshold--tier {
+  opacity: 0.45;
+}
+
+.lens-sparkline__spike {
+  fill: var(--cl-warn-fg);
+  stroke: var(--cl-bg);
+  stroke-width: 1;
+}
+
+.lens-sparkline__summary {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--cl-fg-muted);
+  font-family: var(--cl-mono);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -704,6 +815,98 @@ body {
   text-align: right;
 }
 
+/* Category drill-down: an indented drawer under the expanded row. The left
+   border reuses the row rhythm so it reads as a child of the category lane. */
+.lens-drilldown {
+  margin: 4px 0 6px 15px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--cl-border-strong);
+  border-radius: 0 var(--cl-radius-sm) var(--cl-radius-sm) 0;
+  background: var(--cl-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lens-drilldown__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.lens-drilldown__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.lens-drilldown__main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lens-drilldown__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cl-fg);
+}
+
+.lens-drilldown__meta {
+  font-size: 11px;
+  color: var(--cl-fg-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-drilldown__tokens {
+  font-family: var(--cl-mono);
+  font-size: 11.5px;
+  color: var(--cl-fg-muted);
+  white-space: nowrap;
+}
+
+.lens-drilldown__open {
+  border: 1px solid var(--cl-border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: transparent;
+  color: var(--cl-accent);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lens-drilldown__open:hover {
+  background: var(--cl-accent-soft);
+}
+
+.lens-drilldown__note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--cl-fg-faint);
+  line-height: 1.35;
+}
+
+.lens-drilldown__status {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--cl-fg-muted);
+}
+
+.lens-drilldown__status--error {
+  color: var(--cl-danger-fg);
+}
+
 .lens-heavy__summary {
   cursor: pointer;
   font-size: 12px;
@@ -775,6 +978,135 @@ body {
   grid-column: 1 / -1;
   font-size: 11px;
   color: var(--cl-fg-faint);
+}
+
+/* Rows that toggle a diagnostics drawer are real buttons; the base
+   `.lens-cache__row` keeps `display: grid`, so the cell layout survives. */
+.lens-cache__row--interactive {
+  width: calc(100% + 12px);
+  border: 0;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: var(--cl-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lens-cache__row--interactive:hover {
+  background: var(--cl-bg-raised);
+}
+
+.lens-cache__row--interactive[aria-expanded="true"] {
+  background: var(--cl-accent-soft);
+}
+
+/* Cache diagnostics: per-row explanation of how each figure was measured. */
+.lens-cache-diag {
+  padding: 8px 10px;
+  border: 1px solid var(--cl-border);
+  border-radius: var(--cl-radius-sm);
+  background: var(--cl-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lens-cache-diag__title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--cl-fg-muted);
+}
+
+.lens-cache-diag__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lens-cache-diag__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 5px;
+  border-top: 1px solid var(--cl-border);
+}
+
+.lens-cache-diag__item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.lens-cache-diag__headline {
+  margin: 0;
+  font-family: var(--cl-mono);
+  font-size: 11.5px;
+  color: var(--cl-fg);
+}
+
+.lens-cache-diag__reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lens-cache-diag__reason {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.lens-cache-diag__status {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--cl-fg-muted);
+}
+
+.lens-cache-diag__status--error {
+  color: var(--cl-danger-fg);
+}
+
+/* Exact vs heuristic origin of a figure, paired with its free-form text. */
+.lens-reason-pill {
+  display: inline-flex;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.lens-reason-pill--exact {
+  background: var(--cl-ok-bg);
+  color: var(--cl-ok-fg);
+}
+
+.lens-reason-pill--heuristic {
+  background: var(--cl-warn-bg);
+  color: var(--cl-warn-fg);
+}
+
+.lens-reason-text {
+  color: var(--cl-fg-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Session totals sit at the foot of the cache card as a quiet summary. */
+.lens-session-totals {
+  border-top: 1px solid var(--cl-border);
+  padding-top: 6px;
+  margin-top: 2px;
 }
 
 .lens-meter {
