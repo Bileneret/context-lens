@@ -7,6 +7,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-28
+
+### Added
+
+- **Fast "Fake Compact" context handoff panel** powered by the new on-demand app-only
+  `build_handoff_summary` tool (0 model prompt tokens): Standard and Structural
+  (no quotes) modes, bounded transcript/artifact extraction with `SECRET_PATTERNS`
+  redaction and a redaction count badge, clipboard copy, native **Start new chat** in
+  `aux_pane` via `sendMessage` target `"new"` with an automatic clipboard fallback, and
+  an optional **Ask chat for AI summary** prompt with 70-85% fill guidance.
+- **Read-only What-If optimizer simulator** powered by `get_context_diagnostics`
+  (`kind: "what_if"`): interactive toggles for whole plugins (skills + MCP servers
+  without double-counting), individual MCP servers, Lazy vs Eager schema mode, skills,
+  and rule/meta files, with instant projected savings, copy name, and open file via
+  `toggle-aux-pane`.
+- **Configurable threshold alerts and broken-cache detector** persisted in
+  `settings.json` (compaction warning %, 200K long-context tier, heavy step delta, and
+  broken prompt cache below threshold for 2+ consecutive steps), with `AlertStrip` quick
+  actions (Handoff, Cache details, Inspect messages) and a compact header alert badge.
+- **One-click Copy diagnostic info** button in the footer powered by
+  `get_context_diagnostics` (`kind: "env"`): strictly anonymized environment, breakdown
+  source, SQLite table list, and count dump ready for issue reports (zero paths,
+  usernames, titles, IDs, or names).
+
+### Changed
+
+- **All v0.1/v0.2 guarantees preserved**: `SCHEMA_VERSION` stays `1` with
+  backward-compatible `settings.json` defaults, 0 prompt tokens by default (all new tools
+  are `visibility: ["app"]` without entrypoints), strict read-only operation, CSP
+  compliance, and a frozen compact `inline` card that hides every v0.3.0 interactive panel
+  and alert.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

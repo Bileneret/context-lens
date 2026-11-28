@@ -13,7 +13,10 @@ import { sliceWidthPercent } from "../src/ui/components/StackedBar.ts";
 import {
   accuracyBadge,
   allocateGridCells,
+  buildAiHandoffPrompt,
   computeSparklinePoints,
+  computeWhatIfSavings,
+  createEmptyWhatIfSimState,
   DASH,
   EN_MESSAGES,
   formatContextSummaryText,
@@ -29,7 +32,10 @@ import {
   scaleLimit,
   sparklineThresholdY,
   t,
+  whatIfMetaKey,
   type MessageKey,
+  type WhatIfMcpMode,
+  type WhatIfSimState,
 } from "../src/ui/i18n.ts";
 import {
   DEFAULT_LENS_SETTINGS,
@@ -37,7 +43,13 @@ import {
   type BreakdownCategory,
   type BurnRatePoint,
   type ContextLensPayload,
+  type ConversationSummary,
   type TopHeavyStep,
+  type WhatIfCatalogPayload,
+  type WhatIfMcpServer,
+  type WhatIfMetaFile,
+  type WhatIfPluginGroup,
+  type WhatIfSkillItem,
 } from "../src/shared/types.ts";
 
 const BASE_TIME = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -1047,5 +1059,488 @@ describe("formatContextSummaryText (v0.2.0 burn rate and session)", () => {
       assert.equal(typeof RU_MESSAGES[key], "string", `missing RU "${key}"`);
       assert.ok(RU_MESSAGES[key].length > 0, `empty RU "${key}"`);
     }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 What-If simulator                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe("computeWhatIfSavings", () => {
+  type CatalogOverrides = Partial<Omit<WhatIfCatalogPayload, "schemaVersion" | "kind">>;
+
+  function makePlugin(overrides: Partial<WhatIfPluginGroup> = {}): WhatIfPluginGroup {
+    return {
+      name: "alpha",
+      skillNames: ["skill-a"],
+      mcpServerNames: ["srv-a"],
+      totalTokens: 4_000,
+      ...overrides,
+    };
+  }
+
+  function makeServer(overrides: Partial<WhatIfMcpServer> = {}): WhatIfMcpServer {
+    return {
+      name: "srv-a",
+      pluginName: "alpha",
+      toolCount: 10,
+      eager: false,
+      lazyTokens: 1_000,
+      eagerTokens: 5_000,
+      ...overrides,
+    };
+  }
+
+  function makeSkill(overrides: Partial<WhatIfSkillItem> = {}): WhatIfSkillItem {
+    return { name: "skill-a", source: "plugin", tokens: 3_000, ...overrides };
+  }
+
+  function makeMetaFile(overrides: Partial<WhatIfMetaFile> = {}): WhatIfMetaFile {
+    return { label: "AGENTS.md", scope: "global", tokens: 2_000, ...overrides };
+  }
+
+  function makeCatalog(overrides: CatalogOverrides = {}): WhatIfCatalogPayload {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      kind: "what_if",
+      breakdownSource: "exact_db",
+      baselinePromptTokens: 100_000,
+      effectiveLimitTokens: 200_000,
+      plugins: [makePlugin()],
+      mcpServers: [
+        makeServer(),
+        makeServer({
+          name: "srv-b",
+          pluginName: null,
+          eager: true,
+          lazyTokens: 2_000,
+          eagerTokens: 8_000,
+        }),
+      ],
+      skills: [makeSkill(), makeSkill({ name: "skill-b", source: "workspace", tokens: 1_500 })],
+      metaFiles: [makeMetaFile(), makeMetaFile({ scope: "workspace", tokens: 500 })],
+      generatedAt: new Date(BASE_TIME).toISOString(),
+      ...overrides,
+    };
+  }
+
+  function simState(overrides: Partial<WhatIfSimState> = {}): WhatIfSimState {
+    const empty = createEmptyWhatIfSimState();
+    return {
+      disabledPlugins: overrides.disabledPlugins ?? empty.disabledPlugins,
+      disabledMcpServers: overrides.disabledMcpServers ?? empty.disabledMcpServers,
+      mcpModeOverrides: overrides.mcpModeOverrides ?? empty.mcpModeOverrides,
+      disabledSkills: overrides.disabledSkills ?? empty.disabledSkills,
+      disabledMetaFiles: overrides.disabledMetaFiles ?? empty.disabledMetaFiles,
+    };
+  }
+
+  function modes(...entries: Array<[string, WhatIfMcpMode]>): ReadonlyMap<string, WhatIfMcpMode> {
+    return new Map(entries);
+  }
+
+  it("starts from an empty simulation that changes nothing", () => {
+    const empty = createEmptyWhatIfSimState();
+    assert.ok(empty.disabledPlugins instanceof Set);
+    assert.ok(empty.disabledMcpServers instanceof Set);
+    assert.ok(empty.mcpModeOverrides instanceof Map);
+    assert.ok(empty.disabledSkills instanceof Set);
+    assert.ok(empty.disabledMetaFiles instanceof Set);
+    assert.equal(empty.disabledPlugins.size, 0);
+    assert.equal(empty.disabledMcpServers.size, 0);
+    assert.equal(empty.mcpModeOverrides.size, 0);
+    assert.equal(empty.disabledSkills.size, 0);
+    assert.equal(empty.disabledMetaFiles.size, 0);
+
+    const catalog = makeCatalog();
+    const result = computeWhatIfSavings(catalog, empty);
+    assert.equal(result.savedTokens, 0);
+    assert.equal(result.activeChangesCount, 0);
+    assert.equal(result.projectedPromptTokens, catalog.baselinePromptTokens);
+    assert.equal(result.projectedFraction, 100_000 / 200_000);
+    assert.equal(result.effectiveDisabledMcpServers.size, 0);
+    assert.equal(result.effectiveDisabledSkills.size, 0);
+  });
+
+  it("disables a plugin's skills and MCP servers together", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({ disabledPlugins: new Set(["alpha"]) }),
+    );
+
+    assert.ok(result.effectiveDisabledSkills.has("skill-a"));
+    assert.equal(result.effectiveDisabledSkills.has("skill-b"), false);
+    assert.ok(result.effectiveDisabledMcpServers.has("srv-a"));
+    assert.equal(result.effectiveDisabledMcpServers.has("srv-b"), false);
+    assert.equal(result.savedTokens, 3_000 + 1_000);
+    assert.equal(result.activeChangesCount, 1);
+    assert.equal(result.projectedPromptTokens, 100_000 - 4_000);
+  });
+
+  it("never double counts an item disabled both directly and through its plugin", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({
+        disabledPlugins: new Set(["alpha"]),
+        disabledMcpServers: new Set(["srv-a"]),
+        disabledSkills: new Set(["skill-a"]),
+      }),
+    );
+
+    // Plugin + server + skill are three distinct catalog matches, but the
+    // server and skill are charged only once.
+    assert.equal(result.savedTokens, 3_000 + 1_000);
+    assert.equal(result.activeChangesCount, 3);
+  });
+
+  it("matches a server to its owning plugin even when the plugin omits its name", () => {
+    const catalog = makeCatalog({ plugins: [makePlugin({ mcpServerNames: [] })] });
+    const result = computeWhatIfSavings(catalog, simState({ disabledPlugins: new Set(["alpha"]) }));
+
+    // `alpha.mcpServerNames` is empty, but `srv-a.pluginName` still points at it.
+    assert.ok(result.effectiveDisabledMcpServers.has("srv-a"));
+    assert.ok(result.effectiveDisabledSkills.has("skill-a"));
+    assert.equal(result.savedTokens, 3_000 + 1_000);
+    assert.equal(result.activeChangesCount, 1);
+  });
+
+  it("saves the lazy/eager difference when switching a server to Lazy", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({ mcpModeOverrides: modes(["srv-b", "lazy"]) }),
+    );
+
+    assert.equal(result.savedTokens, 8_000 - 2_000);
+    assert.equal(result.activeChangesCount, 1);
+    assert.equal(result.projectedPromptTokens, 94_000);
+    assert.equal(result.projectedFraction, 94_000 / 200_000);
+  });
+
+  it("reports a negative saving when switching a server to Eager", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({ mcpModeOverrides: modes(["srv-a", "eager"]) }),
+    );
+
+    assert.equal(result.savedTokens, 1_000 - 5_000);
+    assert.equal(result.activeChangesCount, 1);
+    // Lazy -> Eager raises the projected prompt above the baseline.
+    assert.equal(result.projectedPromptTokens, 104_000);
+    assert.ok((result.projectedPromptTokens ?? 0) > 100_000);
+  });
+
+  it("ignores overrides that match the server's current mode", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({
+        mcpModeOverrides: modes(["srv-a", "lazy"], ["srv-b", "eager"]),
+      }),
+    );
+
+    assert.equal(result.activeChangesCount, 0);
+    assert.equal(result.savedTokens, 0);
+  });
+
+  it("charges each individually toggled item once", () => {
+    const catalog = makeCatalog();
+
+    const serverOnly = computeWhatIfSavings(
+      catalog,
+      simState({ disabledMcpServers: new Set(["srv-b"]) }),
+    );
+    assert.equal(serverOnly.savedTokens, 8_000);
+    assert.equal(serverOnly.activeChangesCount, 1);
+
+    const skillOnly = computeWhatIfSavings(
+      catalog,
+      simState({ disabledSkills: new Set(["skill-b"]) }),
+    );
+    assert.equal(skillOnly.savedTokens, 1_500);
+    assert.equal(skillOnly.activeChangesCount, 1);
+  });
+
+  it("keys meta files by scope so same-label files stay independent", () => {
+    const catalog = makeCatalog();
+    const globalKey = whatIfMetaKey({ scope: "global", label: "AGENTS.md" });
+    const workspaceKey = whatIfMetaKey({ scope: "workspace", label: "AGENTS.md" });
+
+    assert.equal(globalKey, "global:AGENTS.md");
+    assert.equal(workspaceKey, "workspace:AGENTS.md");
+    assert.notEqual(globalKey, workspaceKey);
+
+    const globalOnly = computeWhatIfSavings(
+      catalog,
+      simState({ disabledMetaFiles: new Set([globalKey]) }),
+    );
+    assert.equal(globalOnly.savedTokens, 2_000);
+    assert.equal(globalOnly.activeChangesCount, 1);
+
+    const workspaceOnly = computeWhatIfSavings(
+      catalog,
+      simState({ disabledMetaFiles: new Set([workspaceKey]) }),
+    );
+    assert.equal(workspaceOnly.savedTokens, 500);
+    assert.equal(workspaceOnly.activeChangesCount, 1);
+
+    // Disabling one scope must not switch off the other same-label file.
+    assert.notEqual(globalOnly.savedTokens, workspaceOnly.savedTokens);
+  });
+
+  it("clamps the projected prompt at zero", () => {
+    const catalog = makeCatalog({ baselinePromptTokens: 1_000 });
+    const result = computeWhatIfSavings(
+      catalog,
+      simState({ disabledMcpServers: new Set(["srv-b"]) }),
+    );
+
+    assert.ok(result.savedTokens >= 5_000);
+    assert.equal(result.projectedPromptTokens, 0);
+    assert.equal(result.projectedFraction, 0);
+  });
+
+  it("returns null projections when the baseline or limit is unusable", () => {
+    const noBaseline = computeWhatIfSavings(
+      makeCatalog({ baselinePromptTokens: null }),
+      simState(),
+    );
+    assert.equal(noBaseline.projectedPromptTokens, null);
+    assert.equal(noBaseline.projectedFraction, null);
+
+    for (const limit of [null, 0, -5]) {
+      const result = computeWhatIfSavings(makeCatalog({ effectiveLimitTokens: limit }), simState());
+      assert.equal(result.projectedPromptTokens, 100_000, `limit ${String(limit)}`);
+      assert.equal(result.projectedFraction, null, `limit ${String(limit)}`);
+    }
+  });
+
+  it("ignores stale identifiers that are no longer in the catalog", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({
+        disabledPlugins: new Set(["ghost-plugin"]),
+        disabledMcpServers: new Set(["ghost-server"]),
+        disabledSkills: new Set(["ghost-skill"]),
+        disabledMetaFiles: new Set(["workspace:ghost.md"]),
+      }),
+    );
+
+    assert.equal(result.activeChangesCount, 0);
+    assert.equal(result.savedTokens, 0);
+    assert.equal(result.projectedPromptTokens, 100_000);
+    assert.equal(result.effectiveDisabledMcpServers.has("srv-a"), false);
+    assert.equal(result.effectiveDisabledSkills.has("skill-a"), false);
+  });
+
+  it("combines plugin, mode and meta toggles without interaction", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({
+        disabledPlugins: new Set(["alpha"]),
+        mcpModeOverrides: modes(["srv-b", "lazy"]),
+        disabledMetaFiles: new Set([whatIfMetaKey({ scope: "workspace", label: "AGENTS.md" })]),
+      }),
+    );
+
+    assert.equal(result.savedTokens, 3_000 + 1_000 + 6_000 + 500);
+    assert.equal(result.activeChangesCount, 3);
+    const projected = result.projectedPromptTokens;
+    assert.equal(projected, 89_500);
+    assert.equal(result.projectedFraction, (projected ?? 0) / 200_000);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 AI handoff prompt                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe("buildAiHandoffPrompt", () => {
+  type HandoffInput = Pick<
+    ContextLensPayload,
+    "totalPromptTokens" | "effectiveLimitTokens" | "usedFraction" | "conversation"
+  >;
+
+  function handoffInput(overrides: Partial<HandoffInput> = {}): HandoffInput {
+    const payload = makePayload();
+    return {
+      totalPromptTokens: payload.totalPromptTokens,
+      effectiveLimitTokens: payload.effectiveLimitTokens,
+      usedFraction: payload.usedFraction,
+      conversation: payload.conversation,
+      ...overrides,
+    };
+  }
+
+  it("builds a two-paragraph English prompt with the fill line", () => {
+    const prompt = buildAiHandoffPrompt(handoffInput(), "en");
+    const base = EN_MESSAGES["handoff.aiPrompt"];
+
+    assert.ok(prompt.startsWith(base));
+    const paragraphs = prompt.split("\n\n");
+    assert.equal(paragraphs.length, 2);
+    assert.equal(paragraphs[0], base);
+    assert.ok(paragraphs[1].includes("22.5%"));
+    assert.ok(paragraphs[1].includes("115.2K"));
+
+    for (const intent of ["Goal", "Completed work", "Key files", "Current state", "next step"]) {
+      assert.ok(
+        prompt.toLowerCase().includes(intent.toLowerCase()),
+        `missing section intent "${intent}"`,
+      );
+    }
+  });
+
+  it("builds the Russian prompt with a fully localised fill line", () => {
+    const input = handoffInput();
+    const prompt = buildAiHandoffPrompt(input, "ru");
+    const base = RU_MESSAGES["handoff.aiPrompt"];
+
+    assert.ok(prompt.startsWith(base));
+    const paragraphs = prompt.split("\n\n");
+    assert.equal(paragraphs.length, 2);
+    assert.equal(
+      paragraphs[1],
+      t("ru", "handoff.aiPromptFill", {
+        percent: formatPercent(0.225),
+        tokens: formatTokens(115_200),
+      }),
+    );
+    assert.ok(prompt.includes("22.5%"));
+    assert.notEqual(prompt, buildAiHandoffPrompt(input, "en"));
+  });
+
+  it("omits the fill line when the fill level is unknown", () => {
+    const baseEn = EN_MESSAGES["handoff.aiPrompt"];
+    const baseRu = RU_MESSAGES["handoff.aiPrompt"];
+
+    assert.equal(buildAiHandoffPrompt(null, "en"), baseEn);
+    assert.equal(buildAiHandoffPrompt(null, "ru"), baseRu);
+
+    const noFraction = buildAiHandoffPrompt(handoffInput({ usedFraction: null }), "en");
+    assert.equal(noFraction, baseEn);
+    assert.equal(noFraction.includes("\n\n"), false);
+
+    const noTokens = buildAiHandoffPrompt(handoffInput({ totalPromptTokens: null }), "en");
+    assert.equal(noTokens, baseEn);
+    assert.equal(noTokens.includes("\n\n"), false);
+  });
+
+  it("never leaks conversation metadata into the prompt", () => {
+    const conversation: ConversationSummary = {
+      id: "chat-secret-42",
+      title: "SECRET TITLE should not leak",
+      updatedAt: new Date(BASE_TIME).toISOString(),
+      generation: "gen3",
+      model: "gemini-4-neon",
+      hasAnnotation: false,
+      isSubagent: false,
+    };
+    const prompt = buildAiHandoffPrompt(handoffInput({ conversation }), "en");
+
+    assert.equal(prompt.includes("SECRET TITLE"), false);
+    assert.equal(prompt.includes("SECRET"), false);
+    assert.equal(prompt.includes("chat-secret-42"), false);
+    assert.equal(prompt.includes("title"), false);
+    // The template itself mentions "conversation" once; no extra copy may leak in.
+    const base = EN_MESSAGES["handoff.aiPrompt"];
+    assert.equal(prompt.split("conversation").length, base.split("conversation").length);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.0 i18n coverage                                                       */
+/* -------------------------------------------------------------------------- */
+
+describe("v0.3.0 i18n coverage", () => {
+  const v030Controls: MessageKey[] = [
+    "controls.handoff",
+    "controls.whatIf",
+    "controls.alertsTitle",
+    "controls.alertsEnabled",
+    "controls.alertsTier200k",
+    "controls.alertsCompactionPercent",
+    "controls.alertsHeavyStepTokens",
+    "controls.alertsBrokenCachePercent",
+    "controls.alertsInvalid",
+  ];
+
+  function isV030Key(key: string): boolean {
+    return (
+      key.startsWith("alerts.") ||
+      key.startsWith("handoff.") ||
+      key.startsWith("whatif.") ||
+      key.startsWith("footer.") ||
+      (v030Controls as readonly string[]).includes(key)
+    );
+  }
+
+  it("defines every v0.3.0 key in both locales", () => {
+    const keys = (Object.keys(EN_MESSAGES) as MessageKey[]).filter((key) => isV030Key(key));
+
+    assert.ok(keys.length >= 50, `only ${keys.length} v0.3.0 keys`);
+    for (const prefix of ["alerts.", "handoff.", "whatif.", "footer."]) {
+      assert.ok(
+        keys.some((key) => key.startsWith(prefix)),
+        `no "${prefix}" keys discovered`,
+      );
+    }
+    for (const key of [...keys, ...v030Controls]) {
+      assert.equal(typeof EN_MESSAGES[key], "string", `missing EN "${key}"`);
+      assert.ok(EN_MESSAGES[key].trim().length > 0, `empty EN "${key}"`);
+      assert.equal(typeof RU_MESSAGES[key], "string", `missing RU "${key}"`);
+      assert.ok(RU_MESSAGES[key].trim().length > 0, `empty RU "${key}"`);
+    }
+  });
+
+  it("interpolates every sampled v0.3.0 placeholder without leftovers", () => {
+    const sample: MessageKey[] = [
+      "alerts.badgeTooltip",
+      "alerts.compaction_near.title",
+      "alerts.compaction_near.body",
+      "alerts.broken_cache.body",
+      "alerts.tier_200k.title",
+      "alerts.heavy_step.bodyDriver",
+      "alerts.action.handoff",
+      "handoff.tokensBadge",
+      "handoff.redactedBadge",
+      "handoff.metaCounts",
+      "handoff.aiHintRecommended",
+      "handoff.aiHintHighFill",
+      "handoff.aiPromptFill",
+      "whatif.savingsPositive",
+      "whatif.savingsNegative",
+      "whatif.projected",
+      "whatif.projectedNoLimit",
+      "whatif.changesCount",
+      "whatif.pluginSummary",
+      "whatif.modeToggleAria",
+      "whatif.copiedName",
+    ];
+
+    for (const key of sample) {
+      const english = EN_MESSAGES[key];
+      const names = (english.match(/\{(\w+)\}/g) ?? []).map((token) => token.slice(1, -1));
+      const params: Record<string, string> = {};
+      for (const name of names) params[name] = "7";
+
+      const en = t("en", key, params);
+      const ru = t("ru", key, params);
+
+      assert.equal(en.includes("{"), false, `EN "${key}" left a placeholder: ${en}`);
+      assert.equal(en.includes("}"), false, `EN "${key}" left a placeholder: ${en}`);
+      assert.equal(ru.includes("{"), false, `RU "${key}" left a placeholder: ${ru}`);
+      assert.equal(ru.includes("}"), false, `RU "${key}" left a placeholder: ${ru}`);
+      assert.notEqual(en, ru, `"${key}" is identical in both locales`);
+    }
+  });
+
+  it("keeps locale-specific wording for badges and the simulator disclaimer", () => {
+    assert.ok(EN_MESSAGES["handoff.zeroLlmBadge"].includes("0"));
+    assert.ok(EN_MESSAGES["handoff.zeroLlmBadge"].includes("LLM"));
+
+    assert.match(RU_MESSAGES["handoff.zeroLlmBadge"], /[А-Яа-яЁё]/);
+    assert.equal(RU_MESSAGES["handoff.zeroLlmBadge"], "0 токенов модели");
+
+    assert.match(EN_MESSAGES["whatif.disclaimer"], /read-only/i);
+    assert.match(RU_MESSAGES["whatif.disclaimer"], /только для чтения/i);
   });
 });

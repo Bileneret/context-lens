@@ -56,7 +56,7 @@ import {
   t,
 } from "./i18n.ts";
 
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.3.0";
 
 /** Grace period for the host to deliver the opening `ontoolresult`. */
 const BOOTSTRAP_DELAY_MS = 900;

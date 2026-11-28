@@ -25,13 +25,16 @@ It ships as one MCP server (stdio) plus one HTML bundle:
 ```text
 ui://context-lens/app.html   →  dist/app.html   (single file, inlined CSS/JS)
 tools: show_context_lens, refresh_context_lens, save_lens_settings
-       get_context_diagnostics (app-only, lazy drill-down / cache diagnostics)
+       get_context_diagnostics (app-only: category | cache | what_if | env)
+       build_handoff_summary   (app-only, on-demand, 0 prompt tokens)
 ```
 
-All four tools — `show_context_lens`, `refresh_context_lens`, `save_lens_settings` and
-`get_context_diagnostics` — are **app-only** (`visibility: ["app"]`): the model never sees
-them, so the monitor costs **0 prompt tokens**. Prompt tokens are only added by the opt-in
-`inline` card (`show_context_lens_inline`, off by default).
+All five tools — `show_context_lens`, `refresh_context_lens`, `save_lens_settings`,
+`get_context_diagnostics` and `build_handoff_summary` — are **app-only**
+(`visibility: ["app"]`): the model never sees them, so the monitor costs **0 prompt
+tokens**. `build_handoff_summary` is invoked strictly on demand by an explicit user
+click and never in the background. Prompt tokens are only added by the opt-in `inline`
+card (`show_context_lens_inline`, off by default).
 
 ## Screenshots
 
@@ -106,6 +109,34 @@ compaction begins.
 - Whole-session tokens and cache savings survive `CHECKPOINT` in the cache card and the
   copied `/context` report.
 
+### Fast handoff ("Fake Compact")
+- **Standard** or **Structural (no quotes)** extraction, built locally by
+  `build_handoff_summary` with **0 LLM tokens**; `SECRET_PATTERNS` redaction shows a
+  redacted-count badge.
+- **Copy Handoff** for any chat; **Start new chat** (aux_pane only) sends it via
+  `sendMessage` with `target: "new"` and falls back to the clipboard.
+- **Ask chat for AI summary** with 70-85% fill guidance, while the request still fits
+  before compaction.
+
+### What-If optimizer
+- Read-only simulation via `get_context_diagnostics` (`kind: "what_if"`): disable whole
+  plugins (skills + MCP servers, without double-counting), individual MCP servers, skills
+  and rule/meta files, or switch Lazy ↔ Eager schemas.
+- Instant projected savings and prompt share, plus copy-name and open-file (through
+  `toggle-aux-pane`) shortcuts. Nothing is applied; only local estimates change.
+
+### Threshold alerts and broken-cache detector
+- Configurable in Settings and persisted in `settings.json`: compaction warning %, the
+  200K long-context tier, heavy step delta, and a broken cache below threshold for 2+
+  consecutive steps.
+- `AlertStrip` quick actions (**Build handoff**, **Cache details**, **Inspect messages**)
+  plus a compact alert badge in the header.
+
+### Copy diagnostic info
+- A one-click footer button (`get_context_diagnostics`, `kind: "env"`) copies a strictly
+  anonymized dump: versions, OS/arch, breakdown source, SQLite table names and counts.
+- Zero paths, usernames, titles, IDs or names — ready to paste into an issue report.
+
 The compact `inline` card hides these diagnostic blocks and keeps background polling
 disabled.
 
@@ -115,6 +146,9 @@ disabled.
 | `aux_pane` (side pane, opened from `+`) | on | **0** | Supports **Attach context summary** |
 | `global` (Plugins tab) | on | **0** | Full-width dashboard; no chat actions |
 | `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat. The compact snapshot card is **not** attached to every reply: it renders **on request** in the chat (e.g. *"show context"* → `show_context_lens_inline`) |
+
+In the `inline` surface every v0.3.0 panel — `Handoff`, `What-If`, the alert strip and the
+footer diagnostic button — stays hidden, and polling stays disabled.
 
 ### Native MCP App capabilities
 - **Copy `/context`** — a compact, redacted report for the clipboard.
@@ -280,7 +314,9 @@ Antigravity branding.
    default, Eager only for configured servers).
 4. `breakdown.ts` merges both sources into a `schemaVersion: 1` payload: five
    categories summing to 100%, Dual Cap limits, cache metrics, compaction stats, Top-5
-   heavy steps and a revision hash for `unchanged` polling.
+   heavy steps and a revision hash for `unchanged` polling. `handoff.ts` builds the
+   on-demand redacted Markdown handoff (≤ 12 000 chars). `diagnostics.ts` also serves the
+   `what_if` catalog and the anonymized `env` dump.
 
 ---
 
