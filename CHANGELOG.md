@@ -7,6 +7,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-28
+
+### Added
+
+- **Interactive category drill-down inspector** for all five categories (Messages, MCP
+  tools, Skills, Meta context, System base), loaded lazily through the new app-only
+  `get_context_diagnostics` tool (0 prompt tokens), with honest `Exact` vs `Est.` badges,
+  a mismatch disclosure, workspace rule/instruction detection, and click-to-open of
+  local config/rule/skill files via `toggle-aux-pane` with a clipboard path fallback.
+- **Step delta badge** on the header (`+X` / `-X` with a redacted driver tooltip), a pure
+  SVG context growth sparkline (`createElementNS`, compaction and `200K` threshold lines,
+  spike markers), and a rolling-median burn-rate forecast (tokens/step, tokens/turn,
+  estimated steps/turns left).
+- **Clickable prompt-cache diagnostics drawer** that detects sharp hit-rate drops
+  (>= 15 percentage points, or < 50% right after a checkpoint) and explains them with
+  exact causes (checkpoint compaction, model switch, >= 5-minute TTL pause) versus
+  heuristic ones (local config change, system message, prefix shift).
+- **Whole-session token totals and cache-read savings** that survive `CHECKPOINT`
+  compactions, surfaced in the cache card and the copied `/context` report.
+
+### Changed
+
+- **Compact `inline` card behaviour preserved**: the new diagnostic blocks stay hidden in
+  `inline` mode and background polling remains disabled there.
+
 ## [0.1.1] - 2026-11-27
 
 ### Fixed

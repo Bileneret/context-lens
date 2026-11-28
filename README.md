@@ -23,10 +23,13 @@ It ships as one MCP server (stdio) plus one HTML bundle:
 ```text
 ui://context-lens/app.html   →  dist/app.html   (single file, inlined CSS/JS)
 tools: show_context_lens, refresh_context_lens, save_lens_settings
+       get_context_diagnostics (app-only, lazy drill-down / cache diagnostics)
 ```
 
-The default `show_context_lens` tool is **app-only** (`visibility: ["app"]`): the model
-never sees it, so the monitor costs **0 prompt tokens**.
+All four tools — `show_context_lens`, `refresh_context_lens`, `save_lens_settings` and
+`get_context_diagnostics` — are **app-only** (`visibility: ["app"]`): the model never sees
+them, so the monitor costs **0 prompt tokens**. Prompt tokens are only added by the opt-in
+`inline` card (`show_context_lens_inline`, off by default).
 
 ## Screenshots
 
@@ -82,6 +85,27 @@ compaction begins.
 - **Segmented bar ↔ 10×10 dot grid** toggle; both describe the same numbers.
 - **Top-5 heaviest steps** with redacted metadata only (step index, kind, redacted
   label, token count).
+
+### Category drill-down
+- Click a category for a lazy inspector via app-only `get_context_diagnostics`
+  (**0 prompt tokens**), with **Exact** / **Est.** badges and a mismatch note.
+- Workspace rules/instructions are detected; **Open file** uses `toggle-aux-pane` with a
+  clipboard path fallback.
+
+### Delta, growth and burn rate
+- **Step delta badge** (`+X` / `-X`, redacted driver tooltip) and a pure-SVG **growth
+  sparkline** with compaction/`200K` lines and spike markers.
+- Rolling-median **burn rate**: tokens per step, tokens per turn, estimated steps left.
+
+### Cache diagnostics and session totals
+- Click the cache card for sharp drops (**≥ 15 pp**, or **< 50%** after a `CHECKPOINT`),
+  explained by **exact** causes (checkpoint compaction, model switch, ≥ 5-minute TTL pause)
+  or **heuristic** ones (config change, system message, prefix shift).
+- Whole-session tokens and cache savings survive `CHECKPOINT` in the cache card and the
+  copied `/context` report.
+
+The compact `inline` card hides these diagnostic blocks and keeps background polling
+disabled.
 
 ### Three surfaces from one bundle
 | Surface | Default | Prompt tokens | Notes |

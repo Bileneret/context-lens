@@ -179,7 +179,7 @@ async function connectClient(options: ClientOptions = {}): Promise<StdioClient> 
   });
 
   assert.equal(init.serverInfo?.name, "context-lens", "unexpected server name");
-  assert.equal(init.serverInfo?.version, "0.1.1", "unexpected server version");
+  assert.equal(init.serverInfo?.version, "0.2.0", "unexpected server version");
 
   client.notify("notifications/initialized");
   return client;
@@ -686,7 +686,7 @@ describe("dist/server.mjs", () => {
         "startup diagnostics on stderr",
       );
       const stderr = client.stderr;
-      assert.match(stderr, /\[context-lens\] v0\.1\.1 started on Node v/);
+      assert.match(stderr, /\[context-lens\] v0\.2\.0 started on Node v/);
       assert.ok(
         stderr.includes("CONTEXT_LENS_SMOKE_SECRET"),
         "env variable names should be reported",

@@ -13,9 +13,11 @@ import { sliceWidthPercent } from "../src/ui/components/StackedBar.ts";
 import {
   accuracyBadge,
   allocateGridCells,
+  computeSparklinePoints,
   DASH,
   EN_MESSAGES,
   formatContextSummaryText,
+  formatDeltaTokens,
   formatPercent,
   formatRelativeTime,
   formatTokens,
@@ -25,6 +27,7 @@ import {
   remainingBeforeCompaction,
   RU_MESSAGES,
   scaleLimit,
+  sparklineThresholdY,
   t,
   type MessageKey,
 } from "../src/ui/i18n.ts";
@@ -32,6 +35,7 @@ import {
   DEFAULT_LENS_SETTINGS,
   SCHEMA_VERSION,
   type BreakdownCategory,
+  type BurnRatePoint,
   type ContextLensPayload,
   type TopHeavyStep,
 } from "../src/shared/types.ts";
@@ -672,5 +676,376 @@ describe("settings inputs", () => {
     ]);
     assert.deepEqual(parseEagerServers("   "), []);
     assert.deepEqual(parseEagerServers("alpha"), ["alpha"]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.2.0 step deltas                                                         */
+/* -------------------------------------------------------------------------- */
+
+describe("formatDeltaTokens", () => {
+  it("formats positive and negative deltas with an explicit sign", () => {
+    assert.equal(formatDeltaTokens(14_200), "+14.2K");
+    assert.equal(formatDeltaTokens(500), "+500");
+    assert.equal(formatDeltaTokens(-1_500), "-1.5K");
+    assert.equal(formatDeltaTokens(-200), "-200");
+    assert.equal(formatDeltaTokens(1_050_000), "+1.05M");
+  });
+
+  it("renders a plain zero for values that round to nothing", () => {
+    assert.equal(formatDeltaTokens(0), "0");
+    // A negative fraction rounds to -0; the badge must never show "-0".
+    assert.equal(formatDeltaTokens(-0.1), "0");
+    assert.equal(formatDeltaTokens(0.4), "0");
+  });
+
+  it("renders a dash for missing values", () => {
+    assert.equal(formatDeltaTokens(null), DASH);
+    assert.equal(formatDeltaTokens(undefined), DASH);
+    assert.equal(formatDeltaTokens(Number.NaN), DASH);
+    assert.equal(formatDeltaTokens(Number.POSITIVE_INFINITY), DASH);
+    assert.equal(formatDeltaTokens(Number.NEGATIVE_INFINITY), DASH);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Sparkline threshold line                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe("sparklineThresholdY", () => {
+  it("rejects unusable tokens, scales and heights", () => {
+    for (const tokens of [null, undefined, 0, -5, Number.NaN]) {
+      assert.equal(
+        sparklineThresholdY(tokens, 1_000, 50),
+        null,
+        `tokens ${String(tokens)} must not draw a threshold`,
+      );
+    }
+    for (const maxYTokens of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(
+        sparklineThresholdY(500, maxYTokens, 50),
+        null,
+        `maxY ${String(maxYTokens)} must not draw a threshold`,
+      );
+    }
+    for (const height of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(
+        sparklineThresholdY(500, 1_000, height),
+        null,
+        `height ${String(height)} must not draw a threshold`,
+      );
+    }
+  });
+
+  it("maps token counts onto the padded Y range", () => {
+    const height = 50;
+    // The top of the scale sits exactly on the default pad.
+    assert.equal(sparklineThresholdY(1_000, 1_000, height), 6);
+    // A tiny value hugs the bottom line but never crosses the pad.
+    const bottom = sparklineThresholdY(1, 1_000, height);
+    assert.ok(bottom !== null);
+    assert.ok(bottom > height / 2, `bottom ${bottom} must be below the midline`);
+    assert.ok(bottom <= height - 6, `bottom ${bottom} must stay above the pad`);
+    // Half of the max is the midpoint of the padded inner range.
+    const middle = sparklineThresholdY(500, 1_000, height);
+    assert.ok(middle !== null);
+    assert.ok(Math.abs(middle - (6 + (height - 12) / 2)) < 0.001, `middle is ${middle}`);
+  });
+
+  it("clamps values above the max to the top pad", () => {
+    const top = sparklineThresholdY(2_000, 1_000, 50);
+    assert.equal(top, 6);
+    assert.ok(top !== null && top >= 0, "threshold must never go negative");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Sparkline geometry                                                         */
+/* -------------------------------------------------------------------------- */
+
+describe("computeSparklinePoints", () => {
+  function seriesOf(...points: Array<[number, number, number]>): BurnRatePoint[] {
+    return points.map(([stepIndex, totalTokens, deltaTokens]) => ({
+      stepIndex,
+      totalTokens,
+      deltaTokens,
+    }));
+  }
+
+  function assertEmptyGeometry(geometry: ReturnType<typeof computeSparklinePoints>): void {
+    assert.deepEqual(geometry.points, []);
+    assert.equal(geometry.polyline, "");
+    assert.equal(geometry.areaPolygon, "");
+    assert.equal(geometry.maxYTokens, 0);
+    assert.equal(geometry.thresholdY, null);
+  }
+
+  it("returns empty geometry for series shorter than two points", () => {
+    assertEmptyGeometry(computeSparklinePoints([], 100, 50, null));
+    assertEmptyGeometry(computeSparklinePoints(seriesOf([1, 10_000, 0]), 100, 50, null));
+  });
+
+  it("returns empty geometry for an unusable viewport", () => {
+    const series = seriesOf([1, 10_000, 0], [2, 20_000, 10_000]);
+    for (const width of [0, -10, Number.NaN]) {
+      assertEmptyGeometry(computeSparklinePoints(series, width, 50, null));
+    }
+    for (const height of [0, -10, Number.NaN]) {
+      assertEmptyGeometry(computeSparklinePoints(series, 100, height, null));
+    }
+  });
+
+  it("lays a normal series out inside the padded viewBox", () => {
+    const series = seriesOf(
+      [1, 10_000, 0],
+      [2, 20_000, 10_000],
+      [3, 30_000, 10_000],
+      [4, 40_000, 10_000],
+    );
+    const geometry = computeSparklinePoints(series, 100, 50, null);
+    const first = geometry.points[0];
+    const last = geometry.points[geometry.points.length - 1];
+
+    assert.equal(geometry.points.length, series.length);
+    assert.equal(first.x, 4);
+    assert.equal(last.x, 96);
+    for (const point of geometry.points) {
+      assert.ok(point.y >= 6 && point.y <= 44, `y ${point.y} is outside the padded range`);
+    }
+
+    const pairs = geometry.polyline.split(" ");
+    assert.equal(pairs.length, series.length);
+    for (const pair of pairs) {
+      assert.match(pair, /^\d+\.\d,\d+\.\d$/);
+    }
+
+    assert.ok(geometry.areaPolygon.startsWith(`${first.x.toFixed(1)},44.0 `));
+    assert.ok(geometry.areaPolygon.endsWith(` ${last.x.toFixed(1)},44.0`));
+    assert.equal(geometry.maxYTokens, 40_000);
+    assert.equal(geometry.thresholdY, null);
+  });
+
+  it("widens the Y scale to the compaction cap", () => {
+    const series = seriesOf(
+      [1, 10_000, 0],
+      [2, 20_000, 10_000],
+      [3, 30_000, 10_000],
+      [4, 40_000, 10_000],
+    );
+    const cap = 1_000_000;
+    const geometry = computeSparklinePoints(series, 100, 50, cap);
+
+    assert.equal(geometry.maxYTokens, cap);
+    assert.ok(geometry.thresholdY !== null);
+    const expected = sparklineThresholdY(cap, cap, 50);
+    assert.ok(expected !== null);
+    assert.ok(Math.abs(geometry.thresholdY - expected) < 0.001);
+    // A cap equal to the scale maximum sits on the top pad.
+    assert.equal(geometry.thresholdY, 6);
+  });
+
+  it("ignores a non-positive cap", () => {
+    const series = seriesOf([1, 10_000, 0], [2, 20_000, 10_000]);
+    for (const cap of [0, -5, Number.NaN]) {
+      const geometry = computeSparklinePoints(series, 100, 50, cap);
+      assert.equal(geometry.thresholdY, null, `cap ${String(cap)} must not draw a threshold`);
+      assert.equal(geometry.maxYTokens, 20_000);
+    }
+  });
+
+  it("flags only an interior spike above 2.5x the median delta", () => {
+    // Index 0 has a huge delta but is never eligible: a spike needs a prior point.
+    const series = seriesOf(
+      [1, 5_000, 5_000],
+      [2, 5_100, 100],
+      [3, 5_200, 100],
+      [4, 6_100, 900],
+      [5, 6_200, 100],
+    );
+    const geometry = computeSparklinePoints(series, 100, 50, null);
+
+    assert.equal(geometry.points[0].isSpike, false);
+    assert.equal(geometry.points[1].isSpike, false);
+    assert.equal(geometry.points[2].isSpike, false);
+    assert.equal(geometry.points[3].isSpike, true);
+    assert.equal(geometry.points[4].isSpike, false);
+  });
+
+  it("never flags a spike in a flat or shrinking series", () => {
+    const flat = computeSparklinePoints(
+      seriesOf([1, 10_000, 0], [2, 10_000, 0], [3, 10_000, 0], [4, 10_000, 0]),
+      100,
+      50,
+      null,
+    );
+    assert.equal(
+      flat.points.every((point) => point.isSpike === false),
+      true,
+    );
+
+    const shrinking = computeSparklinePoints(
+      seriesOf([1, 10_000, 0], [2, 9_000, -1_000], [3, 8_000, -1_000]),
+      100,
+      50,
+      null,
+    );
+    assert.equal(
+      shrinking.points.every((point) => point.isSpike === false),
+      true,
+    );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.2.0 report lines                                                        */
+/* -------------------------------------------------------------------------- */
+
+describe("formatContextSummaryText (v0.2.0 burn rate and session)", () => {
+  function withBurnAndSession(
+    burnOverrides: Partial<NonNullable<ContextLensPayload["burnRate"]>> = {},
+    totalsOverrides: Partial<NonNullable<ContextLensPayload["sessionTotals"]>> = {},
+  ): ContextLensPayload {
+    return makePayload({
+      burnRate: {
+        series: [],
+        tokensPerAgentStep: 2_000,
+        tokensPerUserTurn: 7_500,
+        estAgentStepsLeft: 12,
+        estUserTurnsLeft: 4,
+        ...burnOverrides,
+      },
+      sessionTotals: {
+        inputTokens: 500_000,
+        cacheReadTokens: 400_000,
+        outputTokens: 9_000,
+        cacheSavedTokens: 400_000,
+        plannerSteps: 7,
+        partial: false,
+        ...totalsOverrides,
+      },
+    });
+  }
+
+  it("reports the burn rate and session totals in English", () => {
+    const lines = formatContextSummaryText(withBurnAndSession(), "en").split("\n");
+
+    const burnLine = lines.find((line) => line.startsWith("Burn rate: "));
+    assert.ok(burnLine, "missing burn rate line");
+    assert.ok(burnLine.includes("~2K / step"));
+    assert.ok(burnLine.includes("~7.5K / turn"));
+    assert.ok(burnLine.includes("~12 steps left"));
+    // A step estimate wins over the turn estimate.
+    assert.equal(burnLine.includes("turns left"), false);
+
+    const sessionLine = lines.find((line) => line.startsWith("Session: "));
+    assert.ok(sessionLine, "missing session line");
+    assert.ok(sessionLine.includes("7 steps"));
+    assert.ok(sessionLine.includes("400K saved by cache"));
+  });
+
+  it("localises the burn rate and session totals", () => {
+    const lines = formatContextSummaryText(withBurnAndSession(), "ru").split("\n");
+
+    const burnLine = lines.find((line) => line.startsWith("Скорость роста: "));
+    assert.ok(burnLine, "missing burn rate line");
+    assert.ok(burnLine.includes("~2K / шаг"));
+    assert.ok(burnLine.includes("~7.5K / запрос"));
+    assert.ok(burnLine.includes("~12 шагов до лимита"));
+    assert.equal(burnLine.includes("запросов до лимита"), false);
+
+    const sessionLine = lines.find((line) => line.startsWith("Сессия: "));
+    assert.ok(sessionLine, "missing session line");
+    assert.ok(sessionLine.includes("7 шагов"));
+    assert.ok(sessionLine.includes("400K"));
+  });
+
+  it("falls back to turns left when no step estimate is known", () => {
+    const payload = withBurnAndSession({ estAgentStepsLeft: null, estUserTurnsLeft: 4 });
+
+    const english = formatContextSummaryText(payload, "en").split("\n");
+    const englishLine = english.find((line) => line.startsWith("Burn rate: "));
+    assert.ok(englishLine);
+    assert.ok(englishLine.includes("~4 turns left"));
+
+    const russian = formatContextSummaryText(payload, "ru").split("\n");
+    const russianLine = russian.find((line) => line.startsWith("Скорость роста: "));
+    assert.ok(russianLine);
+    assert.ok(russianLine.includes("~4 запросов до лимита"));
+  });
+
+  it("marks a partial session as tail-only", () => {
+    const payload = withBurnAndSession({}, { partial: true });
+
+    const english = formatContextSummaryText(payload, "en").split("\n");
+    const englishLine = english.find((line) => line.startsWith("Session: "));
+    assert.ok(englishLine);
+    assert.ok(englishLine.includes("7+ steps"));
+    assert.ok(englishLine.includes("(tail only)"));
+
+    const russian = formatContextSummaryText(payload, "ru").split("\n");
+    const russianLine = russian.find((line) => line.startsWith("Сессия: "));
+    assert.ok(russianLine);
+    assert.ok(russianLine.includes("7+ шагов"));
+    assert.ok(russianLine.includes("(только хвост)"));
+  });
+
+  it("omits burn rate and session lines when the data is missing", () => {
+    for (const payload of [
+      makePayload(),
+      makePayload({ burnRate: null, sessionTotals: null }),
+    ]) {
+      for (const locale of ["en", "ru"] as const) {
+        const lines = formatContextSummaryText(payload, locale).split("\n");
+        assert.equal(
+          lines.some((line) => line.startsWith("Burn rate:") || line.startsWith("Скорость роста:")),
+          false,
+          `${locale}: unexpected burn rate line`,
+        );
+        assert.equal(
+          lines.some((line) => line.startsWith("Session:") || line.startsWith("Сессия:")),
+          false,
+          `${locale}: unexpected session line`,
+        );
+      }
+    }
+  });
+
+  it("omits the session line when no planner steps were recorded", () => {
+    const payload = withBurnAndSession({}, { plannerSteps: 0 });
+    const lines = formatContextSummaryText(payload, "en").split("\n");
+    assert.equal(lines.some((line) => line.startsWith("Session:")), false);
+  });
+
+  it("defines the v0.2.0 keys in both dictionaries", () => {
+    const keys: MessageKey[] = [
+      "header.deltaTitle",
+      "header.deltaDriver",
+      "sparkline.title",
+      "sparkline.aria",
+      "sparkline.perStep",
+      "sparkline.perTurn",
+      "sparkline.stepsLeft",
+      "sparkline.turnsLeft",
+      "sparkline.compactionLine",
+      "sparkline.tierLine",
+      "sparkline.spikeHint",
+      "cache.diagTitle",
+      "cache.diagError",
+      "cache.dropPostCheckpoint",
+      "cache.reason.checkpoint",
+      "session.title",
+      "session.line",
+      "session.linePartial",
+      "session.detail",
+      "summary.burnRate",
+      "summary.session",
+    ];
+
+    for (const key of keys) {
+      assert.equal(typeof EN_MESSAGES[key], "string", `missing EN "${key}"`);
+      assert.ok(EN_MESSAGES[key].length > 0, `empty EN "${key}"`);
+      assert.equal(typeof RU_MESSAGES[key], "string", `missing RU "${key}"`);
+      assert.ok(RU_MESSAGES[key].length > 0, `empty RU "${key}"`);
+    }
   });
 });

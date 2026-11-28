@@ -43,7 +43,7 @@ import { createStackedBar, type BarView } from "./components/StackedBar.ts";
 import { setHidden, setText } from "./components/dom.ts";
 import { formatContextSummaryText, formatRelativeTime, isInlineSurface, t } from "./i18n.ts";
 
-const APP_VERSION = "0.1.1";
+const APP_VERSION = "0.2.0";
 
 /** Grace period for the host to deliver the opening `ontoolresult`. */
 const BOOTSTRAP_DELAY_MS = 900;

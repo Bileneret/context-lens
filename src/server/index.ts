@@ -46,7 +46,7 @@ import {
   type TranscriptAnalysis,
 } from "./transcript.ts";
 
-const VERSION = "0.1.1";
+const VERSION = "0.2.0";
 const SERVER_NAME = "context-lens";
 
 /** Env prefixes whose *names* (never values) are logged for diagnostics. */
