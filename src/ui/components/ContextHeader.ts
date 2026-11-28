@@ -16,6 +16,7 @@ import type { ContextLensPayload, Language } from "../../shared/types.ts";
 import {
   accuracyBadge,
   DASH,
+  formatDeltaTokens,
   formatPercent,
   formatTokens,
   limitSourceLabel,
@@ -84,9 +85,14 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
   const usedText = el("span", { className: "lens-header__used", text: DASH });
   const limitText = el("span", { className: "lens-header__limit", text: `/ ${DASH}` });
   const percentText = el("span", { className: "lens-header__percent", text: `(${DASH})` });
+  // Compact badge for the growth of the newest active step. It is suppressed
+  // for `empty` / `post_compaction` snapshots, where there is no previous
+  // measurement worth comparing against.
+  const deltaBadge = el("span", { className: "lens-header__delta" });
+  setHidden(deltaBadge, true);
   const readout = el("p", {
     className: "lens-header__readout",
-    children: [usedText, limitText, percentText],
+    children: [usedText, limitText, percentText, deltaBadge],
   });
 
   const nativePill = el("span", { className: "lens-pill" });
@@ -153,6 +159,28 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
           ? `(${formatPercent(total / denominator)})`
           : `(${DASH})`,
       );
+    }
+
+    const delta = payload.delta;
+    if (
+      delta !== undefined &&
+      delta !== null &&
+      payload.status !== "empty" &&
+      payload.status !== "post_compaction"
+    ) {
+      const formatted = formatDeltaTokens(delta.tokens);
+      const tone = delta.tokens > 0 ? "up" : delta.tokens < 0 ? "down" : "flat";
+      setHidden(deltaBadge, false);
+      setText(deltaBadge, formatted);
+      deltaBadge.className = `lens-header__delta lens-header__delta--${tone}`;
+      const tooltip = delta.driverLabel
+        ? t(locale, "header.deltaDriver", { delta: formatted, driver: delta.driverLabel })
+        : t(locale, "header.deltaTitle", { delta: formatted });
+      deltaBadge.setAttribute("title", tooltip);
+    } else {
+      setHidden(deltaBadge, true);
+      setText(deltaBadge, "");
+      deltaBadge.removeAttribute("title");
     }
 
     const remaining = remainingBeforeCompaction(payload);

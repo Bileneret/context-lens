@@ -13,6 +13,7 @@
 import type {
   BreakdownCategory,
   BreakdownSource,
+  BurnRatePoint,
   ContextLensPayload,
   ContextLensStatus,
   EffectiveLimitSource,
@@ -161,6 +162,53 @@ export const EN_MESSAGES = {
   "time.minutesAgo": "{count} min ago",
   "time.hoursAgo": "{count} h ago",
   "time.daysAgo": "{count} d ago",
+
+  /* v0.2.0 — step delta, burn rate, drilldown, cache diagnostics, session totals. */
+  "header.deltaTitle": "Last step change: {delta}",
+  "header.deltaDriver": "Last step change: {delta} ({driver})",
+
+  "sparkline.title": "Context growth",
+  "sparkline.aria": "Context growth over {count} active steps, latest {tokens}",
+  "sparkline.perStep": "~{tokens} / step",
+  "sparkline.perTurn": "~{tokens} / turn",
+  "sparkline.stepsLeft": "~{count} steps left",
+  "sparkline.turnsLeft": "~{count} turns left",
+  "sparkline.compactionLine": "Compaction",
+  "sparkline.tierLine": "200K",
+  "sparkline.spikeHint": "Step {index}: {delta}",
+
+  "drilldown.loading": "Loading breakdown…",
+  "drilldown.error": "Could not load category details.",
+  "drilldown.empty": "No items recorded in this category.",
+  "drilldown.mismatchNote": "Local file estimates (Est.) may not sum to the exact database total.",
+  "drilldown.openFile": "Open file",
+  "drilldown.pathCopied": "File path copied to clipboard",
+  "drilldown.expand": "Inspect {category}",
+
+  "cache.inspectHint": "Click to inspect cache drops",
+  "cache.diagTitle": "Prompt cache diagnostics",
+  "cache.diagLoading": "Analyzing cache history…",
+  "cache.diagError": "Could not load cache diagnostics.",
+  "cache.noDrops": "No sharp cache drops detected in the active window.",
+  "cache.dropLine": "Step {index}: {from} → {to} (-{points} pp)",
+  "cache.dropPostCheckpoint": "Step {index}: post-checkpoint → {to}",
+  "cache.confidence.exact": "Exact",
+  "cache.confidence.heuristic": "Heuristic",
+  "cache.reason.checkpoint": "After checkpoint compaction",
+  "cache.reason.model_switch": "Model changed ({detail})",
+  "cache.reason.model_switch_plain": "Model changed",
+  "cache.reason.ttl_pause": "Idle pause ≥ 5m ({detail})",
+  "cache.reason.ttl_pause_plain": "Idle pause ≥ 5m",
+  "cache.reason.config_changed": "Local config modified between turns",
+  "cache.reason.system_message": "System message inserted",
+  "cache.reason.prefix_shift": "Prompt prefix changed",
+
+  "session.title": "Session total",
+  "session.line": "{steps} steps · {saved} saved by cache",
+  "session.linePartial": "{steps}+ steps · {saved}+ saved by cache (tail only)",
+  "session.detail": "In {input} · Cache {cache} · Out {output}",
+  "summary.burnRate": "Burn rate",
+  "summary.session": "Session",
 } as const;
 
 /** Every translatable key. */
@@ -309,6 +357,53 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "time.minutesAgo": "{count} мин назад",
   "time.hoursAgo": "{count} ч назад",
   "time.daysAgo": "{count} дн назад",
+
+  /* v0.2.0 — step delta, burn rate, drilldown, cache diagnostics, session totals. */
+  "header.deltaTitle": "Изменение за последний шаг: {delta}",
+  "header.deltaDriver": "Изменение за последний шаг: {delta} ({driver})",
+
+  "sparkline.title": "Рост контекста",
+  "sparkline.aria": "Рост контекста за {count} активных шагов, сейчас {tokens}",
+  "sparkline.perStep": "~{tokens} / шаг",
+  "sparkline.perTurn": "~{tokens} / запрос",
+  "sparkline.stepsLeft": "~{count} шагов до лимита",
+  "sparkline.turnsLeft": "~{count} запросов до лимита",
+  "sparkline.compactionLine": "Компакция",
+  "sparkline.tierLine": "200K",
+  "sparkline.spikeHint": "Шаг {index}: {delta}",
+
+  "drilldown.loading": "Загрузка детализации…",
+  "drilldown.error": "Не удалось загрузить детали категории.",
+  "drilldown.empty": "В этой категории нет записей.",
+  "drilldown.mismatchNote": "Локальные оценки файлов (Оценка) могут не совпадать с точным итогом БД.",
+  "drilldown.openFile": "Открыть файл",
+  "drilldown.pathCopied": "Путь к файлу скопирован в буфер",
+  "drilldown.expand": "Раскрыть {category}",
+
+  "cache.inspectHint": "Нажмите для разбора просадок кэша",
+  "cache.diagTitle": "Диагностика prompt-кэша",
+  "cache.diagLoading": "Анализ истории кэша…",
+  "cache.diagError": "Не удалось загрузить диагностику кэша.",
+  "cache.noDrops": "Резких просадок кэша в активном окне не обнаружено.",
+  "cache.dropLine": "Шаг {index}: {from} → {to} (-{points} п.п.)",
+  "cache.dropPostCheckpoint": "Шаг {index}: после компакции → {to}",
+  "cache.confidence.exact": "Точно",
+  "cache.confidence.heuristic": "Эвристика",
+  "cache.reason.checkpoint": "После компакции (CHECKPOINT)",
+  "cache.reason.model_switch": "Смена модели ({detail})",
+  "cache.reason.model_switch_plain": "Смена модели",
+  "cache.reason.ttl_pause": "Пауза ≥ 5 мин ({detail})",
+  "cache.reason.ttl_pause_plain": "Пауза ≥ 5 мин",
+  "cache.reason.config_changed": "Изменён локальный конфиг между ходами",
+  "cache.reason.system_message": "Вставлено системное сообщение",
+  "cache.reason.prefix_shift": "Изменение префикса промпта",
+
+  "session.title": "Итого за сессию",
+  "session.line": "{steps} шагов · кэш сэкономил {saved}",
+  "session.linePartial": "{steps}+ шагов · кэш сэкономил {saved}+ (только хвост)",
+  "session.detail": "Вход {input} · Кэш {cache} · Выход {output}",
+  "summary.burnRate": "Скорость роста",
+  "summary.session": "Сессия",
 };
 
 /** Picks the dictionary for a locale; unknown values fall back to English. */
@@ -383,6 +478,20 @@ export function formatTokens(tokens: number | null | undefined): string {
   return `${trimFraction((rounded / 1_000_000).toFixed(2))}M`;
 }
 
+/**
+ * Signed token delta for the header badge: `+14.2K`, `-1.5K`, `0`.
+ *
+ * A rounded-to-zero delta renders as `0`, never `-0`; missing values use
+ * {@link DASH} so the badge can be omitted instead of lying.
+ */
+export function formatDeltaTokens(tokens: number | null | undefined): string {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens)) return DASH;
+  const rounded = Math.round(tokens);
+  if (rounded === 0) return "0";
+  const formatted = formatTokens(rounded);
+  return rounded > 0 ? `+${formatted}` : formatted;
+}
+
 /** `0.225` → `22.5%`, `0` → `0%`, `null` → `—`. */
 export function formatPercent(
   fraction: number | null | undefined,
@@ -412,6 +521,144 @@ export function formatRelativeTime(
   if (hours < 24) return t(locale, "time.hoursAgo", { count: hours });
 
   return t(locale, "time.daysAgo", { count: Math.floor(hours / 24) });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sparkline (burn rate)                                                      */
+/* -------------------------------------------------------------------------- */
+
+/** One plotted point of the burn-rate sparkline. */
+export type SparklinePointCoord = {
+  x: number;
+  y: number;
+  stepIndex: number;
+  totalTokens: number;
+  deltaTokens: number;
+  isSpike: boolean;
+};
+
+/** Everything `SparklineCard` needs to draw the series with plain SVG nodes. */
+export type SparklineGeometry = {
+  points: SparklinePointCoord[];
+  polyline: string;
+  areaPolygon: string;
+  maxYTokens: number;
+  thresholdY: number | null;
+};
+
+/**
+ * Median of a list of numbers, or `null` when there are none.
+ *
+ * Even-length lists average the two middle values. The input is never mutated:
+ * the list is copied before sorting.
+ */
+function medianOf(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Y coordinate of a horizontal threshold line, or `null` when it cannot be drawn. */
+export function sparklineThresholdY(
+  tokens: number | null | undefined,
+  maxYTokens: number,
+  height: number,
+  padY = 6,
+): number | null {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return null;
+  if (!Number.isFinite(maxYTokens) || maxYTokens <= 0) return null;
+  if (!Number.isFinite(height) || height <= 0) return null;
+  const innerH = Math.max(1, height - padY * 2);
+  const ratio = Math.min(1, Math.max(0, tokens / maxYTokens));
+  return padY + (1 - ratio) * innerH;
+}
+
+/**
+ * Lays the burn-rate series out inside the SVG viewBox.
+ *
+ * `capTokens` only widens the Y scale (so the compaction threshold stays on
+ * screen); it is never used to clip the data. Points whose delta exceeds
+ * 2.5× the median positive delta are flagged as spikes.
+ */
+export function computeSparklinePoints(
+  series: readonly BurnRatePoint[],
+  width: number,
+  height: number,
+  capTokens: number | null,
+): SparklineGeometry {
+  const empty: SparklineGeometry = {
+    points: [],
+    polyline: "",
+    areaPolygon: "",
+    maxYTokens: 0,
+    thresholdY: null,
+  };
+  if (
+    series.length < 2 ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return empty;
+  }
+
+  const padX = 4;
+  const padY = 6;
+  const innerW = Math.max(1, width - padX * 2);
+  const innerH = Math.max(1, height - padY * 2);
+
+  let maxSeries = 0;
+  for (const point of series) {
+    if (Number.isFinite(point.totalTokens) && point.totalTokens > 0) {
+      maxSeries = Math.max(maxSeries, point.totalTokens);
+    }
+  }
+  const cap =
+    capTokens !== null && Number.isFinite(capTokens) && capTokens > 0 ? capTokens : 0;
+  const maxYTokens = Math.max(maxSeries, cap, 1);
+
+  const positiveDeltas: number[] = [];
+  for (let index = 1; index < series.length; index += 1) {
+    const delta = series[index].deltaTokens;
+    if (Number.isFinite(delta) && delta > 0) positiveDeltas.push(delta);
+  }
+  const medianDelta = medianOf(positiveDeltas);
+
+  const points: SparklinePointCoord[] = series.map((point, index) => {
+    const clampedTokens =
+      Number.isFinite(point.totalTokens) && point.totalTokens > 0 ? point.totalTokens : 0;
+    return {
+      x: padX + (index / (series.length - 1)) * innerW,
+      y: padY + (1 - Math.min(1, clampedTokens / maxYTokens)) * innerH,
+      stepIndex: point.stepIndex,
+      totalTokens: clampedTokens,
+      deltaTokens: point.deltaTokens,
+      isSpike:
+        index > 0 &&
+        medianDelta !== null &&
+        medianDelta > 0 &&
+        point.deltaTokens > 2.5 * medianDelta,
+    };
+  });
+
+  const polyline = points
+    .map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`)
+    .join(" ");
+  const bottomY = (padY + innerH).toFixed(1);
+  const first = points[0];
+  const last = points[points.length - 1];
+  const areaPolygon = `${first.x.toFixed(1)},${bottomY} ${polyline} ${last.x.toFixed(1)},${bottomY}`;
+
+  return {
+    points,
+    polyline,
+    areaPolygon,
+    maxYTokens,
+    thresholdY: cap > 0 ? sparklineThresholdY(cap, maxYTokens, height, padY) : null,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -613,6 +860,40 @@ export function formatContextSummaryText(
         : "";
     lines.push(
       `${t(locale, "compaction.count", { count: payload.compaction.count })}${saved}`,
+    );
+  }
+
+  const burn = payload.burnRate;
+  if (burn !== null && burn !== undefined) {
+    const burnParts: string[] = [];
+    if (burn.tokensPerAgentStep !== null) {
+      burnParts.push(
+        t(locale, "sparkline.perStep", { tokens: formatTokens(burn.tokensPerAgentStep) }),
+      );
+    }
+    if (burn.tokensPerUserTurn !== null) {
+      burnParts.push(
+        t(locale, "sparkline.perTurn", { tokens: formatTokens(burn.tokensPerUserTurn) }),
+      );
+    }
+    if (burn.estAgentStepsLeft !== null) {
+      burnParts.push(t(locale, "sparkline.stepsLeft", { count: burn.estAgentStepsLeft }));
+    } else if (burn.estUserTurnsLeft !== null) {
+      burnParts.push(t(locale, "sparkline.turnsLeft", { count: burn.estUserTurnsLeft }));
+    }
+    if (burnParts.length > 0) {
+      lines.push(`${t(locale, "summary.burnRate")}: ${burnParts.join(" · ")}`);
+    }
+  }
+
+  const totals = payload.sessionTotals;
+  if (totals !== null && totals !== undefined && totals.plannerSteps > 0) {
+    const template = totals.partial ? "session.linePartial" : "session.line";
+    lines.push(
+      `${t(locale, "summary.session")}: ${t(locale, template, {
+        steps: totals.plannerSteps,
+        saved: formatTokens(totals.cacheSavedTokens),
+      })}`,
     );
   }
 
