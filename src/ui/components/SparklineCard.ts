@@ -135,7 +135,8 @@ export function createSparklineCard(): SparklineCard {
     }
 
     // 200K tier: only on the native scale, and only when the cap is past it.
-    if (scale === "native" && capTokens !== null && capTokens > TIER_200K) {
+    const showTier = scale === "native" && capTokens !== null && capTokens > TIER_200K;
+    if (showTier) {
       const tierY = sparklineThresholdY(TIER_200K, geometry.maxYTokens, VIEW_HEIGHT);
       if (tierY !== null) {
         const lineNode = svgEl("line", {
@@ -151,6 +152,17 @@ export function createSparklineCard(): SparklineCard {
         svg.append(lineNode);
       }
     }
+
+    const milestones = new Set<number>();
+    if (showTier) milestones.add(TIER_200K);
+    if (compactionLimit !== null && compactionLimit > 0) milestones.add(compactionLimit);
+    if (capTokens !== null && capTokens > 0) milestones.add(capTokens);
+    const rangeLabel = [...milestones]
+      .sort((left, right) => left - right)
+      .map((tokens) => formatTokens(tokens))
+      .join(" · ");
+    setHidden(range, rangeLabel.length === 0);
+    setText(range, rangeLabel);
 
     svg.append(
       svgEl("polygon", {

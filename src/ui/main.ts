@@ -242,6 +242,8 @@ function updateFooter(): void {
         }),
   );
 
+  parts.push(`v${APP_VERSION}`);
+
   setText(footer, parts.join(" · "));
 }
 

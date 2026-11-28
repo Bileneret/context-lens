@@ -608,6 +608,13 @@ body {
   color: var(--cl-fg-muted);
 }
 
+.lens-sparkline__range {
+  font-family: var(--cl-mono);
+  font-size: 11px;
+  color: var(--cl-fg-faint);
+  white-space: nowrap;
+}
+
 .lens-sparkline__svg {
   width: 100%;
   height: 56px;
@@ -628,15 +635,17 @@ body {
 }
 
 .lens-sparkline__threshold {
-  stroke: var(--cl-fg-faint);
+  stroke: var(--cl-fg-muted);
   stroke-width: 1;
   stroke-dasharray: 3 3;
   vector-effect: non-scaling-stroke;
-  opacity: 0.65;
+  opacity: 0.7;
 }
 
 .lens-sparkline__threshold--tier {
-  opacity: 0.45;
+  stroke: var(--cl-warn-fg);
+  stroke-dasharray: 2 3;
+  opacity: 0.7;
 }
 
 .lens-sparkline__spike {
