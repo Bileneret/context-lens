@@ -374,6 +374,13 @@ export function describeConversation(
   return buildEntry(paths, conversationId, stats.mtimeMs);
 }
 
+/** Locale-independent ascending comparison (order must not follow the machine locale). */
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 /**
  * Lists conversations that have a transcript, newest activity first.
  *
@@ -429,7 +436,7 @@ export function discoverConversations(
     } else if (right.transcriptMtimeMs !== left.transcriptMtimeMs) {
       return right.transcriptMtimeMs - left.transcriptMtimeMs;
     }
-    return left.id.localeCompare(right.id);
+    return compareIds(left.id, right.id);
   });
 
   const limit = options.limit;
