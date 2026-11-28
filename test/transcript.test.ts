@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 import {
   MAX_ACTIVE_READ_BYTES,
   TranscriptCache,
+  unwrapToolArgString,
 } from "../src/server/transcript.ts";
 import type { TranscriptAnalysis } from "../src/server/transcript.ts";
 import { estimateTokensFromChars } from "../src/server/tokens.ts";
@@ -1544,6 +1545,52 @@ describe("detected workspace directory", () => {
     assertSamePath(warm.detectedWorkspaceDir, project);
     assert.deepEqual(warm.detectedWorkspaceDir, cold.detectedWorkspaceDir);
     assert.deepEqual(turnAndDriverState(warm), turnAndDriverState(cold));
+  });
+
+  it("unwraps JSON-encoded tool argument paths and prefers the dominant workspace marker root", () => {
+    const { directory, file } = makeTranscript();
+    const vault = path.join(directory, "vault", "notes");
+    const repo = path.join(directory, "work", "repo");
+    const srcDir = path.join(repo, "src");
+    const testDir = path.join(repo, "test");
+    mkdirSync(vault, { recursive: true });
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(testDir, { recursive: true });
+    writeFileSync(path.join(repo, "package.json"), "{}", "utf8");
+
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { Path: JSON.stringify(path.join(vault, "handoff.md")) } },
+          { name: "read_file", args: { Path: JSON.stringify(path.join(srcDir, "index.ts")) } },
+          { name: "edit_file", args: { Path: JSON.stringify(path.join(testDir, "index.test.ts")) } },
+        ],
+      }),
+    ]);
+
+    const analysis = analyze(file);
+    assertSamePath(analysis.detectedWorkspaceDir, repo);
+    assert.ok(
+      analysis.topHeavySteps.some((step) => step.label === "read_file: index.ts"),
+      `expected clean basename without trailing quote, got: ${analysis.topHeavySteps.map((s) => s.label).join(", ")}`,
+    );
+  });
+
+  it("unwraps JSON-quoted strings and truncated JSON strings without breaking shell quotes", () => {
+    assert.equal(unwrapToolArgString('"D:\\\\repo\\\\src\\\\app.ts"'), "D:\\repo\\src\\app.ts");
+    assert.equal(unwrapToolArgString('"git commit -m \\"fix: ok\\""'), 'git commit -m "fix: ok"');
+    assert.equal(
+      unwrapToolArgString('"git add a.ts; Write-Output \\"ok\\"; more…'),
+      'git add a.ts; Write-Output "ok"; more…',
+    );
+    assert.equal(
+      unwrapToolArgString('"C:\\Program Files\\nodejs\\node.exe" script.js'),
+      '"C:\\Program Files\\nodejs\\node.exe" script.js',
+    );
+    assert.equal(unwrapToolArgString("plain/path.ts"), "plain/path.ts");
   });
 });
 

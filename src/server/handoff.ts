@@ -18,7 +18,7 @@ import { REDACTED, SECRET_PATTERNS, sanitizeTitle } from "../shared/redact.ts";
 import type { HandoffMode, HandoffSummaryPayload, Language } from "../shared/types.ts";
 import { SCHEMA_VERSION } from "../shared/types.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
-import { MAX_ACTIVE_READ_BYTES } from "./transcript.ts";
+import { MAX_ACTIVE_READ_BYTES, unwrapToolArgString } from "./transcript.ts";
 
 /** Hard upper bound for the generated Markdown, in characters. */
 export const MAX_HANDOFF_CHARS = 12_000;
@@ -509,7 +509,7 @@ function resolvedContent(quote: RecordQuote, resolved: ReadonlyMap<string, strin
  * drive letters and usernames never leave the machine.
  */
 function displayPathFor(rawPath: string, workspaceDir: string | null): string | null {
-  const trimmed = rawPath.trim();
+  const trimmed = unwrapToolArgString(rawPath);
   if (trimmed.length === 0) return null;
   if (/[/\\]\.gemini(?:[/\\]|$)/i.test(trimmed)) return null;
   if (/skill\.md$/i.test(trimmed)) return null;
@@ -563,7 +563,7 @@ function commandArgument(args: RawRecord): string | null {
   for (const key of COMMAND_KEYS) {
     const value = args[key];
     if (typeof value !== "string") continue;
-    const command = collapseWhitespace(value);
+    const command = collapseWhitespace(unwrapToolArgString(value));
     if (command.length > 0) return command;
   }
   return null;
@@ -867,6 +867,29 @@ function trimToCap(markdown: string, cap: number): string {
   return cut.trimEnd();
 }
 
+/** Strips host prompt wrapper tags from `USER_INPUT` text. */
+function stripUserWrappers(value: string): string {
+  return value
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/gi, " ")
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?(?:<\/USER_SETTINGS_CHANGE>|$)/gi, " ")
+    .replace(/<\/?USER_REQUEST>/gi, " ");
+}
+
+/** Strips Antigravity's boilerplate compaction preamble so `## Goal` starts with substance. */
+function stripCheckpointBoilerplate(value: string): string {
+  if (!/^\s*#\s+Resuming from a compaction\b/i.test(value)) return value;
+
+  let cleaned = value.replace(
+    /^\s*#\s+Resuming from a compaction\b[\s\S]*?(?:This summary was generated at[^\n]*\n+|(?=\n#\s+))/i,
+    "",
+  );
+  cleaned = cleaned.replace(
+    /^\s*#\s+User Requests\s*(?:The following were user requests from the truncated conversation in chronological order:\s*)?/i,
+    "",
+  );
+  return cleaned.trim().length > 0 ? cleaned : value;
+}
+
 /** Collapses, redacts and truncates one free-form conversation quote. */
 function formatQuote(value: string, redaction: RedactionTally): string {
   const collapsed = collapseWhitespace(value);
@@ -958,11 +981,16 @@ export function buildHandoffSummary(input: HandoffInput): HandoffSummaryPayload 
   if (mode === "standard") {
     const goalRecord = conversation.latestCheckpoint ?? conversation.userInputs[0] ?? null;
     if (goalRecord !== null) {
-      goal = formatQuote(resolvedContent(goalRecord, resolved), redaction);
+      const rawGoal = resolvedContent(goalRecord, resolved);
+      const cleanedGoal =
+        goalRecord.type === "CHECKPOINT"
+          ? stripCheckpointBoilerplate(rawGoal)
+          : stripUserWrappers(rawGoal);
+      goal = formatQuote(cleanedGoal, redaction);
     }
     recentRequests = conversation.userInputs
       .slice(-MAX_RECENT_REQUESTS)
-      .map((quote) => formatQuote(resolvedContent(quote, resolved), redaction))
+      .map((quote) => formatQuote(stripUserWrappers(resolvedContent(quote, resolved)), redaction))
       .filter((text) => text.length > 0);
     if (conversation.latestAssistant !== null) {
       latestAssistant = formatQuote(conversation.latestAssistant, redaction);

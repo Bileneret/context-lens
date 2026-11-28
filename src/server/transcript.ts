@@ -606,12 +606,52 @@ function looksLikeFilePath(value: string): boolean {
   return path.extname(path.basename(value)).length > 0;
 }
 
+/**
+ * Unwraps tool-argument strings that Antigravity stores as JSON string
+ * literals inside `tool_calls[].args` (e.g. `"\"C:\\\\repo\\\\app.ts\""`).
+ * Also handles truncated JSON string literals whose closing quote was cut off,
+ * while leaving ordinary quoted shell commands (`"C:\bin\node.exe" app.js`) untouched.
+ */
+export function unwrapToolArgString(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !trimmed.startsWith('"')) return trimmed;
+
+  if (trimmed.length >= 2 && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {
+      return trimmed;
+    }
+    return trimmed;
+  }
+
+  // Truncated JSON string literal: only unwrap when there is no unescaped quote
+  // after index 0 (escaped `\"` quotes are valid inside a JSON string).
+  for (let index = 1; index < trimmed.length; index += 1) {
+    const ch = trimmed[index];
+    if (ch === "\\") {
+      index += 1;
+      continue;
+    }
+    if (ch === '"') return trimmed;
+  }
+
+  return trimmed
+    .slice(1)
+    .replace(/\\n/g, " ")
+    .replace(/\\r/g, "")
+    .replace(/\\t/g, " ")
+    .replace(/\\(["\\])/g, "$1")
+    .trim();
+}
+
 /** Normalizes one raw argument into a candidate workspace directory. */
 function workspaceCandidate(
   value: string,
   treatAsFile: boolean | "auto",
 ): string | null {
-  let resolved = value.trim();
+  let resolved = unwrapToolArgString(value);
   if (resolved.length === 0) return null;
   if (redactText(resolved) !== resolved) return null;
 
@@ -715,13 +755,39 @@ function hasWorkspaceMarker(directory: string): boolean {
   return WORKSPACE_MARKERS.some((marker) => existsSync(path.join(directory, marker)));
 }
 
+/** Walks up from `startDir` (at most six levels) to the nearest workspace marker root. */
+function findWorkspaceMarkerRoot(startDir: string): string | null {
+  try {
+    if (!statSync(startDir).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+
+  try {
+    let current = startDir;
+    for (let level = 0; level < 7; level += 1) {
+      if (hasWorkspaceMarker(current)) return current;
+      const parent = path.dirname(current);
+      // Stop before the filesystem root: it is never a workspace of its own.
+      if (samePath(parent, current) || samePath(parent, path.parse(parent).root)) break;
+      current = parent;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 /**
  * Best-effort workspace root from absolute directories seen in tool arguments.
  *
- * The dominant filesystem-root group wins, its longest common ancestor is
- * computed, and the result is walked up (at most six levels) until a workspace
- * marker is found. Never throws: any filesystem failure falls back to the plain
- * common ancestor, or `null`.
+ * The dominant filesystem-root group wins. When candidates resolve to existing
+ * workspace roots marked by `.git` / `package.json` / `GEMINI.md` / etc., the
+ * dominant marker root is chosen so a stray read outside the repo (such as a
+ * shared memory vault on the same drive) cannot drag the workspace up to a
+ * parent folder. Otherwise falls back to the common ancestor walked up to a
+ * marker, or the plain common ancestor when paths do not exist on disk.
  */
 function detectWorkspaceDir(candidates: readonly string[]): string | null {
   if (candidates.length === 0) return null;
@@ -741,29 +807,42 @@ function detectWorkspaceDir(candidates: readonly string[]): string | null {
   }
   if (best === null) return null;
 
+  const markerCounts = new Map<string, { dir: string; count: number; depth: number }>();
+  for (const dir of best) {
+    const markerRoot = findWorkspaceMarkerRoot(dir);
+    if (markerRoot === null) continue;
+    const key = process.platform === "win32" ? markerRoot.toLowerCase() : markerRoot;
+    const existing = markerCounts.get(key);
+    if (existing !== undefined) {
+      existing.count += 1;
+    } else {
+      markerCounts.set(key, {
+        dir: markerRoot,
+        count: 1,
+        depth: pathSegments(markerRoot).length,
+      });
+    }
+  }
+
+  if (markerCounts.size > 0) {
+    let winner: { dir: string; count: number; depth: number } | null = null;
+    for (const entry of markerCounts.values()) {
+      if (
+        winner === null ||
+        entry.count > winner.count ||
+        (entry.count === winner.count && entry.depth > winner.depth) ||
+        (entry.count === winner.count && entry.depth === winner.depth && entry.dir < winner.dir)
+      ) {
+        winner = entry;
+      }
+    }
+    if (winner !== null) return winner.dir;
+  }
+
   const shared = commonDirectory(best);
   if (shared === null) return null;
 
-  try {
-    if (!statSync(shared).isDirectory()) return shared;
-  } catch {
-    return shared;
-  }
-
-  try {
-    let current = shared;
-    for (let level = 0; level < 7; level += 1) {
-      if (hasWorkspaceMarker(current)) return current;
-      const parent = path.dirname(current);
-      // Stop before the filesystem root: it is never a workspace of its own.
-      if (samePath(parent, current) || samePath(parent, path.parse(parent).root)) break;
-      current = parent;
-    }
-  } catch {
-    return shared;
-  }
-
-  return shared;
+  return findWorkspaceMarkerRoot(shared) ?? shared;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -881,10 +960,22 @@ function sanitizedToolName(value: unknown): string {
 /** Extracts a display-only file basename from common tool argument keys. */
 function argumentBasename(args: unknown): string | null {
   if (!isRecord(args)) return null;
-  for (const key of ["file_path", "filePath", "path", "file", "uri"]) {
+  for (const key of [
+    "file_path",
+    "filePath",
+    "TargetFile",
+    "targetFile",
+    "path",
+    "Path",
+    "AbsolutePath",
+    "absolutePath",
+    "file",
+    "uri",
+  ]) {
     const value = str(args[key]);
     if (value === null) continue;
-    const normalized = value.replace(/^file:\/\/\/?/i, "").replace(/\\/g, "/").trim();
+    const unwrapped = unwrapToolArgString(value);
+    const normalized = unwrapped.replace(/^file:\/\/\/?/i, "").replace(/\\/g, "/").trim();
     if (normalized.length === 0) continue;
     const base = normalized.split("/").filter((part) => part.length > 0).pop();
     if (base && base.length > 0 && base.length <= 120) return base;

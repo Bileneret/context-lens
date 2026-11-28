@@ -1070,4 +1070,68 @@ describe("bounds and resilience", () => {
     assert.equal(payload.estimatedTokens, Math.ceil(payload.markdown.length / 4));
     assert.equal(payload.markdown.length <= MAX_HANDOFF_CHARS, true);
   });
+
+  it("unwraps JSON-quoted Antigravity tool args, user request wrappers, and compaction boilerplate", () => {
+    const dir = makeTempDir();
+    const workspaceDir = path.join(dir, "repo");
+    mkdirSync(path.join(workspaceDir, "src"), { recursive: true });
+    const fileInWorkspace = path.join(workspaceDir, "src", "handoff.ts");
+    const fileOutside = path.join(dir, "vault", "handoff.md");
+
+    const transcriptPath = writeTranscript(dir, [
+      userInput(
+        0,
+        "<USER_REQUEST>\nInitial task description\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-28T15:00:00+02:00.\n</ADDITIONAL_METADATA>",
+      ),
+      planner(1, "Done.", [
+        toolCall("edit_file", { Path: JSON.stringify(fileInWorkspace) }),
+        toolCall("read_file", { Path: JSON.stringify(fileOutside) }),
+        toolCall("run_command", { CommandLine: JSON.stringify('git status --porcelain && npm test') }),
+        toolCall("run_command", { CommandLine: '"git add a.ts; if ($LASTEXIT…' }),
+      ]),
+      checkpoint(
+        2,
+        [
+          "# Resuming from a compaction",
+          "",
+          "You are continuing work on the task described above, but you have lost access to the full conversation history, and need to resume work efficiently using the progress summary below:",
+          "",
+          "This summary was generated at 2026-11-28T12:36:19+02:00.",
+          "",
+          "# User Requests",
+          "The following were user requests from the truncated conversation in chronological order:",
+          "1. Release Context Lens v0.3.0 with handoff and What-If.",
+        ].join("\n"),
+      ),
+      userInput(
+        3,
+        "<USER_REQUEST>\nShip it after polishing\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-28T15:20:00+02:00.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nModel changed.\n</USER_SETTINGS_CHANGE>",
+      ),
+    ]);
+
+    const payload = buildHandoffSummary(
+      makeInput({ transcriptPath, detectedWorkspaceDir: workspaceDir }),
+    );
+
+    assert.deepEqual(sectionLines(payload.markdown, "## Files"), [
+      "- `src/handoff.ts` — edited",
+      "- `handoff.md` — read",
+    ]);
+    assert.deepEqual(sectionLines(payload.markdown, "## Commands"), [
+      "- `git status --porcelain && npm test`",
+      "- `git add a.ts; if ($LASTEXIT…`",
+    ]);
+    assert.equal(
+      sectionBody(payload.markdown, "## Goal"),
+      "1. Release Context Lens v0.3.0 with handoff and What-If.",
+    );
+    assert.deepEqual(sectionLines(payload.markdown, "## Recent requests"), [
+      "- Initial task description",
+      "- Ship it after polishing",
+    ]);
+    assert.equal(payload.markdown.includes("<USER_REQUEST>"), false);
+    assert.equal(payload.markdown.includes("<ADDITIONAL_METADATA>"), false);
+    assert.equal(payload.markdown.includes("<USER_SETTINGS_CHANGE>"), false);
+    assert.equal(payload.markdown.includes("Resuming from a compaction"), false);
+  });
 });
