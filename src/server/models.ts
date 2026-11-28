@@ -136,6 +136,8 @@ export type DualCapResolution = {
 function validLimit(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const limit = Math.floor(value);
+  // Astronomical values (1e25, 300-digit runs) would pin usedFraction near 0.
+  if (limit > Number.MAX_SAFE_INTEGER) return null;
   return limit >= 1 ? limit : null;
 }
 
