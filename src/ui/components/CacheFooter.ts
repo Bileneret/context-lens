@@ -33,6 +33,8 @@ export type CacheFooter = {
   element: HTMLElement;
   update(payload: ContextLensPayload, locale: Language): void;
   setDiagnosticsState(state: CacheDiagState): void;
+  /** Opens the cache-diagnostics drawer and scrolls the card into view. */
+  openDiagnostics(): void;
 };
 
 type Meter = {
@@ -395,5 +397,25 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
     renderDiag();
   }
 
-  return { element, update, setDiagnosticsState };
+  /**
+   * Opens the drawer on behalf of another part of the view (for example a
+   * "why did the cache drop" affordance elsewhere on the card). It is safe to
+   * call while the drawer is already open: the flag is set to the same value,
+   * and the sync/render pair only re-asserts the current state.
+   */
+  function openDiagnostics(): void {
+    diagOpen = true;
+    syncExpanded();
+    renderDiag();
+    // The owner treats this as a lazy request and drops stale responses by
+    // sequence number, so repeating it while the drawer is open stays safe.
+    options.onInspectCache?.(true);
+    // The card can sit outside the viewport when the caller acts from a
+    // different panel; guard the method so non-DOM test doubles still work.
+    if (typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  return { element, update, setDiagnosticsState, openDiagnostics };
 }

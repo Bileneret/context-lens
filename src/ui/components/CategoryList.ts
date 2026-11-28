@@ -40,6 +40,8 @@ export type CategoryList = {
   update(payload: ContextLensPayload, locale: Language): void;
   /** Replaces the drawer contents of the pinned category (no-op when unpinned). */
   setDrilldownState(state: DrilldownState): void;
+  /** Pins and expands one category, as if the user clicked its row. */
+  openCategory(id: CategoryId): void;
 };
 
 export type CategoryListOptions = {
@@ -365,5 +367,27 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     renderDrilldowns();
   }
 
-  return { element, heavyElement: heavyDetails, update, setDrilldownState };
+  /**
+   * Pins `id` and replays the click path so external triggers (the bar, a host
+   * command) open the same drawer the row button would. The `onInspectCategory`
+   * call is what starts the lazy fetch in `main.ts`, so it follows the repaint.
+   */
+  function openCategory(id: CategoryId): void {
+    const index = CATEGORY_IDS.indexOf(id);
+    if (index === -1) return;
+
+    pinned = id;
+    applyHighlight();
+    renderDrilldowns();
+    options.onInspectCategory?.(id);
+
+    // Hosts may have no layout yet and test doubles may expose only a partial
+    // element; scrolling is a nicety, so a missing implementation is not fatal.
+    const row = rows[index];
+    if (row && typeof row.item.scrollIntoView === "function") {
+      row.item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  return { element, heavyElement: heavyDetails, update, setDrilldownState, openCategory };
 }

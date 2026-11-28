@@ -31,17 +31,30 @@ import {
   type CategoryDrilldownPayload,
   type CategoryId,
   type ContextLensPayload,
+  type DiagnosticInfoPayload,
+  type HandoffMode,
+  type HandoffSummaryPayload,
   type Language,
   type LensSettingsPatch,
+  type WhatIfCatalogPayload,
 } from "../shared/types.ts";
+import { createAlertStrip } from "./components/AlertStrip.ts";
 import { createCacheFooter } from "./components/CacheFooter.ts";
 import { createCategoryList } from "./components/CategoryList.ts";
 import { createContextHeader, type ScaleMode } from "./components/ContextHeader.ts";
 import { createControlsBar } from "./components/ControlsBar.ts";
+import { createHandoffPanel } from "./components/HandoffPanel.ts";
 import { createSparklineCard } from "./components/SparklineCard.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
-import { setHidden, setText } from "./components/dom.ts";
-import { formatContextSummaryText, formatRelativeTime, isInlineSurface, t } from "./i18n.ts";
+import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
+import { el, setHidden, setText } from "./components/dom.ts";
+import {
+  buildAiHandoffPrompt,
+  formatContextSummaryText,
+  formatRelativeTime,
+  isInlineSurface,
+  t,
+} from "./i18n.ts";
 
 const APP_VERSION = "0.2.0";
 
@@ -69,6 +82,15 @@ const state: ViewState = {
   paused: false,
 };
 
+/**
+ * Locale the What-If panel was last localised with.
+ *
+ * Its rows are rebuilt on every render, so re-labelling on every poll would
+ * throw away focus and scroll position inside the open simulator; only a real
+ * language switch needs to reach it.
+ */
+let whatIfLocale: Language = "en";
+
 /* -------------------------------------------------------------------------- */
 /* DOM slots                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -84,6 +106,24 @@ const banner = requireElement("banner");
 const footer = requireElement("footer");
 const primaryColumn = requireElement("primary-column");
 const secondaryColumn = requireElement("secondary-column");
+
+/**
+ * Footer contents: the timestamp/cadence line and the 1-click diagnostic dump.
+ *
+ * They are built once and only re-labelled, because `updateFooter()` runs on
+ * every poll and replacing the button would drop focus and any click in flight.
+ */
+const footerText = el("span", { className: "lens-footer__text" });
+const diagButton = el("button", {
+  className: "lens-footer__diag",
+  attrs: { type: "button" },
+});
+setHidden(diagButton, true);
+diagButton.addEventListener("click", () => {
+  // Explicit gesture only: the anonymized dump is never fetched in the background.
+  void copyDiagnosticInfo();
+});
+footer.append(footerText, diagButton);
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
@@ -130,6 +170,36 @@ function isCacheDiagnostics(value: unknown): value is CacheDiagnosticsPayload {
   );
 }
 
+function isHandoffSummary(value: unknown): value is HandoffSummaryPayload {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === SCHEMA_VERSION &&
+    (value.mode === "standard" || value.mode === "structural") &&
+    typeof value.markdown === "string"
+  );
+}
+
+function isWhatIfCatalog(value: unknown): value is WhatIfCatalogPayload {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === SCHEMA_VERSION &&
+    value.kind === "what_if" &&
+    Array.isArray(value.plugins) &&
+    Array.isArray(value.mcpServers) &&
+    Array.isArray(value.skills) &&
+    Array.isArray(value.metaFiles)
+  );
+}
+
+function isDiagnosticInfo(value: unknown): value is DiagnosticInfoPayload {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === SCHEMA_VERSION &&
+    value.kind === "env" &&
+    typeof value.text === "string"
+  );
+}
+
 function showBanner(text: string): void {
   setText(banner, text);
   setHidden(banner, false);
@@ -168,6 +238,11 @@ function applyHostContext(context: unknown): void {
 let canRefresh = false;
 /** Host accepts `ui/update-model-context`; absent in the `global` surface. */
 let canAttach = false;
+/**
+ * Host accepts `ui/message`; gates "Start new chat" and "Ask chat for AI
+ * summary". Optional in the protocol, so both buttons stay hidden without it.
+ */
+let canSendMessage = false;
 
 /** Conversation the user picked in the selector (disables auto-follow). */
 let selectedConversationId: string | null = null;
@@ -222,9 +297,14 @@ function schedulePoll(delayMs: number): void {
 }
 
 function updateFooter(): void {
+  // The diagnostic button needs a proxying host and is pointless on the frozen
+  // inline card, so it follows the same gates as the rest of the panel chrome.
+  setText(diagButton, t(state.locale, "footer.copyDiag"));
+  setHidden(diagButton, inlineSurface || !canRefresh);
+
   const payload = state.payload;
   if (payload === null) {
-    setText(footer, "");
+    setText(footerText, "");
     return;
   }
 
@@ -244,7 +324,7 @@ function updateFooter(): void {
 
   parts.push(`v${APP_VERSION}`);
 
-  setText(footer, parts.join(" · "));
+  setText(footerText, parts.join(" · "));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -286,11 +366,57 @@ const cache = createCacheFooter({
   },
 });
 
+const handoffPanel = createHandoffPanel({
+  onClose: () => closeHandoffPanel(),
+  onModeChange: (mode) => {
+    handoffMode = mode;
+    void requestHandoff();
+  },
+  onCopy: (markdown) => {
+    void copyHandoff(markdown);
+  },
+  onStartNewChat: (markdown) => {
+    void startHandoffChat(markdown);
+  },
+  onAskAiSummary: () => {
+    void askAiForSummary();
+  },
+});
+
+const whatIfPanel = createWhatIfPanel({
+  onClose: () => closeWhatIfPanel(),
+  onCopyText: (text, notice) => {
+    void copyTextWithNotice(text, notice);
+  },
+  onOpenFile: (fileUri) => {
+    void openLocalFile(fileUri);
+  },
+});
+
+const alertStrip = createAlertStrip({
+  onAction: (action) => {
+    switch (action) {
+      case "handoff":
+        openHandoffPanel();
+        return;
+      case "cache_diag":
+        // The footer owns the drawer and requests its data through the callback.
+        cache.openDiagnostics();
+        return;
+      case "inspect_messages":
+        categories.openCategory("messages");
+        return;
+    }
+  },
+});
+
 const controls = createControlsBar({
   onSelectConversation: (conversationId) => {
     selectedConversationId = conversationId;
     currentRevision = null;
     backoffMs = POLL_START_MS;
+    // A handoff describes one conversation: never leave the previous one on screen.
+    closeHandoffPanel();
     void poll({ force: true });
   },
   onTogglePin: () => {
@@ -312,15 +438,30 @@ const controls = createControlsBar({
   onSaveSettings: (patch) => {
     void saveSettings(patch);
   },
+  onToggleHandoff: () => {
+    if (handoffPanel.isOpen()) closeHandoffPanel();
+    else openHandoffPanel();
+  },
+  onToggleWhatIf: () => {
+    if (whatIfPanel.isOpen()) closeWhatIfPanel();
+    else openWhatIfPanel();
+  },
 });
 
 primaryColumn.append(
   header.element,
+  alertStrip.element,
   bar.element,
   sparkline.element,
   categories.element,
 );
-secondaryColumn.append(cache.element, categories.heavyElement, controls.element);
+secondaryColumn.append(
+  cache.element,
+  categories.heavyElement,
+  controls.element,
+  handoffPanel.element,
+  whatIfPanel.element,
+);
 
 function syncControls(): void {
   const payload = state.payload;
@@ -332,6 +473,8 @@ function syncControls(): void {
     canAttach,
     busy,
     restartRequired,
+    handoffOpen: handoffPanel.isOpen(),
+    whatIfOpen: whatIfPanel.isOpen(),
   });
 }
 
@@ -346,10 +489,20 @@ function render(): void {
   if (payload === null) return;
 
   header.update(payload, state.locale, { scale: state.scale });
+  // The strip is fed the server's snapshot: the view never re-evaluates thresholds.
+  alertStrip.update(payload.alerts, state.locale);
   bar.update(payload, state.locale, { scale: state.scale, view: state.view });
   sparkline.update(payload, state.locale, state.scale);
   categories.update(payload, state.locale);
   cache.update(payload, state.locale);
+  handoffPanel.updateContext(state.locale, {
+    canSendMessage,
+    usedFraction: payload.usedFraction,
+  });
+  if (whatIfLocale !== state.locale) {
+    whatIfLocale = state.locale;
+    whatIfPanel.updateLocale(state.locale);
+  }
   syncControls();
   updateFooter();
 }
@@ -417,6 +570,9 @@ function applyPayload(raw: unknown): boolean {
   ) {
     if (openCategoryId !== null) void inspectCategory(openCategoryId);
     if (cacheDiagOpen) void inspectCache(true);
+    // What-If is catalog-only (no conversation text); a changed config or chat
+    // makes the open simulation stale, so it is re-fetched lazily.
+    if (whatIfPanel.isOpen()) void inspectWhatIf();
   }
 
   return true;
@@ -700,6 +856,284 @@ async function inspectCache(open: boolean): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Handoff ("fake compact")                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** Extraction mode the next `build_handoff_summary` call asks for. */
+let handoffMode: HandoffMode = "standard";
+/** Bumped per request so a reply for an older mode or chat is discarded. */
+let handoffReqSeq = 0;
+
+/** Scrolls a panel into view when the host allows it; never fatal. */
+function scrollIntoViewSafe(node: HTMLElement): void {
+  if (typeof node.scrollIntoView !== "function") return;
+  node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+/**
+ * Opens the panel and asks for a fresh summary.
+ *
+ * This is the only entry point that calls `build_handoff_summary`, so the
+ * redacted extract is strictly on demand: it never runs in the background poll
+ * and never runs while the inline card is a frozen snapshot.
+ */
+function openHandoffPanel(): void {
+  if (inlineSurface) return;
+  handoffPanel.setOpen(true);
+  syncControls();
+  void requestHandoff();
+  scrollIntoViewSafe(handoffPanel.element);
+}
+
+function closeHandoffPanel(): void {
+  // Invalidate a reply in flight: it belongs to a panel that is now closed.
+  handoffReqSeq += 1;
+  handoffPanel.setOpen(false);
+  handoffPanel.setState({ status: "idle" });
+  syncControls();
+}
+
+async function requestHandoff(): Promise<void> {
+  handoffReqSeq += 1;
+  const seq = handoffReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    handoffPanel.setState({ status: "error", mode: handoffMode });
+    return;
+  }
+
+  const mode = handoffMode;
+  handoffPanel.setState({ status: "loading", mode });
+
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "build_handoff_summary",
+      arguments: {
+        mode,
+        locale: state.locale,
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    // A newer mode switch, a chat switch or a closed panel wins over this reply.
+    if (seq !== handoffReqSeq) return;
+
+    if (result.isError || !isHandoffSummary(result.structuredContent)) {
+      handoffPanel.setState({ status: "error", mode });
+      return;
+    }
+
+    handoffPanel.setState({ status: "ready", payload: result.structuredContent });
+  } catch {
+    if (seq === handoffReqSeq) handoffPanel.setState({ status: "error", mode });
+  }
+}
+
+async function copyHandoff(markdown: string): Promise<void> {
+  if (await writeClipboard(markdown)) {
+    controls.showFallbackText(null);
+    controls.showNotice(t(state.locale, "handoff.copied"));
+    return;
+  }
+
+  // Everything was blocked: leave the text selected for a manual copy.
+  controls.showNotice(t(state.locale, "handoff.copyFailed"));
+  controls.showFallbackText(markdown);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Host chat bridge                                                           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `app.sendMessage` is typed to the plain `ui/message` params, but Antigravity
+ * reads an extra `_meta` entry to decide whether the text opens a new chat. One
+ * narrow helper keeps that cast in a single place.
+ */
+type ChatSendParams = {
+  role: "user";
+  content: Array<{ type: "text"; text: string }>;
+  _meta?: Record<string, unknown>;
+};
+
+type ChatSendResult = { isError?: boolean };
+
+function sendChatMessage(params: ChatSendParams): Promise<ChatSendResult> {
+  const send = app.sendMessage.bind(app) as unknown as (
+    input: ChatSendParams,
+  ) => Promise<ChatSendResult>;
+  return send(params);
+}
+
+async function startHandoffChat(markdown: string): Promise<void> {
+  // Strict capability gate: the `global` surface cannot post messages.
+  if (!canSendMessage) return;
+
+  try {
+    const result = await sendChatMessage({
+      role: "user",
+      content: [{ type: "text", text: markdown }],
+      _meta: { "com.google.antigravity/message": { target: "new" } },
+    });
+    if (result.isError !== true) {
+      controls.showNotice(t(state.locale, "handoff.newChatSent"));
+      return;
+    }
+  } catch {
+    // An unsupported host is not a user-facing failure: fall back to copying.
+  }
+
+  if (await writeClipboard(markdown)) {
+    controls.showNotice(t(state.locale, "handoff.newChatFallback"));
+    return;
+  }
+
+  controls.showNotice(t(state.locale, "handoff.copyFailed"));
+  controls.showFallbackText(markdown);
+}
+
+async function askAiForSummary(): Promise<void> {
+  if (!canSendMessage) return;
+
+  const payload = state.payload;
+
+  // Optional: window stats let the model judge how much room is left, but a
+  // host without `updateModelContext` must still receive the request.
+  if (canAttach && payload !== null) {
+    try {
+      await app.updateModelContext({
+        content: [
+          { type: "text", text: formatContextSummaryText(payload, state.locale) },
+        ],
+      });
+    } catch {
+      // The prompt alone still carries the instruction.
+    }
+  }
+
+  try {
+    const result = await sendChatMessage({
+      role: "user",
+      content: [{ type: "text", text: buildAiHandoffPrompt(payload, state.locale) }],
+    });
+    controls.showNotice(
+      t(
+        state.locale,
+        result.isError === true ? "handoff.aiSummaryFailed" : "handoff.aiSummarySent",
+      ),
+    );
+  } catch {
+    controls.showNotice(t(state.locale, "handoff.aiSummaryFailed"));
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* What-If catalog                                                            */
+/* -------------------------------------------------------------------------- */
+
+let whatIfReqSeq = 0;
+
+function openWhatIfPanel(): void {
+  if (inlineSurface) return;
+  whatIfPanel.setOpen(true);
+  syncControls();
+  void inspectWhatIf();
+  scrollIntoViewSafe(whatIfPanel.element);
+}
+
+function closeWhatIfPanel(): void {
+  whatIfReqSeq += 1;
+  whatIfPanel.setOpen(false);
+  whatIfPanel.setState({ status: "idle" });
+  syncControls();
+}
+
+async function inspectWhatIf(): Promise<void> {
+  whatIfReqSeq += 1;
+  const seq = whatIfReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    whatIfPanel.setState({ status: "error" });
+    return;
+  }
+
+  whatIfPanel.setState({ status: "loading" });
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: "what_if",
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (seq !== whatIfReqSeq || !whatIfPanel.isOpen()) return;
+
+    if (result.isError || !isWhatIfCatalog(result.structuredContent)) {
+      whatIfPanel.setState({ status: "error" });
+      return;
+    }
+
+    whatIfPanel.setState({ status: "ready", catalog: result.structuredContent });
+  } catch {
+    if (seq === whatIfReqSeq) whatIfPanel.setState({ status: "error" });
+  }
+}
+
+async function copyTextWithNotice(text: string, notice: string): Promise<void> {
+  if (await writeClipboard(text)) {
+    controls.showFallbackText(null);
+    controls.showNotice(notice);
+    return;
+  }
+
+  controls.showNotice(t(state.locale, "controls.copyFailed"));
+  controls.showFallbackText(text);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Anonymized diagnostic dump                                                 */
+/* -------------------------------------------------------------------------- */
+
+async function copyDiagnosticInfo(): Promise<void> {
+  if (inlineSurface || !canRefresh) return;
+
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: "env",
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (result.isError || !isDiagnosticInfo(result.structuredContent)) {
+      controls.showNotice(t(state.locale, "footer.diagFailed"));
+      return;
+    }
+
+    // `text` is preformatted and anonymized on the server: copy it verbatim.
+    const { text } = result.structuredContent;
+    if (await writeClipboard(text)) {
+      controls.showFallbackText(null);
+      controls.showNotice(t(state.locale, "footer.diagCopied"));
+      return;
+    }
+
+    controls.showNotice(t(state.locale, "footer.diagFailed"));
+    controls.showFallbackText(text);
+  } catch {
+    controls.showNotice(t(state.locale, "footer.diagFailed"));
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Opening local files                                                        */
 /* -------------------------------------------------------------------------- */
 
@@ -831,6 +1265,7 @@ async function start(): Promise<void> {
     const capabilities = app.getHostCapabilities();
     canRefresh = Boolean(capabilities?.serverTools);
     canAttach = Boolean(capabilities?.updateModelContext);
+    canSendMessage = Boolean(capabilities?.message);
 
     setText(connectionStatus, t(state.locale, "status.connected"));
     syncControls();

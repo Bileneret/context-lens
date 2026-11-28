@@ -12,7 +12,11 @@
  * to the exact token count plus a note.
  */
 
-import type { ContextLensPayload, Language } from "../../shared/types.ts";
+import type {
+  ContextAlertSeverity,
+  ContextLensPayload,
+  Language,
+} from "../../shared/types.ts";
 import {
   accuracyBadge,
   DASH,
@@ -51,15 +55,38 @@ export function canSwitchScale(payload: ContextLensPayload): boolean {
   );
 }
 
+/**
+ * Ranks alert severities so a single pill can represent many alerts: the tone
+ * always follows the most urgent one present. Kept exhaustive over
+ * {@link ContextAlertSeverity} so a new severity cannot silently rank lowest.
+ */
+function severityRank(severity: ContextAlertSeverity): number {
+  switch (severity) {
+    case "info":
+      return 0;
+    case "warn":
+      return 1;
+    case "danger":
+      return 2;
+  }
+}
+
 export function createContextHeader(options: ContextHeaderOptions): ContextHeader {
   const title = el("h2", { className: "lens-header__title" });
   const modelBadge = el("span", { className: "lens-badge lens-badge--neutral" });
   const accuracy = el("span", { className: "lens-badge lens-badge--muted" });
+  // Aggregate hint kept next to the identity badges; hidden until the snapshot
+  // carries at least one alert, so quiet sessions stay visually unchanged.
+  const alertPill = el("span", { className: "lens-header__alert" });
+  setHidden(alertPill, true);
   const identity = el("div", {
     className: "lens-header__identity",
     children: [
       title,
-      el("p", { className: "lens-header__badges", children: [modelBadge, accuracy] }),
+      el("p", {
+        className: "lens-header__badges",
+        children: [modelBadge, accuracy, alertPill],
+      }),
     ],
   });
 
@@ -142,6 +169,27 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
     const badge = accuracyBadge(locale, payload);
     setText(accuracy, badge.label);
     accuracy.className = `lens-badge lens-badge--${badge.tone}`;
+
+    const alerts = payload.alerts ?? [];
+    if (alerts.length === 0) {
+      setHidden(alertPill, true);
+      setText(alertPill, "");
+      alertPill.removeAttribute("title");
+      alertPill.removeAttribute("aria-label");
+    } else {
+      // One compact pill stands in for every alert: the tone carries the worst
+      // severity, the text just the count, and the tooltip the full wording.
+      let tone: ContextAlertSeverity = alerts[0].severity;
+      for (const alert of alerts) {
+        if (severityRank(alert.severity) > severityRank(tone)) tone = alert.severity;
+      }
+      alertPill.className = `lens-header__alert lens-header__alert--${tone}`;
+      setText(alertPill, `! ${alerts.length}`);
+      const tooltip = t(locale, "alerts.badgeTooltip", { count: alerts.length });
+      alertPill.setAttribute("title", tooltip);
+      alertPill.setAttribute("aria-label", tooltip);
+      setHidden(alertPill, false);
+    }
 
     const denominator = scaleLimit(payload, activeScale);
     const total = payload.totalPromptTokens;

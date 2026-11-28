@@ -11,11 +11,12 @@
  * is not a positive integer before calling back.
  */
 
-import type {
-  ContextLensPayload,
-  Language,
-  LensSettingsPatch,
-  SurfaceSettings,
+import {
+  DEFAULT_ALERT_SETTINGS,
+  type ContextLensPayload,
+  type Language,
+  type LensSettingsPatch,
+  type SurfaceSettings,
 } from "../../shared/types.ts";
 import { DASH, t } from "../i18n.ts";
 import { el, setHidden, setPressed, setText } from "./dom.ts";
@@ -33,6 +34,10 @@ export type ControlsBarView = {
   busy: boolean;
   /** The last save changed a surface, so a server restart is required. */
   restartRequired: boolean;
+  /** The Handoff panel is currently open. */
+  handoffOpen?: boolean;
+  /** The What-If panel is currently open. */
+  whatIfOpen?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -44,6 +49,10 @@ export type ControlsBarOptions = {
   onCopy: () => void;
   onAttach: () => void;
   onSaveSettings: (patch: LensSettingsPatch) => void;
+  /** Toggles the Handoff panel. */
+  onToggleHandoff?: () => void;
+  /** Toggles the What-If optimizer panel. */
+  onToggleWhatIf?: () => void;
 };
 
 export type ControlsBar = {
@@ -86,6 +95,19 @@ function createButton(label: string, extraClass = ""): HTMLButtonElement {
   });
 }
 
+/**
+ * Parses a non-negative integer for the alert thresholds.
+ *
+ * Separate from {@link readPositiveInteger} because these fields legitimately
+ * accept `0` ("disabled") and reserve range checks for the caller.
+ */
+function readIntegerField(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
 export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   /* ---------------------------------------------------------------- actions */
 
@@ -111,6 +133,14 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const attachButton = createButton("");
   setHidden(attachButton, true);
   attachButton.addEventListener("click", () => options.onAttach());
+
+  // Panel toggles are wired once here (not in `update()`) so a re-render never
+  // stacks duplicate listeners; only their labels and pressed state move.
+  const handoffButton = createButton("", "lens-button--ghost");
+  handoffButton.addEventListener("click", () => options.onToggleHandoff?.());
+
+  const whatIfButton = createButton("", "lens-button--ghost");
+  whatIfButton.addEventListener("click", () => options.onToggleWhatIf?.());
 
   const notice = el("p", {
     className: "lens-controls__notice",
@@ -139,7 +169,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   const actionsRow = el("div", {
     className: "lens-controls__actions",
-    children: [refreshButton, pauseButton, copyButton, attachButton],
+    children: [refreshButton, pauseButton, copyButton, attachButton, handoffButton, whatIfButton],
   });
 
   /* --------------------------------------------------------------- settings */
@@ -293,6 +323,123 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     ],
   });
 
+  /* Alerts ---------------------------------------------------------------- */
+
+  // Every node is declared up front so `update()` can relabel it on a locale
+  // switch without rebuilding the drawer (and losing focus or an open dropdown).
+  const alertsLegend = el("legend", { className: "lens-settings__legend" });
+
+  const alertsEnabledInput = el("input", { attrs: { type: "checkbox" } });
+  const alertsEnabledText = el("span", { className: "lens-check__text" });
+  alertsEnabledInput.addEventListener("change", () => {
+    options.onSaveSettings({ alerts: { enabled: alertsEnabledInput.checked } });
+  });
+
+  const alertsTier200kInput = el("input", { attrs: { type: "checkbox" } });
+  const alertsTier200kText = el("span", { className: "lens-check__text" });
+  alertsTier200kInput.addEventListener("change", () => {
+    options.onSaveSettings({ alerts: { tier200kWarn: alertsTier200kInput.checked } });
+  });
+
+  /** One labelled numeric threshold inside the alerts grid. */
+  function createAlertField(
+    attrs: Record<string, string>,
+  ): { label: HTMLElement; input: HTMLInputElement; text: HTMLElement } {
+    const input = el("input", {
+      className: "lens-input",
+      attrs: { type: "number", inputmode: "numeric", ...attrs },
+    });
+    const text = el("span", { className: "lens-settings__alert-label" });
+    const label = el("label", {
+      className: "lens-settings__alert-field",
+      children: [text, input],
+    });
+    return { label, input, text };
+  }
+
+  const alertsCompaction = createAlertField({ min: "50", max: "98", step: "1" });
+  const alertsHeavyStep = createAlertField({ min: "0", step: "1000" });
+  const alertsBrokenCache = createAlertField({ min: "0", max: "95", step: "1" });
+  const alertsFields = [alertsCompaction, alertsHeavyStep, alertsBrokenCache];
+
+  const alertsApply = createButton("");
+  const alertsError = el("p", { className: "lens-settings__error" });
+  setHidden(alertsError, true);
+
+  alertsApply.addEventListener("click", () => {
+    const compactionWarnPercent = readIntegerField(alertsCompaction.input.value);
+    const heavyStepTokens = readIntegerField(alertsHeavyStep.input.value);
+    const brokenCacheHitPercent = readIntegerField(alertsBrokenCache.input.value);
+
+    // Each field carries its own bounds; a `null` result already means "not an
+    // integer", so the range check can be written as one inclusive comparison.
+    const compactionOk =
+      compactionWarnPercent !== null &&
+      compactionWarnPercent >= 50 &&
+      compactionWarnPercent <= 98;
+    const heavyStepOk =
+      heavyStepTokens !== null && heavyStepTokens >= 0 && heavyStepTokens <= 10_000_000;
+    const brokenCacheOk =
+      brokenCacheHitPercent !== null &&
+      brokenCacheHitPercent >= 0 &&
+      brokenCacheHitPercent <= 95;
+
+    const validity = [
+      { input: alertsCompaction.input, ok: compactionOk },
+      { input: alertsHeavyStep.input, ok: heavyStepOk },
+      { input: alertsBrokenCache.input, ok: brokenCacheOk },
+    ];
+
+    let allValid = true;
+    for (const entry of validity) {
+      if (entry.ok) {
+        entry.input.removeAttribute("aria-invalid");
+      } else {
+        entry.input.setAttribute("aria-invalid", "true");
+        allValid = false;
+      }
+    }
+
+    if (!allValid) {
+      setHidden(alertsError, false);
+      return;
+    }
+    setHidden(alertsError, true);
+    // TypeScript does not narrow the tuple through the loop above, so the
+    // nullable values are re-checked once before they reach the patch.
+    if (
+      compactionWarnPercent === null ||
+      heavyStepTokens === null ||
+      brokenCacheHitPercent === null
+    ) {
+      return;
+    }
+    options.onSaveSettings({
+      alerts: { compactionWarnPercent, heavyStepTokens, brokenCacheHitPercent },
+    });
+  });
+
+  const alertsGroup = el("fieldset", {
+    className: "lens-settings__group",
+    children: [
+      alertsLegend,
+      el("label", {
+        className: "lens-check",
+        children: [alertsEnabledInput, alertsEnabledText],
+      }),
+      el("label", {
+        className: "lens-check",
+        children: [alertsTier200kInput, alertsTier200kText],
+      }),
+      el("div", {
+        className: "lens-settings__alerts-grid",
+        children: alertsFields.map((field) => field.label),
+      }),
+      el("div", { className: "lens-settings__inline", children: [alertsApply] }),
+      alertsError,
+    ],
+  });
+
   const settingsSummary = el("summary", { className: "lens-settings__summary" });
   const settings = el("details", {
     className: "lens-settings",
@@ -307,6 +454,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
           conversationLimit.group,
           modelLimit.group,
           eagerGroup,
+          alertsGroup,
         ],
       }),
     ],
@@ -434,6 +582,22 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setHidden(attachButton, !view.canAttach);
     attachButton.disabled = payload.conversation === null;
 
+    // Panel toggles exist only where polling works, because both panels are
+    // built from the same host round-trips as Refresh.
+    const handoffOpen = Boolean(view.handoffOpen);
+    setText(handoffButton, t(locale, "controls.handoff"));
+    setPressed(handoffButton, handoffOpen);
+    handoffButton.setAttribute("aria-expanded", handoffOpen ? "true" : "false");
+    handoffButton.disabled = payload.conversation === null;
+    setHidden(handoffButton, !view.canRefresh);
+
+    // What-If reads a config-scoped catalog, so it stays usable without a chat.
+    const whatIfOpen = Boolean(view.whatIfOpen);
+    setText(whatIfButton, t(locale, "controls.whatIf"));
+    setPressed(whatIfButton, whatIfOpen);
+    whatIfButton.setAttribute("aria-expanded", whatIfOpen ? "true" : "false");
+    setHidden(whatIfButton, !view.canRefresh);
+
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));
     setPressed(languageEn, locale === "en");
@@ -491,6 +655,29 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setText(eagerApply, t(locale, "controls.apply"));
     setText(eagerHint, t(locale, "controls.eagerHint"));
     setValueWhenIdle(eagerInput, payload.settings.eagerMcpServers.join(", "));
+
+    // `alerts` is optional in the payload only for backwards compatibility;
+    // the defaults keep the drawer honest when an older server omits it.
+    const alerts = payload.settings.alerts ?? DEFAULT_ALERT_SETTINGS;
+    setText(alertsLegend, t(locale, "controls.alertsTitle"));
+    setText(alertsEnabledText, t(locale, "controls.alertsEnabled"));
+    setText(alertsTier200kText, t(locale, "controls.alertsTier200k"));
+    setText(alertsCompaction.text, t(locale, "controls.alertsCompactionPercent"));
+    setText(alertsHeavyStep.text, t(locale, "controls.alertsHeavyStepTokens"));
+    setText(alertsBrokenCache.text, t(locale, "controls.alertsBrokenCachePercent"));
+    setText(alertsApply, t(locale, "controls.apply"));
+    setText(alertsError, t(locale, "controls.alertsInvalid"));
+
+    alertsEnabledInput.checked = alerts.enabled;
+    alertsTier200kInput.checked = alerts.tier200kWarn;
+    setValueWhenIdle(alertsCompaction.input, String(alerts.compactionWarnPercent));
+    setValueWhenIdle(alertsHeavyStep.input, String(alerts.heavyStepTokens));
+    setValueWhenIdle(alertsBrokenCache.input, String(alerts.brokenCacheHitPercent));
+
+    // Only the threshold fields depend on the master switch; the two checkboxes
+    // stay live so alerts can be switched back on.
+    for (const field of alertsFields) field.input.disabled = !alerts.enabled;
+    alertsApply.disabled = !alerts.enabled;
   }
 
   let noticeTimer: number | null = null;
