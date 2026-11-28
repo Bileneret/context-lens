@@ -202,6 +202,7 @@ describe("discoverConversations", () => {
     // A case-insensitive volume (fsutil refused) merges the two ids into one.
     if (readdirSync(paths.brainDir).length !== 2) {
       t.skip("case-sensitive directories are unavailable on this volume");
+      return;
     }
 
     const entries = discoverConversations(paths);
