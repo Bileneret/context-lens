@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -232,5 +232,249 @@ describe("scanConfig", () => {
     assert.equal(result.mcpTokens, 0);
     assert.equal(result.configFingerprint, "");
     assert.equal(result.maxConfigMtimeMs, 0);
+  });
+});
+
+describe("scanConfig metaFiles (global drill-down)", () => {
+  it("itemizes global instruction files with absolute paths and exact sizes", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    const result = scanConfig(paths, makeSettings());
+
+    // `rules/ignored.txt` is not Markdown and must never appear.
+    assert.deepEqual(
+      result.metaFiles.map((file) => file.label),
+      ["GEMINI.md", "AGENTS.md", "rules/style.md"],
+    );
+
+    const expectedFiles = [
+      { label: "GEMINI.md", file: paths.globalGeminiMdPath },
+      { label: "AGENTS.md", file: path.join(paths.configDir, "AGENTS.md") },
+      { label: "rules/style.md", file: path.join(paths.globalRulesDir, "style.md") },
+    ];
+
+    expectedFiles.forEach((expectedFile, index) => {
+      const row = result.metaFiles[index];
+      assert.ok(row);
+      assert.equal(row.label, expectedFile.label);
+      assert.equal(row.scope, "global");
+      assert.equal(path.isAbsolute(row.path), true);
+      assert.equal(row.path, path.resolve(expectedFile.file));
+
+      const text = readFileSync(expectedFile.file, "utf8");
+      assert.equal(row.chars, text.length);
+      assert.equal(row.tokens, Math.ceil(text.length / 4));
+    });
+
+    const globalChars = result.metaFiles
+      .filter((file) => file.scope === "global")
+      .reduce((sum, file) => sum + file.chars, 0);
+    assert.equal(result.metaContextChars, globalChars);
+  });
+});
+
+describe("scanConfig skills (drill-down)", () => {
+  it("itemizes the skill index, not the full skill bodies", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    const result = scanConfig(paths, makeSettings());
+
+    // Entry chars = name + description + the 4-char index overhead.
+    const expectedChars = new Map<string, number>([
+      ["alpha-skill", "alpha-skill".length + "Alpha description on two lines".length + 4],
+      ["beta", "beta".length + 4],
+      ["gamma-skill", "gamma-skill".length + "Gamma description".length + 4],
+      ["delta-skill", "delta-skill".length + "Delta".length + 4],
+    ]);
+    const expectedSources = new Map<string, string>([
+      ["alpha-skill", "builtin"],
+      ["beta", "builtin"],
+      ["gamma-skill", "global"],
+      ["delta-skill", "plugin-on"],
+    ]);
+
+    assert.equal(result.skillCount, 4);
+    assert.equal(result.skills.length, 4);
+    assert.deepEqual(
+      result.skills.map((skill) => skill.name).sort(),
+      [...expectedChars.keys()].sort(),
+    );
+
+    // epsilon-skill belongs to the disabled plugin-off and must be absent.
+    assert.equal(result.skills.some((skill) => skill.name === "epsilon-skill"), false);
+    assert.equal(result.skills.some((skill) => skill.path.includes("plugin-off")), false);
+
+    for (const skill of result.skills) {
+      assert.equal(skill.chars, expectedChars.get(skill.name));
+      assert.equal(skill.source, expectedSources.get(skill.name));
+      assert.equal(path.isAbsolute(skill.path), true);
+      assert.equal(skill.tokens, Math.ceil(skill.chars / 4));
+    }
+
+    const alpha = result.skills.find((skill) => skill.name === "alpha-skill");
+    assert.ok(alpha);
+    const alphaBody = readFileSync(alpha.path, "utf8");
+    assert.ok(alpha.chars < alphaBody.length);
+
+    assert.equal(
+      result.skills.reduce((sum, skill) => sum + skill.chars, 0),
+      result.skillIndexChars,
+    );
+    assert.equal(result.skillIndexTokens, Math.ceil(result.skillIndexChars / 4));
+  });
+});
+
+describe("scanConfig MCP server configPath", () => {
+  it("reports the declaring config file for global and plugin servers", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    const result = scanConfig(paths, makeSettings());
+    const byName = new Map(result.mcpServers.map((server) => [server.name, server]));
+
+    const lazy = byName.get("lazy");
+    assert.ok(lazy);
+    assert.equal(typeof lazy.configPath, "string");
+    assert.equal(path.isAbsolute(lazy.configPath ?? ""), true);
+    assert.equal(lazy.configPath, path.resolve(paths.globalMcpConfigPath));
+
+    const pluginServer = byName.get("plugin-server");
+    assert.ok(pluginServer);
+    assert.equal(typeof pluginServer.configPath, "string");
+    assert.equal(path.isAbsolute(pluginServer.configPath ?? ""), true);
+    assert.equal(
+      pluginServer.configPath,
+      path.resolve(path.join(paths.pluginsDir, "plugin-on", "mcp_config.json")),
+    );
+  });
+});
+
+describe("scanConfig workspace meta files", () => {
+  function makeWorkspace(): string {
+    const workspace = mkdtempSync(path.join(tmpdir(), "context-lens-workspace-"));
+    temporaryDirectories.push(workspace);
+
+    write(path.join(workspace, "GEMINI.md"), "# Workspace\nStay scoped.\n");
+    write(path.join(workspace, "AGENTS.md"), "# Workspace agents\nRun lint.\n");
+    write(path.join(workspace, ".agent", "rules", "ws-rule.md"), "## Rule\nNo tabs.\n");
+    write(path.join(workspace, ".agent", "rules", "ignored.txt"), "not markdown");
+
+    return workspace;
+  }
+
+  it("itemizes workspace instruction files without touching global metrics", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+    const workspace = makeWorkspace();
+
+    const globalOnly = scanConfig(paths, makeSettings());
+    const withWorkspace = scanConfig(paths, makeSettings(), workspace);
+
+    const workspaceRows = withWorkspace.metaFiles.filter((file) => file.scope === "workspace");
+    assert.deepEqual(
+      workspaceRows.map((file) => file.label),
+      ["GEMINI.md", "AGENTS.md", ".agent/rules/ws-rule.md"],
+    );
+
+    const expectedFiles = [
+      path.join(workspace, "GEMINI.md"),
+      path.join(workspace, "AGENTS.md"),
+      path.join(workspace, ".agent", "rules", "ws-rule.md"),
+    ];
+    workspaceRows.forEach((row, index) => {
+      const expectedFile = expectedFiles[index];
+      assert.ok(expectedFile);
+      assert.equal(path.isAbsolute(row.path), true);
+      assert.equal(row.path, path.resolve(expectedFile));
+
+      const text = readFileSync(row.path, "utf8");
+      assert.equal(row.chars, text.length);
+      assert.equal(row.tokens, Math.ceil(text.length / 4));
+    });
+
+    assert.equal(withWorkspace.metaFiles.length, globalOnly.metaFiles.length + 3);
+    assert.equal(withWorkspace.metaContextChars, globalOnly.metaContextChars);
+    assert.equal(withWorkspace.configFingerprint, globalOnly.configFingerprint);
+    assert.equal(withWorkspace.maxConfigMtimeMs, globalOnly.maxConfigMtimeMs);
+
+    // Global rows are untouched and still come first.
+    assert.deepEqual(
+      withWorkspace.metaFiles.slice(0, globalOnly.metaFiles.length),
+      globalOnly.metaFiles,
+    );
+  });
+
+  it("skips workspace rows that duplicate the global scope", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    const globalOnly = scanConfig(paths, makeSettings());
+    const sameRoot = scanConfig(paths, makeSettings(), paths.geminiDir);
+
+    // `<geminiDir>/GEMINI.md` is the global file, so it is de-duplicated.
+    // `<geminiDir>/AGENTS.md` and `<geminiDir>/.agent/rules` do not exist in
+    // the fixture: the global AGENTS.md lives at `config/AGENTS.md`, which is
+    // a different path, so no workspace row may be added either.
+    assert.deepEqual(sameRoot.metaFiles, globalOnly.metaFiles);
+    assert.equal(sameRoot.metaFiles.length, globalOnly.metaFiles.length);
+    assert.equal(
+      sameRoot.metaFiles.filter((file) => file.scope === "workspace").length,
+      0,
+    );
+
+    const keys = sameRoot.metaFiles.map((file) => `${file.scope}:${file.label}`);
+    assert.equal(new Set(keys).size, keys.length);
+  });
+
+  it("ignores missing, empty, relative and null-ish workspace arguments", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    const globalOnly = scanConfig(paths, makeSettings());
+    const candidates: Array<string | null | undefined> = [
+      path.join(paths.geminiDir, "no-such-workspace"),
+      "",
+      null,
+      undefined,
+      "relative/ws",
+    ];
+
+    for (const candidate of candidates) {
+      const result = scanConfig(paths, makeSettings(), candidate);
+      assert.equal(result.metaContextChars, globalOnly.metaContextChars);
+      assert.equal(result.configFingerprint, globalOnly.configFingerprint);
+      assert.equal(result.maxConfigMtimeMs, globalOnly.maxConfigMtimeMs);
+      assert.deepEqual(result.metaFiles, globalOnly.metaFiles);
+    }
+  });
+
+  it("includes empty workspace files with zero chars and tokens", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    const workspace = mkdtempSync(path.join(tmpdir(), "context-lens-workspace-empty-"));
+    temporaryDirectories.push(workspace);
+    write(path.join(workspace, "GEMINI.md"), "");
+    write(path.join(workspace, "AGENTS.md"), "");
+    write(path.join(workspace, ".agent", "rules", "empty.md"), "");
+    write(path.join(workspace, ".agent", "rules", "skip.txt"), "ignored");
+
+    const globalOnly = scanConfig(paths, makeSettings());
+    const withWorkspace = scanConfig(paths, makeSettings(), workspace);
+
+    // An empty file is still a successful read in the implementation, so it is
+    // itemized with 0 chars / 0 tokens (not skipped).
+    const workspaceRows = withWorkspace.metaFiles.filter((file) => file.scope === "workspace");
+    assert.equal(workspaceRows.length, 3);
+    for (const row of workspaceRows) {
+      assert.equal(path.isAbsolute(row.path), true);
+      assert.equal(row.chars, 0);
+      assert.equal(row.tokens, 0);
+    }
+
+    assert.equal(withWorkspace.metaFiles.length, globalOnly.metaFiles.length + 3);
+    assert.equal(withWorkspace.metaContextChars, globalOnly.metaContextChars);
   });
 });

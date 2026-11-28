@@ -204,6 +204,7 @@ type ReadResourceResult = {
 type ToolCallResult = {
   content?: Array<{ type?: string; text?: string }>;
   structuredContent?: Record<string, unknown>;
+  isError?: boolean;
 };
 
 const temporaryDirectories: string[] = [];
@@ -296,6 +297,166 @@ function clientOptions(fixture: Fixture, env: NodeJS.ProcessEnv = {}): ClientOpt
     args: [`--data-dir=${fixture.dataDir}`],
     env: { CONTEXT_LENS_GEMINI_DIR: fixture.geminiDir, ...env },
   };
+}
+
+/** Multi-step chat (user turn plus two token-bearing planner steps). */
+function createDiagnosticsFixture(): Fixture {
+  const root = makeTempDir("context-lens-diag-");
+  const geminiDir = path.join(root, "gemini");
+  const dataDir = path.join(root, "data");
+  const conversationId = "diag-chat-1";
+
+  const logs = path.join(
+    geminiDir,
+    "antigravity",
+    "brain",
+    conversationId,
+    ".system_generated",
+    "logs",
+  );
+  mkdirSync(logs, { recursive: true });
+
+  const records = [
+    {
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:00.000Z",
+      content: "why did my prompt cache drop?",
+    },
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:10.000Z",
+      model: "gemini-4-neon",
+      input_tokens: 1200,
+      cache_read_tokens: 800,
+      output_tokens: 120,
+      content: "The cache dropped because the prefix changed.",
+    },
+    {
+      step_index: 2,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-01-01T00:01:10.000Z",
+      model: "gemini-4-neon",
+      input_tokens: 1600,
+      cache_read_tokens: 100,
+      output_tokens: 80,
+      content: "Here is the detail you asked for.",
+    },
+  ];
+  writeFileSync(
+    path.join(logs, "transcript.jsonl"),
+    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+    "utf8",
+  );
+
+  return { geminiDir, dataDir, conversationId };
+}
+
+type WorkspaceFixture = Fixture & { workspaceDir: string; geminiMdPath: string };
+
+/**
+ * Chat whose planner step points at an absolute path inside a real workspace
+ * root marked by `GEMINI.md`, so `detectWorkspaceDir` has something to find.
+ */
+function createWorkspaceFixture(): WorkspaceFixture {
+  const root = makeTempDir("context-lens-workspace-");
+  const workspaceDir = path.join(root, "workspace");
+  const sourceDir = path.join(workspaceDir, "src");
+  mkdirSync(sourceDir, { recursive: true });
+
+  const geminiMdPath = path.join(workspaceDir, "GEMINI.md");
+  writeFileSync(
+    geminiMdPath,
+    "# Workspace instructions\n\n- keep the fixture tidy\n",
+    "utf8",
+  );
+  writeFileSync(
+    path.join(workspaceDir, "package.json"),
+    '{"name":"context-lens-workspace-fixture","private":true}\n',
+    "utf8",
+  );
+  const sourceFile = path.join(sourceDir, "app.ts");
+  writeFileSync(sourceFile, "export const answer = 42;\n", "utf8");
+
+  const geminiDir = path.join(root, "gemini");
+  const dataDir = path.join(root, "data");
+  const conversationId = "workspace-chat-1";
+
+  const logs = path.join(
+    geminiDir,
+    "antigravity",
+    "brain",
+    conversationId,
+    ".system_generated",
+    "logs",
+  );
+  mkdirSync(logs, { recursive: true });
+
+  const records = [
+    {
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:00.000Z",
+      content: "look at src/app.ts",
+    },
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:10.000Z",
+      model: "gemini-4-neon",
+      input_tokens: 800,
+      cache_read_tokens: 200,
+      output_tokens: 42,
+      content: "Reading the file.",
+      tool_calls: [
+        {
+          name: "read_file",
+          args: { file_path: sourceFile },
+        },
+      ],
+    },
+  ];
+  writeFileSync(
+    path.join(logs, "transcript.jsonl"),
+    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+    "utf8",
+  );
+
+  return { geminiDir, dataDir, conversationId, workspaceDir, geminiMdPath };
+}
+
+/**
+ * Diagnostics payload from `structuredContent`, or parsed JSON text content.
+ *
+ * The tools always send structuredContent today; the text fallback keeps the
+ * assertion meaningful if a future host strips structured results.
+ */
+function diagnosticsPayloadOf(result: ToolCallResult): Record<string, unknown> {
+  if (result.structuredContent !== undefined) return result.structuredContent;
+
+  const text = result.content?.[0]?.text ?? "";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    assert.fail(`diagnostics text is not JSON: ${text}`);
+  }
+  assert.ok(parsed !== null && typeof parsed === "object", "diagnostics JSON is not an object");
+  return parsed as Record<string, unknown>;
+}
+
+/** Windows path identity: case-insensitive on win32, exact elsewhere. */
+function sameAbsolutePath(left: string, right: string): boolean {
+  if (process.platform === "win32") {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  return left === right;
 }
 
 function findTool(tools: ToolListResult, name: string) {
@@ -600,6 +761,167 @@ describe("dist/server.mjs", () => {
       assert.ok(
         (html?.text ?? "").includes("overridden-by-env"),
         "CONTEXT_LENS_APP_HTML override was not served",
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("registers get_context_diagnostics as an app-only, entrypoint-free tool", async () => {
+    const fixture = createFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const tools = await client.request<ToolListResult>("tools/list");
+      const diagnostics = findTool(tools, "get_context_diagnostics");
+      assert.ok(diagnostics, "get_context_diagnostics is not registered");
+
+      const metadata = metaOf(diagnostics);
+      const ui = metadata.ui as Record<string, unknown> | undefined;
+      assert.ok(ui, "get_context_diagnostics is missing _meta.ui");
+      assert.equal(ui.resourceUri, APP_URI);
+      assert.deepEqual(ui.visibility, ["app"]);
+      // App-only: no host entrypoints key, so the model never sees this tool.
+      assert.equal(metadata["com.google.antigravity/ui"], undefined);
+
+      const properties = diagnostics.inputSchema?.properties ?? {};
+      assert.ok("categoryId" in properties, "inputSchema is missing categoryId");
+      assert.ok("conversationId" in properties, "inputSchema is missing conversationId");
+      assert.ok("kind" in properties, "inputSchema is missing kind");
+      assert.deepEqual(Object.keys(properties).sort(), [
+        "categoryId",
+        "conversationId",
+        "kind",
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("drills into the messages category for a multi-step chat", async () => {
+    const fixture = createDiagnosticsFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: {
+          conversationId: fixture.conversationId,
+          kind: "category",
+          categoryId: "messages",
+        },
+      });
+      assert.notEqual(result.isError, true, "messages drill-down reported an error");
+
+      const payload = diagnosticsPayloadOf(result);
+      assert.equal(payload.schemaVersion, 1);
+      assert.equal(payload.kind, "category");
+      assert.equal(payload.categoryId, "messages");
+      assert.ok(Array.isArray(payload.items), "items is not an array");
+      assert.ok((payload.items as unknown[]).length > 0, "messages drill-down is empty");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("rejects a category drill-down without a categoryId", async () => {
+    const fixture = createDiagnosticsFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: {
+          conversationId: fixture.conversationId,
+          kind: "category",
+        },
+      });
+      assert.equal(result.isError, true, "missing categoryId must be an error result");
+      assert.match(result.content?.[0]?.text ?? "", /categoryId/);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("returns prompt-cache diagnostics with the active step count", async () => {
+    // The base fixture has exactly one token-bearing active planner step.
+    const fixture = createFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: {
+          conversationId: fixture.conversationId,
+          kind: "cache",
+        },
+      });
+      assert.notEqual(result.isError, true, "cache diagnostics reported an error");
+
+      const payload = diagnosticsPayloadOf(result);
+      assert.equal(payload.schemaVersion, 1);
+      assert.equal(payload.kind, "cache");
+      assert.equal(payload.activeSteps, 1);
+      assert.ok(Array.isArray(payload.drops), "drops is not an array");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("keeps the refresh fast path stable when a workspace is detected", async () => {
+    const fixture = createWorkspaceFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const shown = await client.request<ToolCallResult>("tools/call", {
+        name: "show_context_lens",
+        arguments: { conversationId: fixture.conversationId },
+      });
+      const payload = diagnosticsPayloadOf(shown);
+      assert.equal(payload.status, "ok");
+      assert.equal(typeof payload.revision, "string");
+
+      // Workspace files are informational: detecting them must not move the
+      // revision, otherwise every refresh would be a full snapshot again.
+      const unchanged = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: {
+          conversationId: fixture.conversationId,
+          lastRevision: payload.revision,
+        },
+      });
+      assert.equal(unchanged.structuredContent?.unchanged, true);
+      assert.equal(unchanged.structuredContent?.revision, payload.revision);
+
+      const meta = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: {
+          conversationId: fixture.conversationId,
+          kind: "category",
+          categoryId: "meta_context",
+        },
+      });
+      const metaPayload = diagnosticsPayloadOf(meta);
+      const items = metaPayload.items as Array<{
+        label?: string;
+        meta?: string;
+        fileUri?: string;
+      }>;
+      assert.ok(Array.isArray(items), "meta_context items is not an array");
+
+      const workspaceRow = items.find(
+        (item) => typeof item.meta === "string" && item.meta.includes("workspace"),
+      );
+      assert.ok(
+        workspaceRow,
+        `no workspace-scoped meta_context row: ${JSON.stringify(items)}`,
+      );
+      assert.ok(
+        typeof workspaceRow.fileUri === "string" &&
+          workspaceRow.fileUri.startsWith("file:///"),
+        `workspace row has no file:/// URI: ${String(workspaceRow.fileUri)}`,
+      );
+
+      const resolved = path.resolve(fileURLToPath(workspaceRow.fileUri as string));
+      const expected = path.resolve(fixture.geminiMdPath);
+      assert.ok(
+        sameAbsolutePath(resolved, expected),
+        `workspace row points at ${resolved}, expected ${expected}`,
       );
     } finally {
       await client.close();

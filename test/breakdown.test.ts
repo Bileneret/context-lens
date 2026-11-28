@@ -11,6 +11,7 @@ import {
   type DbConversationSnapshot,
   type DbTokenGroup,
 } from "../src/server/db_reader.ts";
+import { BURN_RATE_SERIES_LIMIT } from "../src/server/diagnostics.ts";
 import type { ConversationEntry } from "../src/server/discovery.ts";
 import type { TranscriptAnalysis } from "../src/server/transcript.ts";
 import {
@@ -708,5 +709,198 @@ describe("revision fingerprint", () => {
       }),
       base,
     );
+  });
+});
+
+describe("active-window diagnostics", () => {
+  const ACTIVE_STEPS = [
+    step(12_000, 4_000, 1),
+    step(13_500, 4_100, 2),
+    step(14_200, 5_200, 3),
+    step(15_000, 6_000, 4),
+    step(15_800, 6_200, 5),
+  ];
+
+  it("derives delta, burn rate and session totals for a multi-step window", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          activePlannerSteps: ACTIVE_STEPS,
+          activeUserTurns: 3,
+          activeUserTurnSnapshots: [16_000, 19_400, 22_000],
+          sessionInputTokens: 70_500,
+          sessionCacheReadTokens: 25_700,
+          sessionOutputTokens: 3_900,
+          sessionPlannerSteps: 5,
+        }),
+        db: makeDb([]),
+      }),
+    );
+
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(payload.status, "ok");
+    // `input_tokens + cache_read_tokens` of the newest active step.
+    assert.equal(payload.totalPromptTokens, 22_000);
+
+    // 22_000 - 21_000, taken from the two newest active steps.
+    assert.ok(payload.delta);
+    assert.equal(payload.delta.tokens, 1_000);
+    assert.equal(payload.delta.stepIndex, 5);
+    assert.equal(payload.delta.driverLabel, null);
+    assert.equal(payload.delta.driverKind, null);
+
+    assert.ok(payload.burnRate);
+    assert.equal(payload.burnRate.series.length, ACTIVE_STEPS.length);
+    assert.deepEqual(
+      payload.burnRate.series.map((point) => point.stepIndex),
+      [1, 2, 3, 4, 5],
+    );
+    assert.deepEqual(
+      payload.burnRate.series.map((point) => point.totalTokens),
+      [16_000, 17_600, 19_400, 21_000, 22_000],
+    );
+    assert.deepEqual(
+      payload.burnRate.series.map((point) => point.deltaTokens),
+      [0, 1_600, 1_800, 1_600, 1_000],
+    );
+    // Median of the four positive step deltas (1000, 1600, 1600, 1800).
+    assert.equal(payload.burnRate.tokensPerAgentStep, 1_600);
+    // Median of the two user-turn deltas (3400, 2600).
+    assert.equal(payload.burnRate.tokensPerUserTurn, 3_000);
+
+    // The database request budget is the effective limit here.
+    assert.equal(payload.effectiveLimitTokens, 512_000);
+    assert.equal(payload.effectiveLimitSource, "db_request_budget");
+    assert.equal(
+      payload.burnRate.estAgentStepsLeft,
+      Math.floor((512_000 - 22_000) / 1_600),
+    );
+    assert.equal(
+      payload.burnRate.estUserTurnsLeft,
+      Math.floor((512_000 - 22_000) / 3_000),
+    );
+
+    // Session accumulators survive independently of the active window.
+    assert.deepEqual(payload.sessionTotals, {
+      inputTokens: 70_500,
+      cacheReadTokens: 25_700,
+      outputTokens: 3_900,
+      cacheSavedTokens: 25_700,
+      plannerSteps: 5,
+      partial: false,
+    });
+
+    assert.ok(Buffer.byteLength(JSON.stringify(payload), "utf8") < 50 * 1024);
+  });
+
+  it("caps the burn-rate series at BURN_RATE_SERIES_LIMIT for a 50-step window", () => {
+    const steps = Array.from({ length: 50 }, (_, index) =>
+      step(10_000 + index * 300, 5_000 + index * 100, index + 1),
+    );
+
+    const payload = buildContextLensPayload(
+      makeInput({ analysis: makeAnalysis({ activePlannerSteps: steps }) }),
+    );
+
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(payload.status, "ok");
+    assert.equal(BURN_RATE_SERIES_LIMIT, 40);
+    assert.ok(payload.burnRate);
+    assert.equal(payload.burnRate.series.length, BURN_RATE_SERIES_LIMIT);
+    // Only the newest 40 steps are kept; the first point still has a delta
+    // because the step before the slice exists.
+    assert.equal(payload.burnRate.series[0]?.stepIndex, 11);
+    assert.equal(payload.burnRate.series[0]?.deltaTokens, 400);
+    assert.equal(
+      payload.burnRate.series[payload.burnRate.series.length - 1]?.stepIndex,
+      50,
+    );
+    assert.equal(payload.sessionTotals, null);
+    assert.ok(Buffer.byteLength(JSON.stringify(payload), "utf8") < 50 * 1024);
+  });
+
+  it("keeps session totals but drops delta and burn rate right after a compaction", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          hasCheckpoint: true,
+          isPostCompaction: true,
+          activePlannerSteps: [],
+          checkpointStepIndex: 12,
+          postCheckpointStepIndex: null,
+          compactionCount: 1,
+          sessionInputTokens: 150_000,
+          sessionCacheReadTokens: 224_000,
+          sessionOutputTokens: 7_800,
+          sessionPlannerSteps: 12,
+        }),
+      }),
+    );
+
+    assert.equal(payload.status, "post_compaction");
+    // No comparable previous step exists, so both derivatives are withheld.
+    assert.equal(payload.delta, null);
+    assert.equal(payload.burnRate, null);
+    // The whole-session accumulators are pre-compaction and still valid.
+    assert.deepEqual(payload.sessionTotals, {
+      inputTokens: 150_000,
+      cacheReadTokens: 224_000,
+      outputTokens: 7_800,
+      cacheSavedTokens: 224_000,
+      plannerSteps: 12,
+      partial: false,
+    });
+  });
+});
+
+describe("revision stability across analysis-derived sections", () => {
+  it("does not fingerprint delta, burn rate or session totals", () => {
+    const shared = {
+      transcriptStat: { mtimeMs: 1_700_000_000_000, size: 1234 },
+      config: makeConfig(),
+      settings: makeSettings(),
+    };
+
+    const rich = buildContextLensPayload(
+      makeInput({
+        ...shared,
+        analysis: makeAnalysis({
+          activePlannerSteps: [step(1_000, 0, 1), step(2_500, 0, 2)],
+          activeUserTurnSnapshots: [1_000, 2_500],
+          sessionInputTokens: 3_500,
+          sessionOutputTokens: 20,
+          sessionPlannerSteps: 2,
+        }),
+      }),
+    );
+    const sparse = buildContextLensPayload(
+      makeInput({
+        ...shared,
+        analysis: makeAnalysis({
+          activePlannerSteps: [step(1_000, 0, 1)],
+          sessionPlannerSteps: 0,
+        }),
+      }),
+    );
+
+    // The analysis differs, so the derived diagnostics differ...
+    assert.ok(rich.delta);
+    assert.equal(sparse.delta, null);
+    assert.ok(rich.burnRate);
+    assert.equal(sparse.burnRate, null);
+    assert.ok(rich.sessionTotals);
+    assert.equal(sparse.sessionTotals, null);
+
+    // ...but the revision covers only the file stats, the config and settings.
+    const revisionInput = {
+      conversationId: "chat-1",
+      transcriptStat: shared.transcriptStat,
+      dbStat: null,
+      configFingerprint: shared.config.configFingerprint,
+      settings: shared.settings,
+    };
+    assert.equal(rich.revision, computeRevision(revisionInput));
+    assert.equal(sparse.revision, computeRevision(revisionInput));
+    assert.equal(rich.revision, sparse.revision);
   });
 });

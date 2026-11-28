@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -16,6 +17,8 @@ import {
   MAX_ACTIVE_READ_BYTES,
   TranscriptCache,
 } from "../src/server/transcript.ts";
+import type { TranscriptAnalysis } from "../src/server/transcript.ts";
+import { estimateTokensFromChars } from "../src/server/tokens.ts";
 
 const temporaryDirectories: string[] = [];
 const BASE_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
@@ -974,5 +977,669 @@ describe("top heavy steps", () => {
       checkpoint(2, ""),
     ]);
     assert.deepEqual(analyze(file).topHeavySteps, []);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.2.0 fields                                                              */
+/* -------------------------------------------------------------------------- */
+
+type SessionTotals = Pick<
+  TranscriptAnalysis,
+  | "sessionInputTokens"
+  | "sessionCacheReadTokens"
+  | "sessionOutputTokens"
+  | "sessionPlannerSteps"
+  | "sessionTotalsPartial"
+>;
+
+function sessionTotals(analysis: TranscriptAnalysis): SessionTotals {
+  return {
+    sessionInputTokens: analysis.sessionInputTokens,
+    sessionCacheReadTokens: analysis.sessionCacheReadTokens,
+    sessionOutputTokens: analysis.sessionOutputTokens,
+    sessionPlannerSteps: analysis.sessionPlannerSteps,
+    sessionTotalsPartial: analysis.sessionTotalsPartial,
+  };
+}
+
+type TurnAndDriverState = Pick<
+  TranscriptAnalysis,
+  | "activeUserTurns"
+  | "activeUserTurnSnapshots"
+  | "lastStepDriver"
+  | "systemMessageStepIndices"
+  | "postCheckpointStepIndex"
+  | "detectedWorkspaceDir"
+>;
+
+function turnAndDriverState(analysis: TranscriptAnalysis): TurnAndDriverState {
+  return {
+    activeUserTurns: analysis.activeUserTurns,
+    activeUserTurnSnapshots: analysis.activeUserTurnSnapshots,
+    lastStepDriver: analysis.lastStepDriver,
+    systemMessageStepIndices: analysis.systemMessageStepIndices,
+    postCheckpointStepIndex: analysis.postCheckpointStepIndex,
+    detectedWorkspaceDir: analysis.detectedWorkspaceDir,
+  };
+}
+
+/** Paths differ in case sensitivity between Windows and POSIX. */
+function assertSamePath(actual: string | null, expected: string): void {
+  if (actual === null) assert.fail(`expected ${expected}, got null`);
+  if (process.platform === "win32") {
+    assert.equal(actual.toLowerCase(), expected.toLowerCase());
+    return;
+  }
+  assert.equal(actual, expected);
+}
+
+describe("planner step timestamps", () => {
+  it("populates createdAt from created_at and reports null when omitted", () => {
+    const { file } = makeTranscript();
+    const withoutTimestamp: Record<string, unknown> = {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      input_tokens: 2000,
+      cache_read_tokens: 100,
+      output_tokens: 5,
+    };
+
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 0 }),
+      withoutTimestamp,
+    ]);
+
+    const result = analyze(file);
+    assert.deepEqual(result.activePlannerSteps.map((step) => step.stepIndex), [1, 2]);
+    assert.equal(result.activePlannerSteps[0]?.createdAt, createdAt(1));
+    assert.equal(result.activePlannerSteps[1]?.createdAt, null);
+    assert.equal(result.lastUsage?.stepIndex, 2);
+    assert.equal(result.lastUsage?.createdAt, null);
+    assert.equal(result.firstActiveStep?.createdAt, createdAt(1));
+    assert.equal(result.firstStep?.createdAt, createdAt(1));
+  });
+});
+
+describe("session accumulators", () => {
+  it("survives a checkpoint and ignores checkpoint tokens", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 100, output: 10 }),
+      planner(2, { input: 2000, cache: 200, output: 20 }),
+      // Token-bearing checkpoint: it describes the prompt, it is not a turn.
+      checkpoint(3, "cp", { input: 5000, cache: 4000, output: 900 }),
+      userInput(4, "next"),
+      planner(5, { input: 3000, cache: 300, output: 30 }),
+    ]);
+
+    const result = analyze(file);
+    assert.deepEqual(result.activePlannerSteps.map((step) => step.stepIndex), [5]);
+    assert.deepEqual(sessionTotals(result), {
+      sessionInputTokens: 6000,
+      sessionCacheReadTokens: 600,
+      sessionOutputTokens: 60,
+      sessionPlannerSteps: 3,
+      sessionTotalsPartial: false,
+    });
+    // The checkpoint tokens never became usage.
+    assert.equal(result.lastUsage?.stepIndex, 5);
+    assert.equal(result.lastUsage?.inputTokens, 3000);
+    assert.equal(result.lastUsage?.outputTokens, 30);
+  });
+
+  it("matches a cold parse when the session is appended in chunks", () => {
+    const { file } = makeTranscript();
+    const cache = new TranscriptCache();
+    const expected: SessionTotals = {
+      sessionInputTokens: 6000,
+      sessionCacheReadTokens: 600,
+      sessionOutputTokens: 60,
+      sessionPlannerSteps: 3,
+      sessionTotalsPartial: false,
+    };
+
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 100, output: 10 }),
+    ]);
+    assert.deepEqual(sessionTotals(cache.analyze(file)), {
+      sessionInputTokens: 1000,
+      sessionCacheReadTokens: 100,
+      sessionOutputTokens: 10,
+      sessionPlannerSteps: 1,
+      sessionTotalsPartial: false,
+    });
+
+    appendFileSync(
+      file,
+      `${JSON.stringify(planner(2, { input: 2000, cache: 200, output: 20 }))}\n`,
+    );
+    appendFileSync(
+      file,
+      `${JSON.stringify(checkpoint(3, "cp", { input: 5000, cache: 4000 }))}\n`,
+    );
+    appendFileSync(file, `${JSON.stringify(userInput(4, "next"))}\n`);
+    appendFileSync(
+      file,
+      `${JSON.stringify(planner(5, { input: 3000, cache: 300, output: 30 }))}\n`,
+    );
+
+    const warm = cache.analyze(file);
+    const cold = new TranscriptCache().analyze(file);
+    assert.deepEqual(sessionTotals(warm), expected);
+    assert.deepEqual(sessionTotals(warm), sessionTotals(cold));
+  });
+
+  it("flags partial session totals for >4 MiB even with a checkpoint in the tail", () => {
+    const { file } = makeTranscript();
+    const filler = "y".repeat(1200);
+    const lines: string[] = [];
+    for (let step = 0; step < 3600; step += 1) {
+      lines.push(JSON.stringify(userInput(step, filler)));
+    }
+    lines.push(JSON.stringify(checkpoint(4000, "TAIL CHECKPOINT")));
+    lines.push(JSON.stringify(userInput(4001, "after")));
+    lines.push(
+      JSON.stringify(planner(4002, { input: 50_000, cache: 1000, output: 3 })),
+    );
+    writeFileSync(file, `${lines.join("\n")}\n`, "utf8");
+    assert.ok(statSync(file).size > MAX_ACTIVE_READ_BYTES);
+
+    const result = new TranscriptCache().analyze(file);
+    // The checkpoint bounds the active window, so the window itself is whole.
+    assert.equal(result.isPartial, false);
+    assert.equal(result.hasCheckpoint, true);
+    // The whole session still starts before the read window.
+    assert.equal(result.sessionTotalsPartial, true);
+    // Actual behavior: the session counters only cover the bytes that were read.
+    assert.equal(result.sessionPlannerSteps, 1);
+    assert.equal(result.sessionInputTokens, 50_000);
+    assert.equal(result.sessionCacheReadTokens, 1000);
+    assert.equal(result.sessionOutputTokens, 3);
+  });
+});
+
+describe("last step driver", () => {
+  it("reports the heaviest earlier step, never the newest planner output", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        content: "a".repeat(100),
+        thinking: "t".repeat(50),
+        toolCalls: [{ name: "read_file", args: { file_path: "D:\\work\\repo\\a.ts" } }],
+      }),
+      generic(2, "r".repeat(4000)),
+      planner(3, { input: 2000, cache: 0, content: "z".repeat(9000) }),
+    ]);
+
+    const result = analyze(file);
+    assert.deepEqual(result.lastStepDriver, {
+      label: "Result: read_file: a.ts",
+      kind: "tool_result",
+      tokens: estimateTokensFromChars(4000),
+    });
+    // Step 3's own 9000-char answer is heavier, but it feeds the *next* request.
+    assert.ok(estimateTokensFromChars(9000) > (result.lastStepDriver?.tokens ?? 0));
+  });
+
+  it("can report a previous planner reply or the user message", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "u".repeat(400)),
+      planner(1, { input: 1000, cache: 0 }),
+      planner(2, { input: 2000, cache: 0, content: "b".repeat(4000) }),
+      planner(3, { input: 3000, cache: 0 }),
+    ]);
+    assert.deepEqual(analyze(file).lastStepDriver, {
+      label: "Assistant reply",
+      kind: "assistant",
+      tokens: estimateTokensFromChars(4000),
+    });
+
+    const { file: firstFile } = makeTranscript();
+    writeRecords(firstFile, [
+      userInput(0, "u".repeat(400)),
+      planner(1, { input: 1000, cache: 0 }),
+    ]);
+    assert.deepEqual(analyze(firstFile).lastStepDriver, {
+      label: "User message",
+      kind: "user",
+      tokens: estimateTokensFromChars(400),
+    });
+  });
+
+  it("resets to null on a checkpoint", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 0, content: "a".repeat(2000) }),
+      checkpoint(2, "summary of the conversation"),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.lastStepDriver, null);
+    assert.deepEqual(result.activeUserTurnSnapshots, []);
+    assert.equal(result.activeUserTurns, 0);
+  });
+
+  it("redacts secrets in driver labels and model switches", () => {
+    const { file } = makeTranscript();
+    const secretArgs = { file_path: "C:\\tmp\\sk-ABCDEFGH12345678.txt" };
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [{ name: "read_file", args: secretArgs }],
+      }),
+      generic(2, "result body"),
+      planner(3, { model: "sk-SECRETMODEL9999", input: 2000, cache: 0 }),
+    ]);
+
+    const result = analyze(file);
+    const driver = result.lastStepDriver;
+    assert.ok(driver !== null);
+    assert.equal(driver.kind, "tool_call");
+    assert.equal(driver.label, "read_file: [redacted].txt");
+    assert.equal(
+      driver.tokens,
+      estimateTokensFromChars("read_file".length + JSON.stringify(secretArgs).length),
+    );
+    assert.equal(result.model, "[redacted]");
+    assert.equal(result.lastUsage?.stepIndex, 3);
+
+    const serialized = JSON.stringify(result);
+    assert.equal(serialized.includes("ABCDEFGH"), false, serialized);
+    assert.equal(serialized.includes("SECRETMODEL"), false, serialized);
+  });
+
+  it("reports the checkpoint summary as the driver of the first request after it", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 0, content: "a".repeat(4000) }),
+      checkpoint(2, "c".repeat(400)),
+      planner(3, { input: 2000, cache: 0 }),
+    ]);
+
+    // Actual behavior: `lastStepDriver` is null right after the checkpoint, but
+    // the summary is recorded as a candidate for the next request and can win.
+    assert.deepEqual(analyze(file).lastStepDriver, {
+      label: "Checkpoint summary",
+      kind: "checkpoint",
+      tokens: estimateTokensFromChars(400),
+    });
+  });
+
+  it("matches a cold parse after incremental appends", () => {
+    const { file } = makeTranscript();
+    const cache = new TranscriptCache();
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 0, content: "a".repeat(400) }),
+    ]);
+    cache.analyze(file);
+
+    appendFileSync(file, `${JSON.stringify(generic(2, "r".repeat(800)))}\n`);
+    appendFileSync(file, `${JSON.stringify(planner(3, { input: 2000, cache: 0 }))}\n`);
+
+    const warm = cache.analyze(file);
+    const cold = new TranscriptCache().analyze(file);
+    assert.deepEqual(warm.lastStepDriver, cold.lastStepDriver);
+    assert.deepEqual(warm.lastStepDriver, {
+      label: "Tool result",
+      kind: "tool_result",
+      tokens: estimateTokensFromChars(800),
+    });
+  });
+});
+
+describe("active user turns", () => {
+  it("keeps one snapshot per user turn and updates it across a tool loop", () => {
+    const { file } = makeTranscript();
+    const cache = new TranscriptCache();
+    writeRecords(file, [
+      userInput(0, "q1"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [{ name: "read_file", args: { file_path: "D:\\work\\repo\\a.ts" } }],
+      }),
+      generic(2, "result"),
+      planner(3, { input: 1500, cache: 200 }),
+      planner(4, { input: 2500, cache: 500 }),
+    ]);
+
+    const first = cache.analyze(file);
+    assert.equal(first.activeUserTurns, 1);
+    // Each token-bearing step updates the snapshot of the current turn.
+    assert.deepEqual(first.activeUserTurnSnapshots, [3000]);
+
+    appendFileSync(file, `${JSON.stringify(userInput(5, "q2"))}\n`);
+    appendFileSync(file, `${JSON.stringify(planner(6, { input: 4000, cache: 0 }))}\n`);
+    const second = cache.analyze(file);
+    assert.equal(second.activeUserTurns, 2);
+    assert.deepEqual(second.activeUserTurnSnapshots, [3000, 4000]);
+
+    // A trailing user input starts a turn but has no reply to snapshot yet.
+    appendFileSync(file, `${JSON.stringify(userInput(7, "q3"))}\n`);
+    const trailing = cache.analyze(file);
+    assert.equal(trailing.activeUserTurns, 3);
+    assert.deepEqual(trailing.activeUserTurnSnapshots, [3000, 4000]);
+    assert.equal(trailing.activeUserTurnSnapshots.length, trailing.activeUserTurns - 1);
+
+    const cold = new TranscriptCache().analyze(file);
+    assert.deepEqual(
+      {
+        activeUserTurns: trailing.activeUserTurns,
+        activeUserTurnSnapshots: trailing.activeUserTurnSnapshots,
+      },
+      {
+        activeUserTurns: cold.activeUserTurns,
+        activeUserTurnSnapshots: cold.activeUserTurnSnapshots,
+      },
+    );
+
+    appendFileSync(file, `${JSON.stringify(checkpoint(8, "cp"))}\n`);
+    const afterCheckpoint = cache.analyze(file);
+    assert.equal(afterCheckpoint.activeUserTurns, 0);
+    assert.deepEqual(afterCheckpoint.activeUserTurnSnapshots, []);
+  });
+});
+
+describe("system messages and post-checkpoint step", () => {
+  it("limits system indices to the active window and tracks the first post-checkpoint step", () => {
+    const { file } = makeTranscript();
+    const cache = new TranscriptCache();
+    writeRecords(file, [
+      systemMessage(0, "sys-0"),
+      userInput(1, "q"),
+      systemMessage(2, "sys-2"),
+      planner(3, { input: 1000, cache: 0 }),
+      checkpoint(4, "cp-1"),
+      systemMessage(5, "sys-5"),
+      userInput(6, "q2"),
+      planner(7, { input: 2000, cache: 100 }),
+      systemMessage(8, "sys-8"),
+      planner(9, { input: 3000, cache: 100 }),
+    ]);
+
+    const first = cache.analyze(file);
+    assert.equal(first.checkpointStepIndex, 4);
+    assert.deepEqual(first.systemMessageStepIndices, [5, 8]);
+    assert.equal(first.postCheckpointStepIndex, 7);
+    assert.equal(first.systemMessageChars, "sys-5".length + "sys-8".length);
+
+    appendFileSync(file, `${JSON.stringify(checkpoint(10, "cp-2"))}\n`);
+    const afterSecondCheckpoint = cache.analyze(file);
+    assert.equal(afterSecondCheckpoint.checkpointStepIndex, 10);
+    assert.deepEqual(afterSecondCheckpoint.systemMessageStepIndices, []);
+    assert.equal(afterSecondCheckpoint.postCheckpointStepIndex, null);
+
+    appendFileSync(file, `${JSON.stringify(planner(11, { input: 4000, cache: 0 }))}\n`);
+    appendFileSync(file, `${JSON.stringify(systemMessage(12, "sys-12"))}\n`);
+    appendFileSync(file, `${JSON.stringify(planner(13, { input: 5000, cache: 0 }))}\n`);
+
+    const last = cache.analyze(file);
+    assert.deepEqual(last.systemMessageStepIndices, [12]);
+    // The second post-checkpoint planner must not overwrite the first.
+    assert.equal(last.postCheckpointStepIndex, 11);
+    assert.equal(last.systemMessageChars, "sys-12".length);
+  });
+
+  it("does not set postCheckpointStepIndex for a planner without tokens", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [checkpoint(0, "cp"), planner(1, { content: "draft" })]);
+
+    const result = analyze(file);
+    assert.equal(result.hasCheckpoint, true);
+    assert.equal(result.postCheckpointStepIndex, null);
+    assert.deepEqual(result.activePlannerSteps, []);
+  });
+});
+
+describe("detected workspace directory", () => {
+  it("walks up from the common directory to a package.json marker", () => {
+    const { directory, file } = makeTranscript();
+    const project = path.join(directory, "project");
+    const sourceDir = path.join(project, "src");
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(path.join(project, "package.json"), "{}", "utf8");
+
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { file_path: path.join(sourceDir, "a.ts") } },
+          { name: "view_file", args: { AbsolutePath: path.join(sourceDir, "b.ts") } },
+          { name: "read_file", args: { uri: pathToFileURL(path.join(sourceDir, "c.ts")).href } },
+          { name: "grep", args: { Cwd: sourceDir } },
+        ],
+      }),
+    ]);
+
+    assertSamePath(analyze(file).detectedWorkspaceDir, project);
+  });
+
+  it("accepts a GEMINI.md marker", () => {
+    const { directory, file } = makeTranscript();
+    const repo = path.join(directory, "repo");
+    mkdirSync(path.join(repo, "src", "nested"), { recursive: true });
+    writeFileSync(path.join(repo, "GEMINI.md"), "# rules", "utf8");
+
+    writeRecords(file, [
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { file_path: path.join(repo, "src", "a.ts") } },
+          { name: "read_file", args: { file_path: path.join(repo, "src", "nested", "b.ts") } },
+        ],
+      }),
+    ]);
+
+    assertSamePath(analyze(file).detectedWorkspaceDir, repo);
+  });
+
+  it("ignores metadata, SKILL.md, relative and secret paths", () => {
+    const { directory, file } = makeTranscript();
+    mkdirSync(path.join(directory, "docs"), { recursive: true });
+
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          {
+            name: "read_file",
+            args: { file_path: path.join(directory, ".gemini", "notes.md") },
+          },
+          {
+            name: "read_file",
+            args: { file_path: path.join(directory, "docs", "SKILL.md") },
+          },
+          { name: "read_file", args: { file_path: path.join("relative", "notes.md") } },
+          {
+            name: "read_file",
+            args: { file_path: path.join(directory, "sk-ABCDEFGH12345678", "a.md") },
+          },
+          {
+            name: "read_file",
+            args: { file_path: path.join(directory, "Bearer tok12345", "b.md") },
+          },
+          { name: "read_file", args: { AbsolutePath: "file:///C:/work/repo/.gemini/x/y.md" } },
+        ],
+      }),
+    ]);
+
+    assert.equal(analyze(file).detectedWorkspaceDir, null);
+  });
+
+  it("falls back to the common ancestor when it does not exist on disk", () => {
+    const { directory, file } = makeTranscript();
+    const ghost = path.join(directory, "ghost");
+
+    writeRecords(file, [
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { file_path: path.join(ghost, "src", "a.ts") } },
+          { name: "read_file", args: { file_path: path.join(ghost, "lib", "b.ts") } },
+        ],
+      }),
+    ]);
+
+    assert.equal(existsSync(ghost), false);
+    assertSamePath(analyze(file).detectedWorkspaceDir, ghost);
+  });
+
+  it("survives a checkpoint and matches a cold parse", () => {
+    const { directory, file } = makeTranscript();
+    const project = path.join(directory, "project");
+    mkdirSync(path.join(project, "src"), { recursive: true });
+    writeFileSync(path.join(project, "package.json"), "{}", "utf8");
+
+    const cache = new TranscriptCache();
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { file_path: path.join(project, "src", "a.ts") } },
+        ],
+      }),
+      checkpoint(2, "cp"),
+    ]);
+    cache.analyze(file);
+
+    appendFileSync(file, `${JSON.stringify(userInput(3, "next"))}\n`);
+    appendFileSync(
+      file,
+      `${JSON.stringify(
+        planner(4, {
+          input: 2000,
+          cache: 0,
+          toolCalls: [
+            { name: "view_file", args: { file_path: path.join(project, "src", "b.ts") } },
+          ],
+        }),
+      )}\n`,
+    );
+
+    const warm = cache.analyze(file);
+    const cold = new TranscriptCache().analyze(file);
+    assertSamePath(warm.detectedWorkspaceDir, project);
+    assert.deepEqual(warm.detectedWorkspaceDir, cold.detectedWorkspaceDir);
+    assert.deepEqual(turnAndDriverState(warm), turnAndDriverState(cold));
+  });
+});
+
+describe("incremental snapshot parity", () => {
+  it("matches a cold parse for the whole analysis of a rich fixture", () => {
+    const { directory, file } = makeTranscript();
+    const project = path.join(directory, "project");
+    mkdirSync(path.join(project, "src"), { recursive: true });
+    writeFileSync(path.join(project, "package.json"), "{}", "utf8");
+    const png = path.join(directory, "screen.png");
+    writeSyntheticPng(png, 1500, 1500);
+
+    const chunks: Record<string, unknown>[][] = [
+      [systemMessage(0, "system rules")],
+      [
+        userInput(1, "hello", [
+          { mime_type: "image/png", uri: pathToFileURL(png).href },
+        ]),
+      ],
+      [
+        planner(2, {
+          model: "gemini-4-neon",
+          input: 1000,
+          cache: 500,
+          output: 20,
+          content: "answer",
+          thinking: "reasoning",
+          toolCalls: [
+            { name: "read_file", args: { file_path: path.join(project, "src", "a.ts") } },
+          ],
+        }),
+      ],
+      [generic(3, "tool output")],
+      [
+        planner(4, {
+          model: "gemini-4-neon",
+          input: 2000,
+          cache: 1000,
+          output: 30,
+          content: "more",
+        }),
+      ],
+      [checkpoint(5, "summary", { input: 3000, cache: 0 })],
+      [
+        userInput(6, "next", [
+          { mime_type: "image/png", uri: pathToFileURL(png).href },
+        ]),
+      ],
+      [
+        planner(7, {
+          model: "claude-opus-5-5",
+          input: 1200,
+          cache: 100,
+          output: 40,
+          toolCalls: [
+            { name: "grep", args: { Cwd: path.join(project, "src"), query: "x" } },
+          ],
+        }),
+      ],
+      [generic(8, "grep output")],
+      [systemMessage(9, "extra rules")],
+      [
+        planner(10, {
+          model: "claude-opus-5-5",
+          input: 1500,
+          cache: 200,
+          output: 50,
+          content: "final",
+        }),
+      ],
+    ];
+
+    // The first chunk creates the file; every later chunk is an append.
+    const cache = new TranscriptCache();
+    for (const chunk of chunks) {
+      for (const record of chunk) appendFileSync(file, `${JSON.stringify(record)}\n`);
+      cache.analyze(file);
+    }
+
+    const warm = cache.analyze(file);
+    const cold = new TranscriptCache().analyze(file);
+    assert.deepEqual(warm, cold);
+
+    // Sanity checks: the fixture really exercises the v0.2.0 fields.
+    assert.equal(warm.sessionPlannerSteps, 4);
+    assert.equal(warm.sessionInputTokens, 1000 + 2000 + 1200 + 1500);
+    assert.equal(warm.sessionCacheReadTokens, 500 + 1000 + 100 + 200);
+    assert.equal(warm.sessionOutputTokens, 20 + 30 + 40 + 50);
+    assert.equal(warm.sessionTotalsPartial, false);
+    assert.equal(warm.activeUserTurns, 1);
+    assert.deepEqual(warm.activeUserTurnSnapshots, [1700]);
+    assert.equal(warm.postCheckpointStepIndex, 7);
+    assert.deepEqual(warm.systemMessageStepIndices, [9]);
+    assert.equal(warm.lastStepDriver?.kind, "tool_call");
+    assertSamePath(warm.detectedWorkspaceDir, project);
+    assert.equal(warm.mediaCount, 1);
+    assert.equal(warm.mediaTokens, 3000);
   });
 });
