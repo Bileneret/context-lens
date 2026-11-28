@@ -1592,6 +1592,75 @@ describe("detected workspace directory", () => {
     );
     assert.equal(unwrapToolArgString("plain/path.ts"), "plain/path.ts");
   });
+
+  it("treats mixed-case spellings of one directory as the same workspace", (context) => {
+    // macOS ships APFS case-insensitive by default (like NTFS); on a
+    // case-sensitive filesystem the spellings are genuinely distinct.
+    if (process.platform !== "win32" && process.platform !== "darwin") {
+      context.skip("the default filesystem is case-sensitive on this platform");
+      return;
+    }
+    const { directory, file } = makeTranscript();
+    const project = path.join(directory, "Project");
+    mkdirSync(path.join(project, "src"), { recursive: true });
+    writeFileSync(path.join(project, "package.json"), "{}", "utf8");
+
+    writeRecords(file, [
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { file_path: path.join(project, "src", "a.ts") } },
+          {
+            name: "read_file",
+            args: { file_path: path.join(directory, "project", "src", "b.ts") },
+          },
+        ],
+      }),
+    ]);
+
+    assertSamePath(analyze(file).detectedWorkspaceDir, project);
+  });
+
+  it("does not spend the candidate budget on case-variant duplicates", (context) => {
+    // 64 case spellings of one directory must collapse into a single
+    // candidate so a unique sibling still fits below MAX_WORKSPACE_CANDIDATES.
+    if (process.platform !== "win32" && process.platform !== "darwin") {
+      context.skip("the default filesystem is case-sensitive on this platform");
+      return;
+    }
+    const { directory, file } = makeTranscript();
+    const base = path.join(directory, "One", "two");
+    const alpha = path.join(base, "alphadir");
+    mkdirSync(path.join(alpha, "src"), { recursive: true });
+    writeFileSync(path.join(alpha, "package.json"), "{}", "utf8");
+
+    const letters = "alphadir".split("");
+    const spellings = Array.from({ length: 64 }, (_, index) =>
+      letters
+        .map((letter, bit) => (((index >> bit) & 1) === 1 ? letter.toUpperCase() : letter))
+        .join(""),
+    );
+
+    writeRecords(file, [
+      planner(1, {
+        input: 1000,
+        cache: 0,
+        toolCalls: [
+          ...spellings.map((spelling, index) => ({
+            name: "read_file",
+            args: { file_path: path.join(base, spelling, "src", `a${index}.ts`) },
+          })),
+          {
+            name: "read_file",
+            args: { file_path: path.join(alpha, "lib", "nested", "deep.ts") },
+          },
+        ],
+      }),
+    ]);
+
+    assertSamePath(analyze(file).detectedWorkspaceDir, alpha);
+  });
 });
 
 describe("incremental snapshot parity", () => {

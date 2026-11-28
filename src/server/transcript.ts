@@ -584,9 +584,9 @@ const MAX_WORKSPACE_CANDIDATES = 64;
 /** Files/directories whose presence marks a workspace root. */
 const WORKSPACE_MARKERS = [".git", ".agent", "GEMINI.md", "AGENTS.md", "package.json"] as const;
 
-/** Case-insensitive on Windows, exact elsewhere. */
+/** Case-insensitive on Windows and macOS (default APFS), exact elsewhere. */
 function samePath(left: string, right: string): boolean {
-  return process.platform === "win32"
+  return process.platform === "win32" || process.platform === "darwin"
     ? left.toLowerCase() === right.toLowerCase()
     : left === right;
 }
@@ -795,7 +795,8 @@ function detectWorkspaceDir(candidates: readonly string[]): string | null {
   const groups = new Map<string, string[]>();
   for (const dir of candidates) {
     const root = path.parse(dir).root;
-    const key = process.platform === "win32" ? root.toLowerCase() : root;
+    const key =
+      process.platform === "win32" || process.platform === "darwin" ? root.toLowerCase() : root;
     const bucket = groups.get(key);
     if (bucket === undefined) groups.set(key, [dir]);
     else bucket.push(dir);
