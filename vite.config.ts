@@ -6,6 +6,8 @@ import { viteSingleFile } from "vite-plugin-singlefile";
 
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
 const outDir = resolve(projectRoot, "dist");
+/** Where vite writes the entry document before it is renamed to `app.html`. */
+const emitted = resolve(outDir, "index.html");
 
 /**
  * Vite always emits the entry HTML under its source name (`index.html`), and
@@ -16,11 +18,17 @@ const outDir = resolve(projectRoot, "dist");
 function emitAppHtml() {
   return {
     name: "context-lens:emit-app-html",
+    buildStart() {
+      // A failed UI build must not leave a stale document behind, so the
+      // previous artifacts are dropped before vite writes the new ones.
+      rmSync(emitted, { force: true });
+      rmSync(resolve(outDir, "app.html"), { force: true });
+    },
     closeBundle() {
-      const emitted = resolve(outDir, "index.html");
-      if (existsSync(emitted)) {
-        renameSync(emitted, resolve(outDir, "app.html"));
+      if (!existsSync(emitted)) {
+        throw new Error("context-lens: vite did not emit dist/index.html");
       }
+      renameSync(emitted, resolve(outDir, "app.html"));
 
       // singlefile must leave nothing else behind; drop leftovers defensively
       // so `dist/` always contains exactly `server.mjs` and `app.html`.

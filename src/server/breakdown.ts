@@ -17,7 +17,6 @@ import type {
   BreakdownCategory,
   BreakdownSource,
   CacheMetrics,
-  CategoryId,
   CompactionStats,
   ContextLensPayload,
   ConversationSummary,
@@ -25,7 +24,11 @@ import type {
   TopHeavyStep,
   WarningCode,
 } from "../shared/types.ts";
-import { DEFAULT_ALERT_SETTINGS, SCHEMA_VERSION } from "../shared/types.ts";
+import {
+  CATEGORY_IDS,
+  DEFAULT_ALERT_SETTINGS,
+  SCHEMA_VERSION,
+} from "../shared/types.ts";
 import type { ConfigScanResult } from "./config_reader.ts";
 import type { DbConversationSnapshot, DbStat } from "./db_reader.ts";
 import { TOKEN_GROUP } from "./db_reader.ts";
@@ -177,14 +180,6 @@ export function computeRevision(input: RevisionInput): string {
 /* -------------------------------------------------------------------------- */
 /* Categories                                                                 */
 /* -------------------------------------------------------------------------- */
-
-const CATEGORY_IDS: readonly CategoryId[] = [
-  "messages",
-  "mcp_tools",
-  "skills",
-  "meta_context",
-  "system_base",
-];
 
 /**
  * Converts raw per-category numbers into the final payload slices.

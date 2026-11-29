@@ -15,6 +15,7 @@ import type {
   DrilldownItem,
   Language,
 } from "../../shared/types.ts";
+import { CATEGORY_IDS } from "../../shared/types.ts";
 import {
   categoryLabel,
   DASH,
@@ -55,14 +56,6 @@ export type CategoryListOptions = {
   /** Opens one local config/rule/skill file from a drilldown row. */
   onOpenFile?: (fileUri: string) => void;
 };
-
-const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
-  "messages",
-  "mcp_tools",
-  "skills",
-  "meta_context",
-  "system_base",
-];
 
 type Row = {
   item: HTMLElement;

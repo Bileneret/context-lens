@@ -16,6 +16,8 @@ import { pathToFileURL } from "node:url";
 import {
   DEFAULT_IMAGE_TOKENS,
   MAX_ACTIVE_READ_BYTES,
+  MAX_FULL_TEXT_INDEXES,
+  MAX_TRANSCRIPT_CACHE_ENTRIES,
   TranscriptCache,
   estimateMediaTokens,
   unwrapToolArgString,
@@ -1890,5 +1892,130 @@ describe("incremental snapshot parity", () => {
     assertSamePath(warm.detectedWorkspaceDir, project);
     assert.equal(warm.mediaCount, 1);
     assert.equal(warm.mediaTokens, 3000);
+  });
+});
+
+describe("incremental full-text index", () => {
+  it("merges appended transcript_full.jsonl lines and matches a cold parse", () => {
+    const { directory, file } = makeTranscript();
+    const fullFile = path.join(directory, "transcript_full.jsonl");
+    const cache = new TranscriptCache();
+
+    const firstContent = "A".repeat(120);
+
+    writeRecords(file, [
+      userInput(0, "q"),
+      planner(1, { input: 1000, cache: 0, content: "short...", truncated: ["content"] }),
+    ]);
+    writeRecords(fullFile, [planner(1, { content: firstContent })]);
+
+    const initial = cache.analyze(file);
+    assert.equal(initial.assistantTextChars, firstContent.length);
+
+    const firstResult = "B".repeat(140);
+    const secondResult = "D".repeat(180);
+    const secondContent = "C".repeat(160);
+
+    appendFileSync(
+      file,
+      `${JSON.stringify(generic(5, "first...", undefined, ["content"]))}\n`,
+    );
+    // Two truncated records of one step share `GENERIC#5`; the incremental
+    // index must keep both ranges in file order.
+    appendFileSync(
+      file,
+      `${JSON.stringify(generic(5, "second...", undefined, ["content"]))}\n`,
+    );
+    appendFileSync(file, `${JSON.stringify(userInput(6, "follow up"))}\n`);
+    appendFileSync(
+      file,
+      `${JSON.stringify(planner(7, { input: 2000, cache: 100, content: secondContent }))}\n`,
+    );
+    appendFileSync(fullFile, `${JSON.stringify(generic(5, firstResult))}\n`);
+    appendFileSync(fullFile, `${JSON.stringify(generic(5, secondResult))}\n`);
+
+    const warm = cache.analyze(file);
+    const cold = new TranscriptCache().analyze(file);
+
+    assert.deepEqual(warm, cold);
+    assert.equal(warm.toolResultChars, firstResult.length + secondResult.length);
+    assert.equal(warm.assistantTextChars, firstContent.length + secondContent.length);
+  });
+
+  it("rebuilds the index when the previous last line had no trailing newline", () => {
+    const { directory, file } = makeTranscript();
+    const fullFile = path.join(directory, "transcript_full.jsonl");
+    const cache = new TranscriptCache();
+
+    const firstContent = "E".repeat(90);
+    writeRecords(file, [
+      planner(1, { input: 1000, cache: 0, content: "short...", truncated: ["content"] }),
+    ]);
+    // A partially written last line: indexed once, but not appendable.
+    writeFileSync(fullFile, JSON.stringify(planner(1, { content: firstContent })), "utf8");
+    assert.equal(cache.analyze(file).assistantTextChars, firstContent.length);
+
+    const secondContent = "F".repeat(110);
+    appendFileSync(
+      file,
+      `${JSON.stringify(
+        planner(2, { input: 2000, cache: 0, content: "short 2...", truncated: ["content"] }),
+      )}\n`,
+    );
+    appendFileSync(fullFile, `\n${JSON.stringify(planner(2, { content: secondContent }))}\n`);
+
+    const warm = cache.analyze(file);
+    const cold = new TranscriptCache().analyze(file);
+
+    // The tail line must not be counted twice after the full rebuild.
+    assert.deepEqual(warm, cold);
+    assert.equal(warm.assistantTextChars, firstContent.length + secondContent.length);
+  });
+});
+
+describe("cache bounds", () => {
+  it("evicts the oldest transcript entries past MAX_TRANSCRIPT_CACHE_ENTRIES", () => {
+    const cache = new TranscriptCache();
+    const files: string[] = [];
+
+    for (let index = 0; index < MAX_TRANSCRIPT_CACHE_ENTRIES + 5; index += 1) {
+      const { file } = makeTranscript();
+      writeRecords(file, [
+        userInput(0, `q${index}`),
+        planner(1, { input: 1000 + index, cache: 0 }),
+      ]);
+      cache.analyze(file);
+      files.push(file);
+    }
+
+    assert.ok(cache.size <= MAX_TRANSCRIPT_CACHE_ENTRIES);
+    assert.equal(cache.size, MAX_TRANSCRIPT_CACHE_ENTRIES);
+
+    // The oldest entry was evicted, yet re-reading it still yields its data.
+    assert.equal(cache.analyze(files[0]).lastUsage?.inputTokens, 1000);
+    assert.ok(cache.size <= MAX_TRANSCRIPT_CACHE_ENTRIES);
+  });
+
+  it("evicts the oldest full-text indexes past MAX_FULL_TEXT_INDEXES", () => {
+    const cache = new TranscriptCache();
+
+    for (let index = 0; index < MAX_FULL_TEXT_INDEXES + 3; index += 1) {
+      const { directory, file } = makeTranscript();
+      writeRecords(file, [
+        planner(1, {
+          input: 1000 + index,
+          cache: 0,
+          content: "short...",
+          truncated: ["content"],
+        }),
+      ]);
+      writeRecords(path.join(directory, "transcript_full.jsonl"), [
+        planner(1, { content: `FULL ${index}` }),
+      ]);
+      assert.equal(cache.analyze(file).assistantTextChars, `FULL ${index}`.length);
+    }
+
+    assert.ok(cache.fullTextIndexSize <= MAX_FULL_TEXT_INDEXES);
+    assert.equal(cache.fullTextIndexSize, MAX_FULL_TEXT_INDEXES);
   });
 });

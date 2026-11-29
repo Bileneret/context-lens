@@ -8,11 +8,13 @@ import { z } from "zod";
 import {
   APP_RESOURCE_MIME_TYPE,
   APP_RESOURCE_URI,
+  CATEGORY_IDS,
   SCHEMA_VERSION,
   type ContextDiagnosticsPayload,
   type ContextLensPayload,
   type LensSettingsPatch,
 } from "../shared/types.ts";
+import { APP_VERSION } from "../shared/version.ts";
 import {
   annotationRevisionKey,
   buildContextLensPayload,
@@ -51,7 +53,6 @@ import {
   type TranscriptAnalysis,
 } from "./transcript.ts";
 
-const VERSION = "0.3.0";
 const SERVER_NAME = "context-lens";
 
 /** Env prefixes whose *names* (never values) are logged for diagnostics. */
@@ -86,13 +87,18 @@ function logStartup(dataDir: string | null, settings: ReturnType<typeof loadSett
     .sort();
 
   const lines = [
-    `[context-lens] v${VERSION} started on Node ${process.version}`,
+    `[context-lens] v${APP_VERSION} started on Node ${process.version}`,
     `[context-lens] data dir: ${dataDir ?? "(not provided)"}`,
     `[context-lens] surfaces: auxPane=${settings.surfaces.auxPane} global=${settings.surfaces.global} inline=${settings.surfaces.inline}`,
     `[context-lens] env vars present: ${envNames.length > 0 ? envNames.join(", ") : "(none)"}`,
   ];
   process.stderr.write(`${lines.join("\n")}\n`);
 }
+
+type CachedAppHtml = { path: string; mtimeMs: number; size: number; html: string };
+
+/** Last successfully served bundle, keyed by path + stat fingerprint. */
+let cachedAppHtml: CachedAppHtml | null = null;
 
 /** Rebuilt `dist/app.html`, or an override for faster UI iteration. */
 function loadAppHtml(): string {
@@ -103,9 +109,26 @@ function loadAppHtml(): string {
   ];
 
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return readFileSync(candidate, "utf8");
+    if (!existsSync(candidate)) continue;
+    try {
+      const stats = statSync(candidate);
+      if (
+        cachedAppHtml !== null &&
+        cachedAppHtml.path === candidate &&
+        cachedAppHtml.mtimeMs === stats.mtimeMs &&
+        cachedAppHtml.size === stats.size
+      ) {
+        return cachedAppHtml.html;
+      }
+      const html = readFileSync(candidate, "utf8");
+      cachedAppHtml = { path: candidate, mtimeMs: stats.mtimeMs, size: stats.size, html };
+      return html;
+    } catch {
+      // Unreadable candidate: keep looking, then fall back to the placeholder.
+    }
   }
 
+  cachedAppHtml = null;
   process.stderr.write(
     `[context-lens] app.html not found (looked at: ${candidates.join(", ")}); serving built-in placeholder\n`,
   );
@@ -343,7 +366,7 @@ function diagnosticsResult(
 /* Server                                                                     */
 /* -------------------------------------------------------------------------- */
 
-const server = new McpServer({ name: SERVER_NAME, version: VERSION });
+const server = new McpServer({ name: SERVER_NAME, version: APP_VERSION });
 
 registerAppResource(
   server,
@@ -499,9 +522,7 @@ registerAppTool(
     inputSchema: {
       conversationId: z.string().optional(),
       kind: z.enum(["category", "cache", "what_if", "env"]),
-      categoryId: z
-        .enum(["messages", "mcp_tools", "skills", "meta_context", "system_base"])
-        .optional(),
+      categoryId: z.enum(CATEGORY_IDS).optional(),
     },
     // App-only: no entrypoints key, so the model never sees this tool and it
     // costs zero prompt tokens.
@@ -555,7 +576,7 @@ registerAppTool(
         limit: CONVERSATION_LIST_LIMIT,
       });
       const info = buildDiagnosticInfo({
-        pluginVersion: VERSION,
+        pluginVersion: APP_VERSION,
         payload,
         dbInfo,
         config: inputs.config,

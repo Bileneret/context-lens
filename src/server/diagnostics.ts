@@ -846,7 +846,6 @@ const ALERT_SILENT_STATUSES: ReadonlySet<ContextLensStatus> = new Set([
   "empty",
   "post_compaction",
   "no_tokens",
-  "scaffold",
 ]);
 
 /** Inputs of {@link buildContextAlerts}. */

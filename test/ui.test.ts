@@ -7,7 +7,9 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { parseEagerServers, readPositiveInteger } from "../src/ui/components/ControlsBar.ts";
 import { sliceWidthPercent } from "../src/ui/components/StackedBar.ts";
 import {
@@ -40,6 +42,7 @@ import {
   type WhatIfSimState,
 } from "../src/ui/i18n.ts";
 import {
+  CATEGORY_IDS,
   DEFAULT_LENS_SETTINGS,
   SCHEMA_VERSION,
   type BreakdownCategory,
@@ -54,6 +57,7 @@ import {
   type WhatIfPluginGroup,
   type WhatIfSkillItem,
 } from "../src/shared/types.ts";
+import { APP_VERSION } from "../src/shared/version.ts";
 
 const BASE_TIME = Date.UTC(2026, 0, 1, 12, 0, 0);
 
@@ -1778,5 +1782,62 @@ describe("v0.3.1 i18n coverage", () => {
       assert.equal(RU_MESSAGES[key].includes("{"), false, `RU "${key}" has a placeholder`);
       assert.equal(RU_MESSAGES[key].includes("}"), false, `RU "${key}" has a placeholder`);
     }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1 contract parity                                                     */
+/* -------------------------------------------------------------------------- */
+
+describe("v0.3.1 contract parity", () => {
+  const stylesCss = readFileSync(
+    fileURLToPath(new URL("../src/ui/styles.css", import.meta.url)),
+    "utf8",
+  );
+  const packageJson = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
+  ) as { version?: unknown };
+  const pluginJson = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../plugin.json", import.meta.url)), "utf8"),
+  ) as { version?: unknown };
+
+  it("labels every shared category id in both locales", () => {
+    for (const id of CATEGORY_IDS) {
+      const key = `category.${id}` as MessageKey;
+
+      assert.equal(typeof EN_MESSAGES[key], "string", `missing EN "${key}"`);
+      assert.ok(EN_MESSAGES[key].trim().length > 0, `empty EN "${key}"`);
+      assert.equal(typeof RU_MESSAGES[key], "string", `missing RU "${key}"`);
+      assert.ok(RU_MESSAGES[key].trim().length > 0, `empty RU "${key}"`);
+    }
+  });
+
+  it("ships a colour token and the three category rules per id", () => {
+    for (const id of CATEGORY_IDS) {
+      for (const selector of [
+        `--cl-cat-${id}`,
+        `.lens-dot--${id}`,
+        `.lens-bar__slice--${id}`,
+        `.lens-grid__cell--${id}`,
+      ]) {
+        assert.ok(
+          stylesCss.includes(selector),
+          `styles.css has no "${selector}" for category "${id}"`,
+        );
+      }
+    }
+  });
+
+  it("keeps package.json, plugin.json and APP_VERSION in sync", () => {
+    assert.equal(
+      packageJson.version,
+      APP_VERSION,
+      "package.json version must match src/shared/version.ts",
+    );
+    assert.equal(
+      pluginJson.version,
+      APP_VERSION,
+      "plugin.json version must match src/shared/version.ts",
+    );
   });
 });

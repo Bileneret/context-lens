@@ -35,6 +35,10 @@ export const HEAD_READ_BYTES = 64 * 1024;
 export const DEFAULT_IMAGE_TOKENS = 560;
 /** Lower bound for an image token estimate. */
 export const MIN_IMAGE_TOKENS = 258;
+/** LRU bound for cached per-file transcript analyses. */
+export const MAX_TRANSCRIPT_CACHE_ENTRIES = 32;
+/** LRU bound for cached `transcript_full.jsonl` byte-offset indexes. */
+export const MAX_FULL_TEXT_INDEXES = 16;
 
 /** One working request inside the active window. */
 export type PlannerStepInfo = {
@@ -449,10 +453,23 @@ type FullTextRange = { start: number; end: number };
 type FullTextIndex = {
   mtimeMs: number;
   size: number;
+  /** Byte offset right after the last indexed newline. */
+  endOffset: number;
+  /** `true` when `endOffset` ends on a line boundary, so appends can be scanned. */
+  appendable: boolean;
   /** `type#step_index` -> byte ranges of every matching line, in file order. */
   ranges: Map<string, FullTextRange[]>;
 };
 type FullTextIndexStore = Map<string, FullTextIndex | null>;
+
+/** Ranges discovered while scanning one [start, end) byte window. */
+type FullTextScan = {
+  ranges: Map<string, FullTextRange[]>;
+  /** Offset right after the last complete newline of the window. */
+  endOffset: number;
+  /** `true` when the window ended on a newline (no carry remained). */
+  appendable: boolean;
+};
 
 const FULL_TEXT_INDEX_CHUNK = 1024 * 1024;
 
@@ -475,22 +492,29 @@ function indexFullTextLine(
 }
 
 /**
- * Streams `transcript_full.jsonl` and records line byte offsets only.
+ * Streams `transcript_full.jsonl` over `[startOffset, endOffset)` and records
+ * line byte offsets only.
  *
  * Full contents are never retained: the index is a few hundred kilobytes even
  * for a 20 MB file, and `createFullTextResolver` reads just the requested
- * lines with `readRange`.
+ * lines with `readRange`. A trailing line without `\n` is indexed (it may be
+ * the only copy of the newest record) but leaves `appendable` false so a later
+ * append cannot duplicate it.
  */
-function buildFullTextIndex(fullPath: string, stats: Stats): FullTextIndex {
+function scanFullTextRange(
+  fullPath: string,
+  startOffset: number,
+  endOffset: number,
+): FullTextScan {
   const descriptor = openSync(fullPath, "r");
   try {
     const ranges = new Map<string, FullTextRange[]>();
-    let position = 0;
+    let position = startOffset;
     let carry = Buffer.alloc(0);
-    let carryStart = 0;
+    let carryStart = startOffset;
 
-    while (position < stats.size) {
-      const length = Math.min(FULL_TEXT_INDEX_CHUNK, stats.size - position);
+    while (position < endOffset) {
+      const length = Math.min(FULL_TEXT_INDEX_CHUNK, endOffset - position);
       const chunk = Buffer.alloc(length);
       let filled = 0;
       while (filled < length) {
@@ -524,13 +548,28 @@ function buildFullTextIndex(fullPath: string, stats: Stats): FullTextIndex {
     }
 
     if (carry.length > 0) {
-      indexFullTextLine(ranges, carry.toString("utf8"), carryStart, stats.size);
+      indexFullTextLine(ranges, carry.toString("utf8"), carryStart, endOffset);
     }
 
-    return { mtimeMs: stats.mtimeMs, size: stats.size, ranges };
+    // `carryStart` always points right after the last complete newline.
+    return { ranges, endOffset: carryStart, appendable: carry.length === 0 };
   } finally {
     closeSync(descriptor);
   }
+}
+
+/** Builds a byte-offset index for the whole file (cold path). */
+function buildFullTextIndex(fullPath: string, stats: Stats): FullTextIndex {
+  const scan = scanFullTextRange(fullPath, 0, stats.size);
+  return {
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    // A trailing partial line is indexed but cannot be extended in place: a
+    // later append must rebuild the index instead of duplicating the tail.
+    endOffset: scan.appendable ? stats.size : scan.endOffset,
+    appendable: scan.appendable,
+    ranges: scan.ranges,
+  };
 }
 
 function createFullTextResolver(
@@ -558,8 +597,36 @@ function createFullTextResolver(
 
     const cached = store.get(fullPath);
     if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+      touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES);
       index = cached;
       return index;
+    }
+
+    // The file only grew and the previous index ended on a line boundary:
+    // scan just the new bytes and merge their ranges into the cached index.
+    if (
+      cached &&
+      cached.appendable &&
+      stats.size > cached.size &&
+      cached.endOffset <= stats.size
+    ) {
+      try {
+        const scan = scanFullTextRange(fullPath, cached.endOffset, stats.size);
+        for (const [key, list] of scan.ranges) {
+          const existing = cached.ranges.get(key);
+          if (existing === undefined) cached.ranges.set(key, list);
+          else existing.push(...list); // File order is preserved.
+        }
+        cached.mtimeMs = stats.mtimeMs;
+        cached.size = stats.size;
+        cached.endOffset = scan.appendable ? stats.size : scan.endOffset;
+        cached.appendable = scan.appendable;
+        touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES);
+        index = cached;
+        return index;
+      } catch {
+        // Unreadable append window: fall back to a full rebuild below.
+      }
     }
 
     try {
@@ -568,6 +635,7 @@ function createFullTextResolver(
       index = null;
     }
     store.set(fullPath, index);
+    touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES);
     return index;
   };
 
@@ -1726,6 +1794,20 @@ export function emptyTranscriptAnalysis(): TranscriptAnalysis {
 /* Cache                                                                      */
 /* -------------------------------------------------------------------------- */
 
+/** Touches `key` in a Map-backed LRU and evicts the oldest entry past `maxSize`. */
+function touchLru<K, V>(cache: Map<K, V>, key: K, maxSize: number): void {
+  // `has` keeps the helper correct for maps whose values may be `undefined`.
+  if (!cache.has(key)) return;
+  const value = cache.get(key) as V;
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 type CacheEntry = {
   mtimeMs: number;
   size: number;
@@ -1751,6 +1833,16 @@ export class TranscriptCache {
   /** Byte-offset indexes for `transcript_full.jsonl`, keyed by file path. */
   private readonly fullTextIndexes: FullTextIndexStore = new Map();
 
+  /** Number of cached transcript entries (bounded by the LRU). */
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /** Number of cached full-text indexes (bounded by the LRU). */
+  get fullTextIndexSize(): number {
+    return this.fullTextIndexes.size;
+  }
+
   /** Removes every cached file (mainly for tests and settings changes). */
   clear(): void {
     this.entries.clear();
@@ -1765,6 +1857,7 @@ export class TranscriptCache {
 
     const cached = this.entries.get(filePath);
     if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
       return cloneAnalysis(cached.snapshot);
     }
 
@@ -1791,6 +1884,7 @@ export class TranscriptCache {
         mtimeMs: stats.mtimeMs,
         size: stats.size,
       });
+      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
       return cloneAnalysis(cached.snapshot);
     }
 
@@ -1836,6 +1930,7 @@ export class TranscriptCache {
       state,
       snapshot,
     });
+    touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
 
     return snapshot;
   }
@@ -1874,6 +1969,7 @@ export class TranscriptCache {
         state,
         snapshot,
       });
+      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
       return snapshot;
     }
 
@@ -1888,6 +1984,7 @@ export class TranscriptCache {
       state,
       snapshot,
     });
+    touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
     return snapshot;
   }
 }

@@ -7,6 +7,60 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-11-29
+
+### Fixed
+
+- **Audit batch 1** (PR #1 by [@DmytroHnylytskyi](https://github.com/DmytroHnylytskyi),
+  branch `fix/audit-batch-1`): the cache-drop detector now scans the entire active window
+  and reports `burnRateWindowed` when the burn-rate sparkline is windowed to 40 steps;
+  `SKILL.md` frontmatter and JSON files parse correctly with CRLF line endings and a
+  UTF-8 BOM; the redactor recognises GitHub token prefixes `gh[opusr]_`; manual window
+  limit overrides are capped at `Number.MAX_SAFE_INTEGER`; `formatTokens` rounds
+  `999.95K` up to `1M`; and conversation/config identifiers sort independently of the
+  ambient locale.
+- **Parsers and settings**: subagents are detected from the full title before truncation;
+  protobuf annotations are parsed at the top level and 1-2 hex-digit `\x` escapes are
+  decoded; a partially valid `settings.json` is salvaged field by field with a
+  `settings.json.bak` backup; unknown models take `nativeWindowTokens` from
+  `modelWindowOverrides`; MCP cache matching is exclusive so servers are never counted
+  twice; JPEG `0xFF` fill bytes are skipped; duplicate `type#step_index` entries in
+  `transcript_full.jsonl` resolve in occurrence order; and character counters use Unicode
+  code points instead of UTF-16 units.
+- **Revisions, degradation and UI**: revision handling follows one `computeRevision`
+  contract; database and transcript failures degrade observably through `warningCodes`
+  without caching transient DB failures and without fabricating a 100% `system_base` on
+  unmapped schemas; `structuredContent` uses the single `classifyToolResult` classifier;
+  drawers are guarded against conversation-switch races with `conversationId` and
+  sequence invalidation; surface and alert checkboxes use `setCheckedWhenIdle`; the
+  footer reports an honest `Static snapshot` status when polling is unavailable and hides
+  the cadence in `inline` mode; background polling failures honour exponential backoff;
+  and the cache drawer labels windowed burn-rate series.
+
+### Security
+
+- Line-wrapped secret redaction strips only line breaks and adjacent indentation so
+  ordinary phrases containing spaces are never corrupted; Handoff now uses the shared
+  `redactTextWithCount` engine.
+- `sanitizeTitle` strips ANSI escape sequences, control, bidi, and zero-width characters.
+- Media URI reads are scoped to the conversation/brain root and reject UNC paths and
+  symlink escapes.
+
+### Changed
+
+- Single `APP_VERSION` and `CATEGORY_IDS` sources of truth replace duplicated constants,
+  and the dead `scaffold` status is removed.
+- `vite.config.ts` removes stale `dist/app.html` before each build and fails fast if
+  `dist/index.html` is not emitted; `package-zip.mjs` validates `plugin.json` and
+  `mcp_config.json` paths against archive entries before packaging.
+- `run-tests.mjs` builds `dist/server.mjs` automatically on a fresh clone.
+
+### Performance
+
+- `loadAppHtml` caches `dist/app.html` by `(path, mtimeMs, size)`.
+- `TranscriptCache` uses bounded LRU eviction with incremental `transcript_full.jsonl`
+  byte-offset indexing.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

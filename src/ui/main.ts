@@ -33,6 +33,7 @@ import {
   type Language,
   type LensSettingsPatch,
 } from "../shared/types.ts";
+import { APP_VERSION } from "../shared/version.ts";
 import { createAlertStrip } from "./components/AlertStrip.ts";
 import { createCacheFooter } from "./components/CacheFooter.ts";
 import { createCategoryList } from "./components/CategoryList.ts";
@@ -51,8 +52,6 @@ import {
   isInlineSurface,
   t,
 } from "./i18n.ts";
-
-const APP_VERSION = "0.3.0";
 
 /** Grace period for the host to deliver the opening `ontoolresult`. */
 const BOOTSTRAP_DELAY_MS = 900;

@@ -108,13 +108,23 @@ export const DEFAULT_LENS_SETTINGS: DeepReadonly<LensSettings> = Object.freeze({
 /** Shape of the locally stored session log that produced the numbers. */
 export type TranscriptGeneration = "gen1" | "gen2" | "gen3" | "unknown";
 
-/** The five honest context categories. */
-export type CategoryId =
-  | "messages"
-  | "mcp_tools"
-  | "skills"
-  | "meta_context"
-  | "system_base";
+/**
+ * The five honest context categories, in render/aggregation order.
+ *
+ * This tuple is the single source of truth: ordering matters (the last positive
+ * slice absorbs rounding), so consumers must map over it instead of keeping a
+ * local copy.
+ */
+export const CATEGORY_IDS = [
+  "messages",
+  "mcp_tools",
+  "skills",
+  "meta_context",
+  "system_base",
+] as const;
+
+/** One of the {@link CATEGORY_IDS} entries. */
+export type CategoryId = (typeof CATEGORY_IDS)[number];
 
 /** One slice of the context window. */
 export type BreakdownCategory = {
@@ -164,8 +174,7 @@ export type ContextLensStatus =
   | "no_tokens"
   | "partial"
   | "empty"
-  | "post_compaction"
-  | "scaffold";
+  | "post_compaction";
 
 /** Where the category numbers came from. */
 export type BreakdownSource = "exact_db" | "estimated" | "none";

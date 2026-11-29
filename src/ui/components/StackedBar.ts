@@ -18,6 +18,7 @@
  */
 
 import type { BreakdownCategory, ContextLensPayload, Language } from "../../shared/types.ts";
+import { CATEGORY_IDS } from "../../shared/types.ts";
 import {
   allocateGridCells,
   formatTokens,
@@ -68,15 +69,6 @@ const GRID_CELLS = 100;
 export function sliceWidthPercent(fillFraction: number, share: number): number {
   return clamp(fillFraction * share * 100, 0, 100);
 }
-
-/** Stable display order of the five categories. */
-const CATEGORY_IDS: readonly BreakdownCategory["id"][] = [
-  "messages",
-  "mcp_tools",
-  "skills",
-  "meta_context",
-  "system_base",
-];
 
 export function createStackedBar(options: StackedBarOptions): StackedBar {
   const barButton = el("button", {

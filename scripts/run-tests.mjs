@@ -8,7 +8,7 @@
  * listed explicitly here instead.
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +24,30 @@ const files = readdirSync(testDir)
 if (files.length === 0) {
   console.error("run-tests: no *.test.ts files found in test/");
   process.exit(1);
+}
+
+// A fresh clone has no `dist/server.mjs`; tests that load the bundle need it,
+// so build it once here instead of failing with a missing module error.
+const serverBundle = path.join(projectRoot, "dist", "server.mjs");
+if (!existsSync(serverBundle)) {
+  console.log("run-tests: dist/server.mjs is missing, building it first");
+  const build = spawnSync(
+    process.execPath,
+    [path.join(projectRoot, "scripts", "build-server.mjs")],
+    { cwd: projectRoot, stdio: "inherit" },
+  );
+  if (build.error) {
+    console.error(
+      `run-tests: failed to build dist/server.mjs: ${build.error.message}`,
+    );
+    process.exit(1);
+  }
+  if (build.status !== 0) {
+    console.error(
+      `run-tests: building dist/server.mjs failed (exit code ${build.status ?? "unknown"})`,
+    );
+    process.exit(1);
+  }
 }
 
 const result = spawnSync(

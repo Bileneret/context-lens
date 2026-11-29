@@ -12,6 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { APP_VERSION } from "../src/shared/version.ts";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverPath = path.join(projectRoot, "dist", "server.mjs");
@@ -179,7 +180,7 @@ async function connectClient(options: ClientOptions = {}): Promise<StdioClient> 
   });
 
   assert.equal(init.serverInfo?.name, "context-lens", "unexpected server name");
-  assert.equal(init.serverInfo?.version, "0.3.0", "unexpected server version");
+  assert.equal(init.serverInfo?.version, APP_VERSION, "unexpected server version");
 
   client.notify("notifications/initialized");
   return client;
@@ -903,7 +904,10 @@ describe("dist/server.mjs", () => {
         "startup diagnostics on stderr",
       );
       const stderr = client.stderr;
-      assert.match(stderr, /\[context-lens\] v0\.3\.0 started on Node v/);
+      assert.ok(
+        stderr.includes(`[context-lens] v${APP_VERSION} started on Node v`),
+        "startup log should name the running version",
+      );
       assert.ok(
         stderr.includes("CONTEXT_LENS_SMOKE_SECRET"),
         "env variable names should be reported",
@@ -1578,7 +1582,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
       const payload = diagnosticsPayloadOf(result);
       assert.equal(payload.kind, "env");
       assert.equal(payload.schemaVersion, 1);
-      assert.equal(payload.pluginVersion, "0.3.0");
+      assert.equal(payload.pluginVersion, APP_VERSION);
       assert.equal(payload.nodeVersion, process.version);
 
       const text = payload.text as string;

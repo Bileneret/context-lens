@@ -1612,7 +1612,7 @@ describe("buildContextAlerts – gates", () => {
   it("stays silent for statuses without a usable measurement", () => {
     const input = allThresholdsCrossed();
 
-    for (const status of ["empty", "post_compaction", "no_tokens", "scaffold"] as const) {
+    for (const status of ["empty", "post_compaction", "no_tokens"] as const) {
       assert.deepEqual(buildContextAlerts({ ...input, status }), [], status);
     }
   });

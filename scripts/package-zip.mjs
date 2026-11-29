@@ -56,6 +56,77 @@ function toPosix(name) {
   return name.split(path.sep).join("/");
 }
 
+/** Prefix that mcp_config.json uses to point into the installed plugin. */
+const PLUGIN_ROOT_PREFIX = "${PLUGIN_ROOT}/";
+
+/** Normalizes a manifest/MCP path to the POSIX form used by archive entries. */
+function normalizeEntryPath(name) {
+  return name.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/** Fails fast when a manifest reference would not be part of the archive. */
+function assertRequiredEntry(entryPath, label) {
+  if (!REQUIRED_ENTRIES.includes(entryPath)) {
+    throw new Error(
+      `${label} points to ${entryPath}, which is not a required archive entry (${REQUIRED_ENTRIES.join(", ")})`,
+    );
+  }
+}
+
+/**
+ * Verifies that the paths declared by `plugin.json` and `mcp_config.json` are
+ * exactly the files the archive ships. Runs before `collectEntries()` so a
+ * mismatch fails before anything is written.
+ */
+function validateManifestConsistency() {
+  if (manifest.logo !== undefined && manifest.logo !== null) {
+    if (typeof manifest.logo !== "string") {
+      throw new Error("plugin.json: logo must be a string path");
+    }
+    assertRequiredEntry(normalizeEntryPath(manifest.logo), "plugin.json: logo");
+  }
+
+  const mcpConfigPath = path.resolve(projectRoot, "mcp_config.json");
+  if (!existsSync(mcpConfigPath)) {
+    throw new Error("mcp_config.json is missing");
+  }
+  const mcpConfig = JSON.parse(readFileSync(mcpConfigPath, "utf8"));
+  const servers = mcpConfig.mcpServers;
+  if (servers === undefined) return;
+  if (servers === null || typeof servers !== "object" || Array.isArray(servers)) {
+    throw new Error("mcp_config.json: mcpServers must be an object");
+  }
+
+  for (const [serverName, server] of Object.entries(servers)) {
+    if (server === null || typeof server !== "object") continue;
+
+    const references = [];
+    if (
+      typeof server.command === "string" &&
+      server.command.startsWith(PLUGIN_ROOT_PREFIX)
+    ) {
+      references.push(server.command);
+    }
+    if (Array.isArray(server.args)) {
+      for (const arg of server.args) {
+        if (typeof arg === "string" && arg.startsWith(PLUGIN_ROOT_PREFIX)) {
+          references.push(arg);
+        }
+      }
+    }
+
+    for (const reference of references) {
+      const entryPath = normalizeEntryPath(
+        reference.slice(PLUGIN_ROOT_PREFIX.length),
+      );
+      assertRequiredEntry(
+        entryPath,
+        `mcp_config.json: server "${serverName}"`,
+      );
+    }
+  }
+}
+
 function collectEntries() {
   const entries = [];
 
@@ -194,6 +265,8 @@ const manifest = JSON.parse(
 if (typeof manifest.version !== "string" || manifest.version.length === 0) {
   throw new Error("plugin.json is missing a version");
 }
+
+validateManifestConsistency();
 
 const entries = collectEntries();
 const archive = buildZip(entries);
