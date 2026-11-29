@@ -147,8 +147,8 @@ disabled.
 | `global` (Plugins tab) | on | **0** | Full-width dashboard; no chat actions |
 | `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat. The compact snapshot card is **not** attached to every reply: it renders **on request** in the chat (e.g. *"show context"* → `show_context_lens_inline`) |
 
-In the `inline` surface every v0.3.0 panel — `Handoff`, `What-If`, the alert strip and the
-footer diagnostic button — stays hidden, and polling stays disabled.
+In the `inline` surface every interactive panel — `Handoff`, `What-If`, the alert strip
+and the footer diagnostic button — stays hidden, and polling stays disabled.
 
 ### Native MCP App capabilities
 - **Copy `/context`** — a compact, redacted report for the clipboard.
@@ -161,7 +161,8 @@ footer diagnostic button — stays hidden, and polling stays disabled.
 - **Pin a chat** — lock the monitor to one conversation; unpinning resumes auto-follow
   immediately.
 - **Idle-backoff polling** — 3 s while data changes, backing off to 15 s on `unchanged`
-  replies, paused while the view is hidden, at most one request in flight.
+  replies or transient poll errors, paused while the view is hidden, at most one request
+  in flight.
 
 ### Localisation and accessibility
 - **EN / RU** UI, switchable in the settings drawer and persisted server-side.
@@ -291,7 +292,10 @@ Context Lens reads only what is already stored on your machine, in read-only mod
   estimate tool/skill weight).
 
 It makes **zero network calls**, has **no telemetry**, never touches OAuth tokens or
-cookies, and never switches accounts. Secret-like patterns (`SECRET_PATTERNS`) are
+cookies, and never switches accounts. The only local writes are `settings.json` (and a
+best-effort `settings.json.bak` when salvaging a corrupt settings file) inside
+`${PLUGIN_DATA}`. Media URI reads are strictly scoped to the conversation/`brain` root
+(blocking UNC paths and symlink escapes). Secret-like patterns (`SECRET_PATTERNS`) are
 redacted before any text leaves the server process. The widget iframe receives counts,
 shares and redacted labels only — never raw message text. The clipboard report and the
 attached model-context summary are built from the same redacted metadata.
