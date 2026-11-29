@@ -543,6 +543,10 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     if (document.activeElement !== input) input.value = value;
   }
 
+  function setCheckedWhenIdle(input: HTMLInputElement, checked: boolean): void {
+    if (document.activeElement !== input) input.checked = checked;
+  }
+
   function update(
     payload: ContextLensPayload,
     locale: Language,
@@ -610,7 +614,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setText(surfaceLabels.get("inline") ?? null, t(locale, "controls.surface.inline"));
     for (const key of SURFACE_KEYS) {
       const input = surfaceInputs.get(key);
-      if (input) input.checked = payload.settings.surfaces[key];
+      if (input) setCheckedWhenIdle(input, payload.settings.surfaces[key]);
     }
 
     setText(restartWarning, t(locale, "controls.restartRequired"));
@@ -669,8 +673,8 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setText(alertsApply, t(locale, "controls.apply"));
     setText(alertsError, t(locale, "controls.alertsInvalid"));
 
-    alertsEnabledInput.checked = alerts.enabled;
-    alertsTier200kInput.checked = alerts.tier200kWarn;
+    setCheckedWhenIdle(alertsEnabledInput, alerts.enabled);
+    setCheckedWhenIdle(alertsTier200kInput, alerts.tier200kWarn);
     setValueWhenIdle(alertsCompaction.input, String(alerts.compactionWarnPercent));
     setValueWhenIdle(alertsHeavyStep.input, String(alerts.heavyStepTokens));
     setValueWhenIdle(alertsBrokenCache.input, String(alerts.brokenCacheHitPercent));

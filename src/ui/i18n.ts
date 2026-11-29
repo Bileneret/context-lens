@@ -10,15 +10,22 @@
  * clipboard text and tests predictable.
  */
 
+import { SCHEMA_VERSION } from "../shared/types.ts";
 import type {
   BreakdownCategory,
   BreakdownSource,
   BurnRatePoint,
+  CacheDiagnosticsPayload,
+  CategoryDrilldownPayload,
   ContextLensPayload,
   ContextLensStatus,
+  ContextLensUnchanged,
+  DiagnosticInfoPayload,
   EffectiveLimitSource,
+  HandoffSummaryPayload,
   Language,
   TopHeavyStepKind,
+  WarningCode,
   WhatIfCatalogPayload,
   WhatIfMetaFile,
 } from "../shared/types.ts";
@@ -38,6 +45,7 @@ export const EN_MESSAGES = {
   "status.paused": "Paused",
   "status.polling": "Refreshing every {seconds}s",
   "status.updated": "Updated {time}",
+  "status.static": "Static snapshot",
 
   "state.empty.title": "Empty chat",
   "state.empty.body": "Send a message to start measuring the context window.",
@@ -104,6 +112,8 @@ export const EN_MESSAGES = {
   "cache.lastTurn": "Last turn cache hit",
   "cache.activeWindow": "Active window average",
   "cache.noData": "No cache data yet",
+  "cache.burnRateWindowed":
+    "Sparkline shows the last 40 steps; drop scan covers all active steps.",
 
   "compaction.title": "Compaction",
   "compaction.count": "Compactions: {count}",
@@ -302,6 +312,16 @@ export const EN_MESSAGES = {
   "footer.copyDiag": "Copy diagnostic info",
   "footer.diagCopied": "Diagnostic info copied",
   "footer.diagFailed": "Could not copy diagnostic info",
+
+  /* v0.3.1 — machine-readable degradation warnings shown in the header note. */
+  "warning.db_read_failed":
+    "Could not read the conversation database; showing log estimates.",
+  "warning.transcript_read_failed":
+    "Could not read the conversation log; waiting for retry.",
+  "warning.db_groups_unmapped":
+    "Database token groups use an unrecognized schema; falling back to estimates.",
+  "warning.db_groups_unreadable":
+    "Database token groups could not be parsed; falling back to estimates.",
 } as const;
 
 /** Every translatable key. */
@@ -324,6 +344,7 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "status.paused": "Пауза",
   "status.polling": "Обновление каждые {seconds} с",
   "status.updated": "Обновлено {time}",
+  "status.static": "Статический снимок",
 
   "state.empty.title": "Пустой чат",
   "state.empty.body": "Отправьте сообщение, чтобы начать измерять контекстное окно.",
@@ -390,6 +411,8 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "cache.lastTurn": "Кэш последнего хода",
   "cache.activeWindow": "Среднее по активному окну",
   "cache.noData": "Данных о кэше пока нет",
+  "cache.burnRateWindowed":
+    "График показывает последние 40 шагов; анализ просадок охватывает все активные шаги.",
 
   "compaction.title": "Компакция",
   "compaction.count": "Компакций: {count}",
@@ -588,6 +611,16 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "footer.copyDiag": "Копировать диагностику",
   "footer.diagCopied": "Диагностика скопирована",
   "footer.diagFailed": "Не удалось скопировать диагностику",
+
+  /* v0.3.1 — machine-readable degradation warnings shown in the header note. */
+  "warning.db_read_failed":
+    "Не удалось прочитать БД диалога; показаны оценки по логу.",
+  "warning.transcript_read_failed":
+    "Не удалось прочитать лог диалога; ожидание повтора.",
+  "warning.db_groups_unmapped":
+    "Группы токенов БД имеют неизвестную схему; используется оценка.",
+  "warning.db_groups_unreadable":
+    "Не удалось разобрать группы токенов БД; используется оценка.",
 };
 
 /** Picks the dictionary for a locale; unknown values fall back to English. */
@@ -642,6 +675,110 @@ export function isInlineSurface(
 
   const maxHeight = dimensions.maxHeight;
   return typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Structured tool results                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Localised sentence for a machine-readable degraded-data warning.
+ *
+ * The switch is exhaustive over {@link WarningCode}, so a new code becomes a
+ * compile error here instead of a silently missing line in the header note.
+ */
+export function formatWarningCode(
+  locale: Language | string | null | undefined,
+  code: WarningCode,
+): string {
+  switch (code) {
+    case "db_read_failed":
+      return t(locale, "warning.db_read_failed");
+    case "transcript_read_failed":
+      return t(locale, "warning.transcript_read_failed");
+    case "db_groups_unmapped":
+      return t(locale, "warning.db_groups_unmapped");
+    case "db_groups_unreadable":
+      return t(locale, "warning.db_groups_unreadable");
+  }
+}
+
+/** Discriminated shapes one tool result can carry in `structuredContent`. */
+export type ClassifiedToolResult =
+  | { kind: "payload"; payload: ContextLensPayload }
+  | { kind: "unchanged"; payload: ContextLensUnchanged }
+  | { kind: "category"; payload: CategoryDrilldownPayload }
+  | { kind: "cache"; payload: CacheDiagnosticsPayload }
+  | { kind: "what_if"; payload: WhatIfCatalogPayload }
+  | { kind: "env"; payload: DiagnosticInfoPayload }
+  | { kind: "handoff"; payload: HandoffSummaryPayload }
+  | { kind: "unknown" };
+
+/**
+ * Single dispatcher from a raw `structuredContent` value to its known shape.
+ *
+ * Every component used to carry its own duck-typing guard; one ordered
+ * classifier keeps them from drifting apart. The specific payloads
+ * (`category`, `cache`, `what_if`, `env`, `handoff`) are recognised only on a
+ * matching `schemaVersion` — an unknown version is not trusted enough to be
+ * rendered. The full snapshot is deliberately matched on
+ * `typeof schemaVersion === "number"`, so `applyPayload` can keep showing the
+ * `status.schemaMismatch` banner instead of degrading to "no data".
+ */
+export function classifyToolResult(value: unknown): ClassifiedToolResult {
+  if (!isPlainObject(value)) return { kind: "unknown" };
+
+  const schemaVersion = value.schemaVersion;
+  const schemaMatches = schemaVersion === SCHEMA_VERSION;
+
+  if (
+    value.unchanged === true &&
+    typeof value.revision === "string" &&
+    (schemaVersion === undefined || schemaMatches)
+  ) {
+    return { kind: "unchanged", payload: value as unknown as ContextLensUnchanged };
+  }
+
+  if (schemaMatches && value.kind === "category" && Array.isArray(value.items)) {
+    return { kind: "category", payload: value as unknown as CategoryDrilldownPayload };
+  }
+
+  if (schemaMatches && value.kind === "cache" && Array.isArray(value.drops)) {
+    return { kind: "cache", payload: value as unknown as CacheDiagnosticsPayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "what_if" &&
+    Array.isArray(value.plugins) &&
+    Array.isArray(value.mcpServers) &&
+    Array.isArray(value.skills) &&
+    Array.isArray(value.metaFiles)
+  ) {
+    return { kind: "what_if", payload: value as unknown as WhatIfCatalogPayload };
+  }
+
+  if (schemaMatches && value.kind === "env" && typeof value.text === "string") {
+    return { kind: "env", payload: value as unknown as DiagnosticInfoPayload };
+  }
+
+  if (
+    schemaMatches &&
+    (value.mode === "standard" || value.mode === "structural") &&
+    typeof value.markdown === "string"
+  ) {
+    return { kind: "handoff", payload: value as unknown as HandoffSummaryPayload };
+  }
+
+  if (
+    typeof schemaVersion === "number" &&
+    typeof value.status === "string" &&
+    Array.isArray(value.categories)
+  ) {
+    return { kind: "payload", payload: value as unknown as ContextLensPayload };
+  }
+
+  return { kind: "unknown" };
 }
 
 /* -------------------------------------------------------------------------- */

@@ -519,6 +519,9 @@ registerAppTool(
       const diagnostics = buildCacheDiagnostics({
         analysis: inputs.analysis,
         config: inputs.config,
+        // Echoed back so the view can drop a reply that lost the race to a
+        // conversation switch.
+        conversationId: inputs.conversation?.id ?? null,
       });
       return diagnosticsResult(
         `Context Lens diagnostics: cache (${diagnostics.drops.length} drops)`,
@@ -533,6 +536,7 @@ registerAppTool(
         baselinePromptTokens: payload.totalPromptTokens,
         effectiveLimitTokens: payload.effectiveLimitTokens,
         breakdownSource: payload.breakdownSource,
+        conversationId: inputs.conversation?.id ?? null,
       });
       return diagnosticsResult(
         `Context Lens diagnostics: what_if (${catalog.plugins.length} plugins, ${catalog.mcpServers.length} MCP servers)`,
@@ -586,6 +590,7 @@ registerAppTool(
       config: inputs.config,
       breakdownSource: payload.breakdownSource,
       categoryTokens,
+      conversationId: inputs.conversation?.id ?? null,
     });
     return diagnosticsResult(
       `Context Lens diagnostics: ${categoryId} (${diagnostics.items.length} items)`,

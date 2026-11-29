@@ -27,16 +27,11 @@ import {
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   SCHEMA_VERSION,
-  type CacheDiagnosticsPayload,
-  type CategoryDrilldownPayload,
   type CategoryId,
   type ContextLensPayload,
-  type DiagnosticInfoPayload,
   type HandoffMode,
-  type HandoffSummaryPayload,
   type Language,
   type LensSettingsPatch,
-  type WhatIfCatalogPayload,
 } from "../shared/types.ts";
 import { createAlertStrip } from "./components/AlertStrip.ts";
 import { createCacheFooter } from "./components/CacheFooter.ts";
@@ -50,6 +45,7 @@ import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
 import { el, setHidden, setText } from "./components/dom.ts";
 import {
   buildAiHandoffPrompt,
+  classifyToolResult,
   formatContextSummaryText,
   formatRelativeTime,
   isInlineSurface,
@@ -131,73 +127,6 @@ footer.append(footerText, diagButton);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isPayload(value: unknown): value is ContextLensPayload {
-  return (
-    isRecord(value) &&
-    typeof value.schemaVersion === "number" &&
-    typeof value.status === "string" &&
-    Array.isArray(value.categories)
-  );
-}
-
-function isUnchanged(
-  value: unknown,
-): value is { unchanged: true; revision: string; generatedAt: string } {
-  return (
-    isRecord(value) &&
-    value.unchanged === true &&
-    typeof value.revision === "string"
-  );
-}
-
-function isCategoryDrilldown(value: unknown): value is CategoryDrilldownPayload {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === SCHEMA_VERSION &&
-    value.kind === "category" &&
-    Array.isArray(value.items)
-  );
-}
-
-function isCacheDiagnostics(value: unknown): value is CacheDiagnosticsPayload {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === SCHEMA_VERSION &&
-    value.kind === "cache" &&
-    Array.isArray(value.drops)
-  );
-}
-
-function isHandoffSummary(value: unknown): value is HandoffSummaryPayload {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === SCHEMA_VERSION &&
-    (value.mode === "standard" || value.mode === "structural") &&
-    typeof value.markdown === "string"
-  );
-}
-
-function isWhatIfCatalog(value: unknown): value is WhatIfCatalogPayload {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === SCHEMA_VERSION &&
-    value.kind === "what_if" &&
-    Array.isArray(value.plugins) &&
-    Array.isArray(value.mcpServers) &&
-    Array.isArray(value.skills) &&
-    Array.isArray(value.metaFiles)
-  );
-}
-
-function isDiagnosticInfo(value: unknown): value is DiagnosticInfoPayload {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === SCHEMA_VERSION &&
-    value.kind === "env" &&
-    typeof value.text === "string"
-  );
 }
 
 function showBanner(text: string): void {
@@ -314,13 +243,20 @@ function updateFooter(): void {
     }),
   ];
 
-  parts.push(
-    state.paused
-      ? t(state.locale, "status.paused")
-      : t(state.locale, "status.polling", {
-          seconds: Math.round(backoffMs / 1000),
-        }),
-  );
+  // The cadence only makes sense on a live, pollable surface.
+  if (!inlineSurface) {
+    if (!canRefresh) {
+      parts.push(t(state.locale, "status.static"));
+    } else {
+      parts.push(
+        state.paused
+          ? t(state.locale, "status.paused")
+          : t(state.locale, "status.polling", {
+              seconds: Math.round(backoffMs / 1000),
+            }),
+      );
+    }
+  }
 
   parts.push(`v${APP_VERSION}`);
 
@@ -417,6 +353,16 @@ const controls = createControlsBar({
     backoffMs = POLL_START_MS;
     // A handoff describes one conversation: never leave the previous one on screen.
     closeHandoffPanel();
+    // Invalidate replies queued for the previous chat and reload open drawers.
+    categoryReqSeq += 1;
+    cacheReqSeq += 1;
+    whatIfReqSeq += 1;
+    drawersStale = true;
+    if (openCategoryId !== null) {
+      categories.setDrilldownState({ status: "loading", categoryId: openCategoryId });
+    }
+    if (cacheDiagOpen) cache.setDiagnosticsState({ status: "loading" });
+    if (whatIfPanel.isOpen()) whatIfPanel.setState({ status: "loading" });
     void poll({ force: true });
   },
   onTogglePin: () => {
@@ -509,15 +455,17 @@ function render(): void {
 
 /** Accepts a raw `structuredContent` value and renders it if it is a snapshot. */
 function applyPayload(raw: unknown): boolean {
-  if (!isPayload(raw)) {
+  const classified = classifyToolResult(raw);
+  if (classified.kind !== "payload") {
     showBanner(t(state.locale, "status.noData"));
     return false;
   }
 
-  if (raw.schemaVersion !== SCHEMA_VERSION) {
+  const payload = classified.payload;
+  if (payload.schemaVersion !== SCHEMA_VERSION) {
     showBanner(
       t(state.locale, "status.schemaMismatch", {
-        actual: raw.schemaVersion,
+        actual: payload.schemaVersion,
         expected: SCHEMA_VERSION,
       }),
     );
@@ -529,10 +477,10 @@ function applyPayload(raw: unknown): boolean {
   const prevRevision = state.payload?.revision ?? null;
   const prevConversationId = state.payload?.conversation?.id ?? null;
 
-  state.payload = raw;
+  state.payload = payload;
   // The payload's own `surface` marker is the deterministic inline signal.
   syncInlineSurface();
-  state.locale = raw.settings?.language === "ru" ? "ru" : "en";
+  state.locale = payload.settings?.language === "ru" ? "ru" : "en";
   // Keep the document language in sync for screen readers and hyphenation.
   document.documentElement.lang = state.locale;
   // Auto-follow stays on unless the user picked a chat explicitly; the payload
@@ -542,9 +490,9 @@ function applyPayload(raw: unknown): boolean {
   // must not point at a window that no longer exists.
   if (
     state.scale === "native" &&
-    (raw.effectiveLimitTokens === null ||
-      raw.nativeWindowTokens === null ||
-      raw.nativeWindowTokens <= raw.effectiveLimitTokens)
+    (payload.effectiveLimitTokens === null ||
+      payload.nativeWindowTokens === null ||
+      payload.nativeWindowTokens <= payload.effectiveLimitTokens)
   ) {
     state.scale = "compaction";
   }
@@ -553,7 +501,7 @@ function applyPayload(raw: unknown): boolean {
   // compaction scale is the only meaningful denominator there.
   if (inlineSurface) {
     state.view = "bar";
-    if (raw.effectiveLimitTokens !== null) state.scale = "compaction";
+    if (payload.effectiveLimitTokens !== null) state.scale = "compaction";
   }
 
   hideBanner();
@@ -562,12 +510,12 @@ function applyPayload(raw: unknown): boolean {
   setText(connectionStatus, t(state.locale, "status.connected"));
   render();
 
-  if (
-    !inlineSurface &&
-    canRefresh &&
-    (prevRevision !== raw.revision ||
-      prevConversationId !== (raw.conversation?.id ?? null))
-  ) {
+  const needsDrawerRefresh =
+    drawersStale ||
+    prevRevision !== payload.revision ||
+    prevConversationId !== (payload.conversation?.id ?? null);
+  if (!inlineSurface && canRefresh && needsDrawerRefresh) {
+    drawersStale = false;
     if (openCategoryId !== null) void inspectCategory(openCategoryId);
     if (cacheDiagOpen) void inspectCache(true);
     // What-If is catalog-only (no conversation text); a changed config or chat
@@ -608,18 +556,33 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
     });
 
     if (result.isError) {
-      if (options.force) controls.showNotice(t(state.locale, "status.error"));
-    } else if (isUnchanged(result.structuredContent)) {
-      currentRevision = result.structuredContent.revision;
-      // Nothing changed: skip the DOM entirely and slow the next poll down.
-      backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
-      updateFooter();
-    } else if (applyPayload(result.structuredContent)) {
-      currentRevision = state.payload?.revision ?? currentRevision;
-      backoffMs = POLL_START_MS;
+      if (options.force) {
+        controls.showNotice(t(state.locale, "status.error"));
+      } else {
+        // A failing background poll backs off instead of hammering the host.
+        backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
+        updateFooter();
+      }
+    } else {
+      const classified = classifyToolResult(result.structuredContent);
+      if (classified.kind === "unchanged") {
+        currentRevision = classified.payload.revision;
+        // Nothing changed: skip the DOM entirely and slow the next poll down.
+        backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
+        updateFooter();
+      } else if (applyPayload(result.structuredContent)) {
+        currentRevision = state.payload?.revision ?? currentRevision;
+        backoffMs = POLL_START_MS;
+      }
     }
   } catch {
-    if (options.force) controls.showNotice(t(state.locale, "status.waiting"));
+    if (options.force) {
+      controls.showNotice(t(state.locale, "status.waiting"));
+    } else {
+      // Transport failure: same backoff as a reported error.
+      backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
+      updateFooter();
+    }
   } finally {
     inFlight = false;
     setBusy(false);
@@ -679,10 +642,16 @@ async function saveSettings(patch: LensSettingsPatch): Promise<void> {
       return;
     }
 
-    const raw = result.structuredContent;
-    restartRequired = isRecord(raw) && raw.restartRequired === true;
+    const classified = classifyToolResult(result.structuredContent);
+    if (classified.kind !== "payload") {
+      showBanner(t(state.locale, "status.noData"));
+      return;
+    }
 
-    if (applyPayload(raw)) {
+    // F-31: surface changes only take effect after a server restart.
+    restartRequired = classified.payload.restartRequired === true;
+
+    if (applyPayload(classified.payload)) {
       currentRevision = state.payload?.revision ?? null;
       backoffMs = POLL_START_MS;
       controls.showNotice(t(state.locale, "controls.saved"));
@@ -768,10 +737,22 @@ let openCategoryId: CategoryId | null = null;
 let categoryReqSeq = 0;
 let cacheDiagOpen = false;
 let cacheReqSeq = 0;
+/** Forces open drawers to reload on the next snapshot even if the revision stayed equal. */
+let drawersStale = false;
 
 /** Chat the diagnostics belong to: the manual pick wins over the snapshot. */
 function activeDiagnosticsConversationId(): string | null {
   return selectedConversationId ?? state.payload?.conversation?.id ?? null;
+}
+
+/**
+ * `true` when a diagnostics reply still describes the chat the drawer shows.
+ * An absent id means an older server that never echoed one, so it is accepted.
+ */
+function matchesActiveConversation(payloadConvId: string | null | undefined): boolean {
+  if (payloadConvId === undefined) return true;
+  const expected = activeDiagnosticsConversationId();
+  return expected === null || payloadConvId === expected;
 }
 
 async function inspectCategory(categoryId: CategoryId | null): Promise<void> {
@@ -801,15 +782,18 @@ async function inspectCategory(categoryId: CategoryId | null): Promise<void> {
     // A newer click or a closed drawer wins over this reply.
     if (seq !== categoryReqSeq || openCategoryId !== categoryId) return;
 
-    if (result.isError || !isCategoryDrilldown(result.structuredContent)) {
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "category") {
       categories.setDrilldownState({ status: "error", categoryId });
       return;
     }
+    // A reply built for the previous chat must not overwrite the new drawer.
+    if (!matchesActiveConversation(classified.payload.conversationId)) return;
 
     categories.setDrilldownState({
       status: "loaded",
       categoryId,
-      payload: result.structuredContent,
+      payload: classified.payload,
     });
   } catch {
     if (seq === categoryReqSeq && openCategoryId === categoryId) {
@@ -842,12 +826,14 @@ async function inspectCache(open: boolean): Promise<void> {
 
     if (seq !== cacheReqSeq || !cacheDiagOpen) return;
 
-    if (result.isError || !isCacheDiagnostics(result.structuredContent)) {
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "cache") {
       cache.setDiagnosticsState({ status: "error" });
       return;
     }
+    if (!matchesActiveConversation(classified.payload.conversationId)) return;
 
-    cache.setDiagnosticsState({ status: "loaded", payload: result.structuredContent });
+    cache.setDiagnosticsState({ status: "loaded", payload: classified.payload });
   } catch {
     if (seq === cacheReqSeq && cacheDiagOpen) {
       cache.setDiagnosticsState({ status: "error" });
@@ -920,12 +906,14 @@ async function requestHandoff(): Promise<void> {
     // A newer mode switch, a chat switch or a closed panel wins over this reply.
     if (seq !== handoffReqSeq) return;
 
-    if (result.isError || !isHandoffSummary(result.structuredContent)) {
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "handoff") {
       handoffPanel.setState({ status: "error", mode });
       return;
     }
+    if (!matchesActiveConversation(classified.payload.conversationId)) return;
 
-    handoffPanel.setState({ status: "ready", payload: result.structuredContent });
+    handoffPanel.setState({ status: "ready", payload: classified.payload });
   } catch {
     if (seq === handoffReqSeq) handoffPanel.setState({ status: "error", mode });
   }
@@ -1073,12 +1061,14 @@ async function inspectWhatIf(): Promise<void> {
 
     if (seq !== whatIfReqSeq || !whatIfPanel.isOpen()) return;
 
-    if (result.isError || !isWhatIfCatalog(result.structuredContent)) {
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "what_if") {
       whatIfPanel.setState({ status: "error" });
       return;
     }
+    if (!matchesActiveConversation(classified.payload.conversationId)) return;
 
-    whatIfPanel.setState({ status: "ready", catalog: result.structuredContent });
+    whatIfPanel.setState({ status: "ready", catalog: classified.payload });
   } catch {
     if (seq === whatIfReqSeq) whatIfPanel.setState({ status: "error" });
   }
@@ -1113,13 +1103,14 @@ async function copyDiagnosticInfo(): Promise<void> {
       },
     });
 
-    if (result.isError || !isDiagnosticInfo(result.structuredContent)) {
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "env") {
       controls.showNotice(t(state.locale, "footer.diagFailed"));
       return;
     }
 
     // `text` is preformatted and anonymized on the server: copy it verbatim.
-    const { text } = result.structuredContent;
+    const { text } = classified.payload;
     if (await writeClipboard(text)) {
       controls.showFallbackText(null);
       controls.showNotice(t(state.locale, "footer.diagCopied"));
@@ -1230,11 +1221,35 @@ app.ontoolresult = (result) => {
     return;
   }
 
-  if (applyPayload(result.structuredContent)) {
-    currentRevision = state.payload?.revision ?? null;
-    // The opening result is not a poll: restart the cadence at 3 s.
-    backoffMs = POLL_START_MS;
-    schedulePoll(backoffMs);
+  const classified = classifyToolResult(result.structuredContent);
+  switch (classified.kind) {
+    case "unchanged":
+      currentRevision = classified.payload.revision;
+      // Nothing changed: skip the DOM and slow the next poll down.
+      backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
+      hideBanner();
+      setText(connectionStatus, t(state.locale, "status.connected"));
+      updateFooter();
+      schedulePoll(backoffMs);
+      return;
+    case "category":
+    case "cache":
+    case "what_if":
+    case "env":
+    case "handoff":
+      // Fetched by their own callServerTool flows: never render them here.
+      return;
+    case "payload":
+      if (applyPayload(classified.payload)) {
+        currentRevision = state.payload?.revision ?? null;
+        // The opening result is not a poll: restart the cadence at 3 s.
+        backoffMs = POLL_START_MS;
+        schedulePoll(backoffMs);
+      }
+      return;
+    case "unknown":
+      showBanner(t(state.locale, "status.noData"));
+      return;
   }
 };
 

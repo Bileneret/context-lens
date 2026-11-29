@@ -23,6 +23,7 @@ import {
   formatDeltaTokens,
   formatPercent,
   formatTokens,
+  formatWarningCode,
   limitSourceLabel,
   remainingBeforeCompaction,
   scaleLimit,
@@ -270,11 +271,17 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
     }
 
     const notes: string[] = [];
+    const warningCodes = payload.warningCodes ?? [];
     if (payload.status === "empty") notes.push(t(locale, "state.empty.body"));
     if (payload.status === "post_compaction") {
       notes.push(t(locale, "state.postCompaction.body"));
     }
-    if (payload.status === "no_tokens") notes.push(t(locale, "state.noTokens.body"));
+    if (
+      payload.status === "no_tokens" &&
+      !warningCodes.includes("transcript_read_failed")
+    ) {
+      notes.push(t(locale, "state.noTokens.body"));
+    }
     if (payload.status === "partial") notes.push(t(locale, "state.partial.body"));
     if (
       payload.totalPromptTokens !== null &&
@@ -284,6 +291,10 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
       notes.push(
         `${t(locale, "state.unknownLimit.title")}: ${t(locale, "state.unknownLimit.body")}`,
       );
+    }
+    // Warning codes explain degraded data; a code shown twice adds no value.
+    for (const code of new Set(warningCodes)) {
+      notes.push(formatWarningCode(locale, code));
     }
 
     if (notes.length === 0) {

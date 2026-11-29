@@ -626,6 +626,8 @@ export type CategoryDrilldownInput = {
   /** Total of the same category in the parent payload, in tokens. */
   categoryTokens: number;
   generatedAt?: string;
+  /** Conversation the drill-down describes; echoed back for race detection. */
+  conversationId?: string | null;
 };
 
 /**
@@ -676,6 +678,11 @@ export function buildCategoryDrilldown(
     hasEstimatedMismatchNote:
       breakdownSource === "exact_db" && items.some((item) => item.estimated),
     generatedAt: input.generatedAt ?? new Date().toISOString(),
+    // Only present when the caller passed an id: unit tests that build a
+    // drill-down from analysis alone keep their exact object shape.
+    ...(input.conversationId !== undefined
+      ? { conversationId: input.conversationId }
+      : {}),
   };
 }
 
@@ -688,6 +695,8 @@ export type CacheDiagnosticsInput = {
   analysis: TranscriptAnalysis;
   config: ConfigScanResult;
   generatedAt?: string;
+  /** Conversation the drops describe; echoed back for race detection. */
+  conversationId?: string | null;
 };
 
 /**
@@ -804,6 +813,9 @@ export function buildCacheDiagnostics(
     activeSteps: steps.length,
     drops,
     generatedAt: input.generatedAt ?? new Date().toISOString(),
+    ...(input.conversationId !== undefined
+      ? { conversationId: input.conversationId }
+      : {}),
   };
 
   // Only worth saying when the burn-rate sparkline actually lost older steps.
@@ -977,6 +989,8 @@ export type WhatIfCatalogInput = {
   effectiveLimitTokens: number | null;
   breakdownSource: BreakdownSource;
   generatedAt?: string;
+  /** Conversation the baseline was measured in; echoed back for race detection. */
+  conversationId?: string | null;
 };
 
 /** Non-negative integer token count; `config` numbers are estimates. */
@@ -1078,6 +1092,9 @@ export function buildWhatIfCatalog(
     skills,
     metaFiles,
     generatedAt: input.generatedAt ?? new Date().toISOString(),
+    ...(input.conversationId !== undefined
+      ? { conversationId: input.conversationId }
+      : {}),
   };
 }
 

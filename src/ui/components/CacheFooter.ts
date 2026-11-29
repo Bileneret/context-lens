@@ -187,6 +187,17 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
           }),
         );
 
+        // Explains the mismatch between the sparkline window and the full
+        // drop scan; shown for both the empty and non-empty drop lists.
+        if (payload.burnRateWindowed === true) {
+          diagDrawer.append(
+            el("p", {
+              className: "lens-cache-diag__status",
+              text: t(locale, "cache.burnRateWindowed"),
+            }),
+          );
+        }
+
         if (payload.drops.length === 0) {
           diagDrawer.append(
             el("p", {

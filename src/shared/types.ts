@@ -303,6 +303,12 @@ export type CategoryDrilldownPayload = {
   items: DrilldownItem[];
   hasEstimatedMismatchNote: boolean;
   generatedAt: string;
+  /**
+   * Conversation this drill-down describes; `null` when the server could not
+   * resolve one. Present so a reply that lost the race against a chat switch
+   * can be discarded instead of overwriting the new chat's drawer.
+   */
+  conversationId?: string | null;
 };
 
 /** Why cache hit rate dropped at a given step. */
@@ -344,6 +350,8 @@ export type CacheDiagnosticsPayload = {
   burnRateWindowed?: boolean;
   drops: CacheDropEvent[];
   generatedAt: string;
+  /** Conversation these drops belong to (see {@link CategoryDrilldownPayload}). */
+  conversationId?: string | null;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -423,6 +431,8 @@ export type WhatIfCatalogPayload = {
   skills: WhatIfSkillItem[];
   metaFiles: WhatIfMetaFile[];
   generatedAt: string;
+  /** Conversation the baseline prompt was measured in, or `null`. */
+  conversationId?: string | null;
 };
 
 /** Strictly anonymized environment dump for issue reports. */
@@ -513,6 +523,11 @@ export type ContextLensPayload = {
   surface?: PayloadSurface;
   /** Present only on the lightweight "nothing changed" response. */
   unchanged?: boolean;
+  /**
+   * `true` when the saved settings changed a host surface and the MCP server
+   * must be restarted for the new tool set to take effect.
+   */
+  restartRequired?: boolean;
 };
 
 /** Lightweight reply when `lastRevision` still matches. */

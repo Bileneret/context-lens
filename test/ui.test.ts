@@ -14,6 +14,7 @@ import {
   accuracyBadge,
   allocateGridCells,
   buildAiHandoffPrompt,
+  classifyToolResult,
   computeSparklinePoints,
   computeWhatIfSavings,
   createEmptyWhatIfSimState,
@@ -24,6 +25,7 @@ import {
   formatPercent,
   formatRelativeTime,
   formatTokens,
+  formatWarningCode,
   hasDrawableBreakdown,
   isInlineSurface,
   messagesFor,
@@ -45,6 +47,7 @@ import {
   type ContextLensPayload,
   type ConversationSummary,
   type TopHeavyStep,
+  type WarningCode,
   type WhatIfCatalogPayload,
   type WhatIfMcpServer,
   type WhatIfMetaFile,
@@ -1551,5 +1554,229 @@ describe("v0.3.0 i18n coverage", () => {
 
     assert.match(EN_MESSAGES["whatif.disclaimer"], /read-only/i);
     assert.match(RU_MESSAGES["whatif.disclaimer"], /только для чтения/i);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1 structured tool result classification                               */
+/* -------------------------------------------------------------------------- */
+
+describe("classifyToolResult (v0.3.1)", () => {
+  const generatedAt = new Date(BASE_TIME).toISOString();
+
+  it("classifies all seven structured content shapes", () => {
+    const cases: Array<{ kind: string; value: unknown }> = [
+      { kind: "payload", value: makePayload() },
+      {
+        kind: "unchanged",
+        value: {
+          schemaVersion: SCHEMA_VERSION,
+          unchanged: true,
+          revision: "rev-1",
+          generatedAt,
+        },
+      },
+      {
+        kind: "category",
+        value: {
+          schemaVersion: SCHEMA_VERSION,
+          kind: "category",
+          categoryId: "messages",
+          breakdownSource: "exact_db",
+          totalTokens: 10,
+          items: [],
+          hasEstimatedMismatchNote: false,
+          generatedAt,
+        },
+      },
+      {
+        kind: "cache",
+        value: {
+          schemaVersion: SCHEMA_VERSION,
+          kind: "cache",
+          activeSteps: 1,
+          drops: [],
+          generatedAt,
+        },
+      },
+      {
+        kind: "what_if",
+        value: {
+          schemaVersion: SCHEMA_VERSION,
+          kind: "what_if",
+          breakdownSource: "estimated",
+          baselinePromptTokens: null,
+          effectiveLimitTokens: null,
+          plugins: [],
+          mcpServers: [],
+          skills: [],
+          metaFiles: [],
+          generatedAt,
+        },
+      },
+      {
+        kind: "env",
+        value: {
+          schemaVersion: SCHEMA_VERSION,
+          kind: "env",
+          pluginVersion: "0.3.0",
+          nodeVersion: "v20.0.0",
+          platform: "win32",
+          arch: "x64",
+          status: "ok",
+          breakdownSource: "none",
+          generation: "unknown",
+          effectiveLimitSource: "unknown",
+          sqliteAvailable: false,
+          dbPresent: false,
+          walPresent: false,
+          dbTables: [],
+          surfaces: { auxPane: true, global: true, inline: false },
+          alertsEnabled: true,
+          counts: {
+            conversations: 1,
+            plugins: 0,
+            mcpServers: 0,
+            eagerMcpServers: 0,
+            skills: 0,
+            metaFiles: 0,
+          },
+          text: "dump",
+          generatedAt,
+        },
+      },
+      {
+        kind: "handoff",
+        value: {
+          schemaVersion: SCHEMA_VERSION,
+          mode: "standard",
+          conversationId: null,
+          title: "t",
+          model: null,
+          markdown: "# h",
+          estimatedTokens: 1,
+          redactionCount: 0,
+          artifactsIncluded: [],
+          filesCount: 0,
+          commandsCount: 0,
+          generatedAt,
+        },
+      },
+    ];
+
+    for (const { kind, value } of cases) {
+      const classified = classifyToolResult(value);
+      assert.equal(classified.kind, kind);
+      if (classified.kind === "unknown") {
+        assert.fail(`"${kind}" was classified as unknown`);
+      }
+      assert.equal(classified.payload, value);
+    }
+  });
+
+  it("keeps a mismatched snapshot classified as payload", () => {
+    // A future schema version must still reach applyPayload so it can show the
+    // status.schemaMismatch banner instead of degrading to "no data".
+    const value = makePayload({
+      schemaVersion: 99 as unknown as ContextLensPayload["schemaVersion"],
+    });
+    const classified = classifyToolResult(value);
+
+    assert.equal(classified.kind, "payload");
+    if (classified.kind !== "payload") {
+      assert.fail("a mismatched snapshot must stay a payload");
+    }
+    assert.equal(classified.payload, value);
+  });
+
+  it("rejects unknown and malformed values", () => {
+    const malformed: unknown[] = [
+      null,
+      42,
+      "payload",
+      [],
+      {},
+      { schemaVersion: 99, kind: "env", text: "x" },
+      { schemaVersion: SCHEMA_VERSION, kind: "cache" },
+    ];
+
+    for (const value of malformed) {
+      assert.equal(
+        classifyToolResult(value).kind,
+        "unknown",
+        `value ${JSON.stringify(value)} must be unknown`,
+      );
+    }
+
+    // The category shape is recognised from schemaVersion, kind and items
+    // alone; no categoryId or other field is required by the classifier.
+    const minimalCategory = { schemaVersion: SCHEMA_VERSION, kind: "category", items: [] };
+    assert.equal(classifyToolResult(minimalCategory).kind, "category");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1 warning code formatting                                             */
+/* -------------------------------------------------------------------------- */
+
+describe("formatWarningCode (v0.3.1)", () => {
+  const codes: WarningCode[] = [
+    "db_read_failed",
+    "transcript_read_failed",
+    "db_groups_unmapped",
+    "db_groups_unreadable",
+  ];
+
+  it("localises every warning code in both locales", () => {
+    for (const code of codes) {
+      const en = formatWarningCode("en", code);
+      const ru = formatWarningCode("ru", code);
+
+      assert.ok(en.trim().length > 0, `empty EN warning for "${code}"`);
+      assert.ok(ru.trim().length > 0, `empty RU warning for "${code}"`);
+      assert.notEqual(en, ru, `"${code}" is identical in both locales`);
+      assert.match(ru, /[А-Яа-яЁё]/, `RU "${code}" has no Cyrillic`);
+    }
+  });
+
+  it("falls back to English for an unknown locale", () => {
+    assert.equal(
+      formatWarningCode(null, "db_read_failed"),
+      formatWarningCode("en", "db_read_failed"),
+    );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1 i18n coverage                                                       */
+/* -------------------------------------------------------------------------- */
+
+describe("v0.3.1 i18n coverage", () => {
+  const keys: MessageKey[] = [
+    "status.static",
+    "cache.burnRateWindowed",
+    "warning.db_read_failed",
+    "warning.transcript_read_failed",
+    "warning.db_groups_unmapped",
+    "warning.db_groups_unreadable",
+  ];
+
+  it("defines every v0.3.1 key in both locales", () => {
+    for (const key of keys) {
+      assert.equal(typeof EN_MESSAGES[key], "string", `missing EN "${key}"`);
+      assert.ok(EN_MESSAGES[key].trim().length > 0, `empty EN "${key}"`);
+      assert.equal(typeof RU_MESSAGES[key], "string", `missing RU "${key}"`);
+      assert.ok(RU_MESSAGES[key].trim().length > 0, `empty RU "${key}"`);
+    }
+  });
+
+  it("keeps EN and RU wording distinct and placeholder-free", () => {
+    for (const key of keys) {
+      assert.notEqual(EN_MESSAGES[key], RU_MESSAGES[key], `"${key}" is identical in both locales`);
+      assert.equal(EN_MESSAGES[key].includes("{"), false, `EN "${key}" has a placeholder`);
+      assert.equal(EN_MESSAGES[key].includes("}"), false, `EN "${key}" has a placeholder`);
+      assert.equal(RU_MESSAGES[key].includes("{"), false, `RU "${key}" has a placeholder`);
+      assert.equal(RU_MESSAGES[key].includes("}"), false, `RU "${key}" has a placeholder`);
+    }
   });
 });

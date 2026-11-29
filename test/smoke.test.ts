@@ -1290,6 +1290,76 @@ describe("dist/server.mjs", () => {
       await client.close();
     }
   });
+
+  it("echoes the conversation id in diagnostics payloads but never in the env dump", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const shapes: Array<{ kind: "category" | "cache" | "what_if"; extra: Record<string, unknown> }> = [
+        { kind: "category", extra: { categoryId: "messages" } },
+        { kind: "cache", extra: {} },
+        { kind: "what_if", extra: {} },
+      ];
+
+      for (const shape of shapes) {
+        const result = await client.request<ToolCallResult>("tools/call", {
+          name: "get_context_diagnostics",
+          arguments: {
+            conversationId: fixture.conversationId,
+            kind: shape.kind,
+            ...shape.extra,
+          },
+        });
+        assert.notEqual(result.isError, true, `${shape.kind} diagnostics reported an error`);
+        const payload = diagnosticsPayloadOf(result);
+        assert.equal(
+          payload.conversationId,
+          fixture.conversationId,
+          `${shape.kind} did not echo the conversation id`,
+        );
+      }
+
+      // The anonymized dump must stay id-free: the field is absent and the id
+      // never appears in the serialized result.
+      const env = await client.request<ToolCallResult>("tools/call", {
+        name: "get_context_diagnostics",
+        arguments: { conversationId: fixture.conversationId, kind: "env" },
+      });
+      assert.notEqual(env.isError, true, "env diagnostics reported an error");
+      const envPayload = diagnosticsPayloadOf(env);
+      assert.equal(envPayload.kind, "env");
+      assert.equal(envPayload.conversationId, undefined);
+      assert.equal(
+        JSON.stringify(env).includes(fixture.conversationId),
+        false,
+        "env dump leaked the conversation id",
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("requires a restart only when a surface changed", async () => {
+    const fixture = createFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const languageOnly = await client.request<ToolCallResult>("tools/call", {
+        name: "save_lens_settings",
+        arguments: { language: "ru" },
+      });
+      assert.notEqual(languageOnly.isError, true, "language save reported an error");
+      assert.equal(languageOnly.structuredContent?.restartRequired, false);
+
+      const surfaceChanged = await client.request<ToolCallResult>("tools/call", {
+        name: "save_lens_settings",
+        arguments: { surfaces: { inline: true } },
+      });
+      assert.notEqual(surfaceChanged.isError, true, "surface save reported an error");
+      assert.equal(surfaceChanged.structuredContent?.restartRequired, true);
+    } finally {
+      await client.close();
+    }
+  });
 });
 
 describe("v0.3.0 handoff and diagnostics tools", () => {
