@@ -14,8 +14,10 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
+  DEFAULT_IMAGE_TOKENS,
   MAX_ACTIVE_READ_BYTES,
   TranscriptCache,
+  estimateMediaTokens,
   unwrapToolArgString,
 } from "../src/server/transcript.ts";
 import type { TranscriptAnalysis } from "../src/server/transcript.ts";
@@ -524,6 +526,65 @@ describe("media", () => {
     ]);
 
     assert.equal(analyze(file).mediaTokens, 560);
+  });
+
+  it("reads media from the conversation dir and from a sibling chat under brain/", () => {
+    const { directory, chatDir, file } = makeNestedTranscript();
+    const ownDir = path.join(chatDir, ".tempmediaStorage");
+    const siblingDir = path.join(directory, "brain", "chat-2", ".tempmediaStorage");
+    mkdirSync(ownDir, { recursive: true });
+    mkdirSync(siblingDir, { recursive: true });
+    const own = path.join(ownDir, "own.png");
+    const sibling = path.join(siblingDir, "sibling.png");
+    writeSyntheticPng(own, 1500, 1500);
+    writeSyntheticPng(sibling, 1200, 800);
+
+    writeRecords(file, [
+      userInput(0, "look", [
+        { mime_type: "image/png", uri: ".tempmediaStorage/own.png" },
+        { mime_type: "image/png", uri: pathToFileURL(sibling).href },
+      ]),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.mediaCount, 2);
+    // 1500x1500 => 3000, 1200x800 => 1280; neither is the 560 fallback.
+    assert.equal(result.mediaTokens, 3000 + 1280);
+  });
+
+  it("rejects files outside baseDir and outside brain/", () => {
+    const { chatDir } = makeNestedTranscript();
+    const external = mkdtempSync(path.join(tmpdir(), "context-lens-external-"));
+    temporaryDirectories.push(external);
+    const png = path.join(external, "outside.png");
+    writeSyntheticPng(png, 1500, 1500);
+
+    assert.equal(estimateMediaTokens(png, "image/png", chatDir), DEFAULT_IMAGE_TOKENS);
+    assert.equal(
+      estimateMediaTokens(pathToFileURL(png).href, "image/png", chatDir),
+      DEFAULT_IMAGE_TOKENS,
+    );
+  });
+
+  it("rejects UNC and network media URIs without touching the filesystem", () => {
+    const { chatDir } = makeNestedTranscript();
+
+    for (const uri of [
+      "\\\\evil\\share\\x.png",
+      "//evil/share/x.png",
+      "file://evil/share/x.png",
+    ]) {
+      assert.equal(estimateMediaTokens(uri, "image/png", chatDir), DEFAULT_IMAGE_TOKENS, uri);
+    }
+  });
+
+  it("requires an explicit baseDir before reading media", () => {
+    const { directory } = makeTranscript();
+    const png = path.join(directory, "screen.png");
+    writeSyntheticPng(png, 1500, 1500);
+
+    assert.equal(estimateMediaTokens(png, "image/png", null), DEFAULT_IMAGE_TOKENS);
+    assert.equal(estimateMediaTokens(png, "image/png"), DEFAULT_IMAGE_TOKENS);
   });
 });
 

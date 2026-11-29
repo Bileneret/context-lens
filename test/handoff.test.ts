@@ -461,6 +461,76 @@ describe("redactAndCount", () => {
     assert.ok(result.text.includes("Bearer [redacted]"));
   });
 
+  it("redacts secrets split by a line break inside a user quote", () => {
+    const dir = makeTempDir();
+    // Each key is cut by `\n` or `\r\n` plus indentation; the fragments only
+    // become one token while the line breaks are still in place, so redaction
+    // has to run before the whitespace collapse.
+    const content = [
+      "leaked sk-\nABCDEFGH12345678",
+      "then sk-\r\n  ABCDEFGH12345678",
+      "then ghp_\n\tabcdefghij1234567890",
+      "then eyJhbGci\nOiJIUzI1NiJ9.abc12345 done",
+    ].join(" ");
+    const transcriptPath = writeTranscript(dir, [
+      checkpoint(0, "plain goal"),
+      userInput(1, content),
+    ]);
+
+    const payload = buildHandoffSummary(makeInput({ transcriptPath }));
+    const requests = sectionBody(payload.markdown, "## Recent requests");
+
+    assert.equal(payload.redactionCount, 4);
+    assert.equal(countOccurrences(payload.markdown, REDACTED), 4);
+    assert.ok(requests.includes(REDACTED));
+    for (const fragment of ["sk-", "ghp_", "ABCDEFGH", "abcdefghij", "eyJ"]) {
+      assert.equal(payload.markdown.includes(fragment), false, `leaked: ${fragment}`);
+    }
+    assertNoPartialRedaction(payload.markdown);
+  });
+
+  it("redacts secrets split by a line break inside a command", () => {
+    const dir = makeTempDir();
+    const transcriptPath = writeTranscript(dir, [
+      checkpoint(0, "plain goal"),
+      planner(1, "reply", [
+        commandToolCall("echo one sk-\nABCDEFGH12345678"),
+        commandToolCall("echo two ghp_\r\n\tabcdefghij1234567890"),
+        // An ordinary command still loses its line break without being masked.
+        commandToolCall("git   status\n\t--short"),
+      ]),
+    ]);
+
+    const payload = buildHandoffSummary(makeInput({ transcriptPath }));
+
+    assert.equal(payload.redactionCount, 2);
+    assert.deepEqual(sectionLines(payload.markdown, "## Commands"), [
+      "- `echo one [redacted]`",
+      "- `echo two [redacted]`",
+      "- `git status --short`",
+    ]);
+    for (const fragment of ["sk-", "ghp_", "ABCDEFGH", "abcdefghij"]) {
+      assert.equal(payload.markdown.includes(fragment), false, `leaked: ${fragment}`);
+    }
+    assertNoPartialRedaction(payload.markdown);
+  });
+
+  it("leaves ordinary phrases in a user quote untouched", () => {
+    const dir = makeTempDir();
+    const transcriptPath = writeTranscript(dir, [
+      checkpoint(0, "hey JSON parser"),
+      userInput(1, "Fix sk- redaction in redact.ts"),
+    ]);
+
+    const payload = buildHandoffSummary(makeInput({ transcriptPath }));
+
+    assert.equal(payload.redactionCount, 0);
+    assert.equal(sectionBody(payload.markdown, "## Goal"), "hey JSON parser");
+    assert.deepEqual(sectionLines(payload.markdown, "## Recent requests"), [
+      "- Fix sk- redaction in redact.ts",
+    ]);
+  });
+
   it("never splits a redacted marker when truncating a quoted request", () => {
     const dir = makeTempDir();
     // The secret sits across the 480-char quote cut, separated from the

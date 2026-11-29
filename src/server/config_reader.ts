@@ -421,11 +421,12 @@ function collectSkills(
 
     for (const file of candidates) {
       const resolved = path.resolve(file);
-      if (seen.has(resolved)) continue;
+      const key = pathKey(resolved);
+      if (seen.has(key)) continue;
 
       const skill = cache.read(resolved);
       if (!skill) continue;
-      seen.add(resolved);
+      seen.add(key);
 
       note("skill", resolved, skill.mtimeMs, skill.size);
       const header = parseSkillHeader(skill.text);

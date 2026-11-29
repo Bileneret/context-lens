@@ -17,7 +17,7 @@ import {
   type AlertSettings,
   type LensSettings,
 } from "../src/shared/types.ts";
-import { REDACTED, redactText, sanitizeTitle } from "../src/shared/redact.ts";
+import { REDACTED, redactText, redactTextWithCount, sanitizeTitle } from "../src/shared/redact.ts";
 import {
   annotationPath,
   conversationDbPath,
@@ -131,6 +131,47 @@ describe("redact", () => {
       sanitizeTitle("leaked ghp_\nabcdefghij1234567890 (pasted)"),
       `leaked ${REDACTED} (pasted)`,
     );
+  });
+
+  it("does not redact ordinary text that resembles a token prefix", () => {
+    const plainSamples = [
+      "hey JSON parser",
+      "key Java class",
+      "they Just shipped",
+      "Fix sk- redaction in redact.ts",
+      "Handle ghp_ tokens properly",
+      "hey\nJSON",
+      "Fix sk- redaction\nsecond line",
+    ];
+
+    for (const sample of plainSamples) {
+      assert.equal(redactText(sample), sample, `redactText changed ${JSON.stringify(sample)}`);
+      const result = redactTextWithCount(sample);
+      assert.equal(result.text, sample, `redactTextWithCount changed ${JSON.stringify(sample)}`);
+      assert.equal(result.count, 0, `unexpected count for ${JSON.stringify(sample)}`);
+    }
+  });
+
+  it("redacts secrets split across line breaks and reports the count", () => {
+    const samples: Array<[string, string]> = [
+      ["sk-\nABCDEFGH12345678", REDACTED],
+      ["sk-\r\n  ABCDEFGH12345678", REDACTED],
+      ["ghp_\n\tabcdefghij1234567890", REDACTED],
+      ["token=eyJhbGci\nOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0", `token=${REDACTED}`],
+    ];
+
+    for (const [input, expected] of samples) {
+      const result = redactTextWithCount(input);
+      assert.equal(result.text, expected, `failed for ${JSON.stringify(input)}`);
+      assert.equal(result.count, 1, `unexpected count for ${JSON.stringify(input)}`);
+    }
+  });
+
+  it("strips control, ANSI, bidi and zero-width characters before redacting", () => {
+    assert.equal(sanitizeTitle("a\x1b]0;pwned\x07b"), "ab");
+    assert.equal(sanitizeTitle("a\x1b[31mred\x1b[0mb"), "aredb");
+    assert.equal(sanitizeTitle("hello\u202Eworld\u200B\u0000!"), "helloworld!");
+    assert.equal(sanitizeTitle("sk-\u200BABCDEFGH12345678"), REDACTED);
   });
 
   it("truncates by code points without splitting surrogate pairs", () => {

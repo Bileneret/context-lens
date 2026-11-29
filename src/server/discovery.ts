@@ -131,10 +131,12 @@ function decodeEscapedString(source: string, start: number): DecodedString | nul
           break;
         }
         case "x": {
-          const hex = source.slice(index + 2, index + 4);
-          if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-            value += String.fromCharCode(Number.parseInt(hex, 16));
-            index += 4;
+          // Protobuf text format allows one or two hex digits, so `\x9` and
+          // `\x41` are both valid; a malformed escape keeps the `x` literal.
+          const hex = /^[0-9a-fA-F]{1,2}/.exec(source.slice(index + 2, index + 4));
+          if (hex) {
+            value += String.fromCharCode(Number.parseInt(hex[0], 16));
+            index += 2 + hex[0].length;
           } else {
             value += next;
             index += 2;
@@ -166,18 +168,79 @@ function decodeEscapedString(source: string, start: number): DecodedString | nul
   return null; // Unterminated string literal.
 }
 
-/** Finds the first string field in `names` and decodes it. */
+/** Characters that continue a pbtxt identifier. */
+const WORD_CHARACTER = /[A-Za-z0-9_]/;
+
+function isWordCharacter(character: string | undefined): boolean {
+  return character !== undefined && WORD_CHARACTER.test(character);
+}
+
+/**
+ * Finds the first **top-level** string field in `names` and decodes it.
+ *
+ * A regex cannot tell a top-level `title:` from one nested in `meta { ... }` or
+ * from one inside a string literal / comment, so this walks the source once,
+ * tracking message depth (`{}`/`<>`) and skipping literals and `#` comments.
+ */
 function findStringField(source: string, names: readonly string[]): string | null {
-  for (const name of names) {
-    const pattern = new RegExp(`(?:^|[\\s{,])(?:${name})\\s*[:=]\\s*["']`, "g");
-    for (;;) {
-      const match = pattern.exec(source);
-      if (!match) break;
-      const quoteIndex = match.index + match[0].length - 1;
-      const decoded = decodeEscapedString(source, quoteIndex);
-      if (decoded) return decoded.value;
+  let depth = 0;
+  let index = 0;
+
+  while (index < source.length) {
+    const character = source[index];
+
+    if (character === "#") {
+      // Comment runs to the end of the line; the newline is left for the loop.
+      const newline = source.indexOf("\n", index);
+      if (newline < 0) break;
+      index = newline;
+      continue;
     }
+
+    if (character === '"' || character === "'") {
+      // Skip any complete string literal (including escaped quotes inside it).
+      const decoded = decodeEscapedString(source, index);
+      if (!decoded) break; // Unterminated literal: stop instead of looping.
+      index = decoded.end;
+      continue;
+    }
+
+    if (character === "{" || character === "<") {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (character === "}" || character === ">") {
+      if (depth > 0) depth -= 1;
+      index += 1;
+      continue;
+    }
+
+    if (
+      depth === 0 &&
+      isWordCharacter(character) &&
+      !isWordCharacter(source[index - 1])
+    ) {
+      for (const name of names) {
+        if (!source.startsWith(name, index)) continue;
+
+        let cursor = index + name.length;
+        if (isWordCharacter(source[cursor])) continue; // `titles`, `title_x`, …
+
+        while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1;
+        if (source[cursor] !== ":" && source[cursor] !== "=") continue;
+        cursor += 1;
+        while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1;
+        if (source[cursor] !== '"' && source[cursor] !== "'") continue;
+
+        const decoded = decodeEscapedString(source, cursor);
+        return decoded ? decoded.value : null;
+      }
+    }
+
+    index += 1;
   }
+
   return null;
 }
 
@@ -351,7 +414,9 @@ function buildEntry(
     transcriptPath: transcriptPath(paths, conversationId),
     annotationPath: hasAnnotation ? annotationFile : null,
     hasAnnotation,
-    isSubagent: isSubagentConversation(hasAnnotation, title),
+    // Subagent detection must see the untruncated title: a ` (worktree)`
+    // suffix beyond the 80-character sanitize limit still marks the chat.
+    isSubagent: isSubagentConversation(hasAnnotation, rawTitle),
   };
 }
 

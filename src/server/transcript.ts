@@ -14,7 +14,7 @@
  * Only numbers and safe metadata leave this module — never raw text.
  */
 
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -248,24 +248,74 @@ function readHeader(filePath: string): Buffer | null {
   }
 }
 
+/** `true` on platforms whose default filesystems are case-insensitive. */
+function isCaseInsensitivePlatform(): boolean {
+  return process.platform === "win32" || process.platform === "darwin";
+}
+
+/** Comparison key for filesystem paths: case-folded where the OS ignores case. */
+function pathKey(value: string): string {
+  return isCaseInsensitivePlatform() ? value.toLowerCase() : value;
+}
+
+/** `true` when `candidate` is `root` itself or lives below it. */
+function isPathWithinRoot(candidate: string, root: string): boolean {
+  const relative = path.relative(pathKey(path.resolve(root)), pathKey(path.resolve(candidate)));
+  if (relative === "") return true;
+  return (
+    relative !== ".." &&
+    !relative.startsWith("../") &&
+    !relative.startsWith("..\\") &&
+    !path.isAbsolute(relative)
+  );
+}
+
 function normalizeMediaUri(uri: string, baseDir: string | null): string | null {
   const trimmed = uri.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0 || baseDir === null) return null;
 
-  if (trimmed.startsWith("file:")) {
+  // Never touch the filesystem for UNC/network locations.
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) return null;
+
+  let candidate: string;
+  if (/^file:/i.test(trimmed)) {
+    let url: URL;
     try {
-      return fileURLToPath(trimmed);
+      url = new URL(trimmed);
     } catch {
       return null;
     }
+    if (url.protocol !== "file:") return null;
+    if (url.hostname.length > 0 && url.hostname.toLowerCase() !== "localhost") return null;
+    try {
+      candidate = fileURLToPath(url);
+    } catch {
+      return null;
+    }
+    if (candidate.startsWith("\\") || candidate.startsWith("//")) return null;
+  } else if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("/") || trimmed.startsWith("\\")) {
+    // Absolute Windows (`C:\`, `C:/`) or POSIX paths are used as-is; relative
+    // paths (`.tempmediaStorage/...`) resolve against the conversation directory.
+    candidate = path.resolve(trimmed);
+  } else {
+    candidate = path.resolve(baseDir, trimmed);
   }
 
-  // Absolute Windows (`C:\`, `C:/`) or POSIX paths are used as-is; relative
-  // paths (`.tempmediaStorage/...`) resolve against the conversation directory.
-  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("/") || trimmed.startsWith("\\")) {
-    return path.resolve(trimmed);
+  // Media may live in the conversation dir or a sibling chat under `brain/`.
+  const resolvedBase = path.resolve(baseDir);
+  const parentDir = path.dirname(resolvedBase);
+  const allowedRoot =
+    path.basename(parentDir).toLowerCase() === "brain" ? parentDir : resolvedBase;
+  if (!isPathWithinRoot(candidate, allowedRoot)) return null;
+
+  // Lexical containment is not enough: a symlink may still escape the root.
+  try {
+    const realCandidate = realpathSync(candidate);
+    const realRoot = realpathSync(allowedRoot);
+    return isPathWithinRoot(realCandidate, realRoot) ? realCandidate : null;
+  } catch {
+    return null;
   }
-  return path.resolve(baseDir ?? process.cwd(), trimmed);
 }
 
 function dimensionsToTokens(width: number, height: number): number {
@@ -586,9 +636,7 @@ const WORKSPACE_MARKERS = [".git", ".agent", "GEMINI.md", "AGENTS.md", "package.
 
 /** Case-insensitive on Windows and macOS (default APFS), exact elsewhere. */
 function samePath(left: string, right: string): boolean {
-  return process.platform === "win32" || process.platform === "darwin"
-    ? left.toLowerCase() === right.toLowerCase()
-    : left === right;
+  return pathKey(left) === pathKey(right);
 }
 
 /** `true` for absolute Windows (`C:\`, `C:/`) or POSIX paths. */
@@ -795,8 +843,7 @@ function detectWorkspaceDir(candidates: readonly string[]): string | null {
   const groups = new Map<string, string[]>();
   for (const dir of candidates) {
     const root = path.parse(dir).root;
-    const key =
-      process.platform === "win32" || process.platform === "darwin" ? root.toLowerCase() : root;
+    const key = pathKey(root);
     const bucket = groups.get(key);
     if (bucket === undefined) groups.set(key, [dir]);
     else bucket.push(dir);
@@ -812,7 +859,7 @@ function detectWorkspaceDir(candidates: readonly string[]): string | null {
   for (const dir of best) {
     const markerRoot = findWorkspaceMarkerRoot(dir);
     if (markerRoot === null) continue;
-    const key = process.platform === "win32" ? markerRoot.toLowerCase() : markerRoot;
+    const key = pathKey(markerRoot);
     const existing = markerCounts.get(key);
     if (existing !== undefined) {
       existing.count += 1;
@@ -1512,9 +1559,20 @@ function readFirstStepFromHead(
 /**
  * Conversation directory: `<brain>/<id>/.system_generated/logs/transcript.jsonl`
  * → `<brain>/<id>`. Relative media URIs (`.tempmediaStorage/...`) live there.
+ *
+ * Flat fixtures (`<tmp>/dir/transcript.jsonl`) keep their own directory so
+ * media resolution never escapes the fixture root.
  */
 function conversationBaseDir(transcriptFile: string): string {
-  return path.resolve(path.dirname(transcriptFile), "..", "..");
+  const logsDir = path.dirname(transcriptFile);
+  const sysDir = path.dirname(logsDir);
+  if (
+    path.basename(logsDir).toLowerCase() === "logs" &&
+    path.basename(sysDir).toLowerCase() === ".system_generated"
+  ) {
+    return path.resolve(sysDir, "..");
+  }
+  return path.resolve(logsDir);
 }
 
 /* -------------------------------------------------------------------------- */

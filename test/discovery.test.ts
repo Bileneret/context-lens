@@ -114,6 +114,35 @@ describe("parseAnnotationPbtxt", () => {
       null,
     );
   });
+
+  it("decodes one- and two-digit hex escapes", () => {
+    // `\x09` and `\x41` are the two-digit forms; the following `b` is literal.
+    assert.equal(parseAnnotationPbtxt('title:"a\\x09b \\x41"').title, "a\tb A");
+    // A single hex digit is valid as well: `\x9` is TAB, the space stays literal.
+    assert.equal(parseAnnotationPbtxt('title:"a\\x9 b"').title, "a\t b");
+  });
+
+  it("keeps a malformed hex escape literal instead of throwing", () => {
+    const parsed = parseAnnotationPbtxt('title:"a\\xZZ"');
+    assert.equal(typeof parsed.title, "string");
+    assert.equal(parsed.title, "axZZ");
+  });
+
+  it("only reads top-level title fields, not nested ones", () => {
+    assert.equal(parseAnnotationPbtxt('meta { title: "inner" }\ntitle: "outer"').title, "outer");
+    assert.equal(parseAnnotationPbtxt('meta { title: "only inner" }').title, null);
+  });
+
+  it("ignores title fields inside comments", () => {
+    assert.equal(parseAnnotationPbtxt('# title: "commented"\ntitle: "real"').title, "real");
+  });
+
+  it("ignores title text inside other string literals", () => {
+    assert.equal(
+      parseAnnotationPbtxt('note: "see title: \\"fake\\""\ntitle: "real"').title,
+      "real",
+    );
+  });
 });
 
 describe("discoverConversations", () => {
@@ -424,5 +453,23 @@ describe("active conversation priority", () => {
     assert.equal(byId.get("swarm-chat")?.isSubagent, true);
     assert.equal(byId.get("normal-chat")?.isSubagent, false);
     assert.equal(resolveActiveConversation(paths)?.id, "normal-chat");
+  });
+
+  it("detects a worktree suffix beyond the 80-character title limit", () => {
+    const { paths } = makePaths();
+
+    // 85 characters: sanitizeTitle truncates at 80, dropping " (worktree)".
+    const longTitle = `${"A".repeat(74)} (worktree)`;
+    writeTranscript(paths, "long-worktree", 1_700_000_000_000);
+    writeAnnotation(paths, "long-worktree", `title:"${longTitle}"`);
+    writeTranscript(paths, "plain-chat", 1_600_000_000_000);
+    writeAnnotation(paths, "plain-chat", 'title:"Plain chat"');
+
+    const entries = discoverConversations(paths);
+    const longWorktree = entries.find((entry) => entry.id === "long-worktree");
+    assert.equal(longWorktree?.isSubagent, true);
+    // The visible title is still truncated by sanitizeTitle.
+    assert.ok((longWorktree?.title.length ?? 0) <= 80);
+    assert.equal(resolveActiveConversation(paths)?.id, "plain-chat");
   });
 });

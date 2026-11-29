@@ -14,7 +14,7 @@
 
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import path from "node:path";
-import { REDACTED, SECRET_PATTERNS, sanitizeTitle } from "../shared/redact.ts";
+import { REDACTED, redactTextWithCount, sanitizeTitle } from "../shared/redact.ts";
 import type { HandoffMode, HandoffSummaryPayload, Language } from "../shared/types.ts";
 import { SCHEMA_VERSION } from "../shared/types.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
@@ -122,6 +122,12 @@ type RecordQuote = {
 };
 
 type FileRow = { path: string; tag: FileTag };
+/**
+ * One `run_command` invocation: `raw` keeps the original line breaks so a
+ * secret split across them is still contiguous when redaction runs, while
+ * `key` is the collapsed form used only for de-duplication.
+ */
+type CommandRow = { raw: string; key: string };
 type ArtifactData = { headings: string[]; done: number; open: number; excerpt: string[] };
 type ArtifactRow = ArtifactData & { name: string };
 
@@ -130,7 +136,7 @@ type ConversationData = {
   latestCheckpoint: RecordQuote | null;
   latestAssistant: string | null;
   files: FileRow[];
-  commands: string[];
+  commands: CommandRow[];
 };
 
 /* -------------------------------------------------------------------------- */
@@ -211,21 +217,12 @@ function finiteNumber(value: unknown, min: number): number | null {
 /**
  * Masks every known secret pattern and reports how many matches were replaced.
  *
- * `String#match` / `String#replace` with a global RegExp always start at index
- * zero and reset `lastIndex`, so the shared pattern objects are safe to reuse
- * (no `exec` loop that could leak state between calls).
+ * The engine itself lives in `../shared/redact.ts` so the handoff, the title
+ * sanitizer and every other exporter mask exactly the same tokens (including
+ * secrets that a newline or tab has split in two).
  */
 export function redactAndCount(text: string): { text: string; count: number } {
-  if (text.length === 0) return { text, count: 0 };
-
-  let result = text;
-  let count = 0;
-  for (const { pattern } of SECRET_PATTERNS) {
-    const matches = result.match(pattern);
-    if (matches !== null) count += matches.length;
-    result = result.replace(pattern, REDACTED);
-  }
-  return { text: result, count };
+  return redactTextWithCount(text);
 }
 
 /** Redacts one string and adds its match count to `tally`. */
@@ -546,7 +543,10 @@ function addFile(
   const display = fileArgument(args, workspaceDir);
   if (display === null) return;
 
-  const key = process.platform === "win32" ? display.toLowerCase() : display;
+  const key =
+    process.platform === "win32" || process.platform === "darwin"
+      ? display.toLowerCase()
+      : display;
   const existing = index.get(key);
   if (existing !== undefined) {
     if (tag === "edited") rows[existing].tag = "edited";
@@ -558,23 +558,24 @@ function addFile(
   rows.push({ path: display, tag });
 }
 
-/** Collapsed command line from the supported argument keys. */
-function commandArgument(args: RawRecord): string | null {
+/** Command line from the supported argument keys, kept un-collapsed. */
+function commandArgument(args: RawRecord): CommandRow | null {
   for (const key of COMMAND_KEYS) {
     const value = args[key];
     if (typeof value !== "string") continue;
-    const command = collapseWhitespace(unwrapToolArgString(value));
-    if (command.length > 0) return command;
+    const raw = unwrapToolArgString(value);
+    const collapsed = collapseWhitespace(raw);
+    if (collapsed.length > 0) return { raw, key: collapsed };
   }
   return null;
 }
 
-/** Keeps commands unique and ordered by their most recent occurrence. */
-function addCommand(commands: string[], args: RawRecord): void {
+/** Keeps commands unique (by collapsed text) and ordered by their most recent occurrence. */
+function addCommand(commands: CommandRow[], args: RawRecord): void {
   const command = commandArgument(args);
   if (command === null) return;
 
-  const existing = commands.indexOf(command);
+  const existing = commands.findIndex((row) => row.key === command.key);
   if (existing >= 0) commands.splice(existing, 1);
   commands.push(command);
 }
@@ -589,7 +590,7 @@ function collectConversation(
 ): ConversationData {
   const files: FileRow[] = [];
   const fileIndex = new Map<string, number>();
-  const commands: string[] = [];
+  const commands: CommandRow[] = [];
   const userInputs: RecordQuote[] = [];
   let latestCheckpoint: RecordQuote | null = null;
   let latestAssistant: string | null = null;
@@ -890,12 +891,17 @@ function stripCheckpointBoilerplate(value: string): string {
   return cleaned.trim().length > 0 ? cleaned : value;
 }
 
-/** Collapses, redacts and truncates one free-form conversation quote. */
+/**
+ * Redacts, collapses and truncates one free-form conversation quote.
+ *
+ * Order matters: redaction runs on the original text with its line breaks
+ * intact (a secret split by `\n` or `\r\n` is only contiguous there), and
+ * truncation runs last so a secret straddling `QUOTE_MAX_CHARS` never leaks
+ * its prefix.
+ */
 function formatQuote(value: string, redaction: RedactionTally): string {
-  const collapsed = collapseWhitespace(value);
-  if (collapsed.length === 0) return "";
-  // Redact before truncating so a secret straddling QUOTE_MAX_CHARS never leaks its prefix.
-  return truncateText(clean(redaction, collapsed), QUOTE_MAX_CHARS);
+  if (value.trim().length === 0) return "";
+  return truncateText(collapseWhitespace(clean(redaction, value)), QUOTE_MAX_CHARS);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1003,8 +1009,12 @@ export function buildHandoffSummary(input: HandoffInput): HandoffSummaryPayload 
   const fileLines = conversation.files.map(
     (file) => `- \`${clean(redaction, file.path)}\` — ${file.tag}`,
   );
+  // Redact the raw command first (line breaks intact), then collapse and
+  // truncate: the reverse order would weld a split secret into two harmless
+  // fragments before it could be matched.
   const commandLines = commands.map(
-    (command) => `- \`${truncateText(clean(redaction, command), COMMAND_MAX_CHARS)}\``,
+    (command) =>
+      `- \`${truncateText(collapseWhitespace(clean(redaction, command.raw)), COMMAND_MAX_CHARS)}\``,
   );
 
   const artifactLines: string[] = [];
