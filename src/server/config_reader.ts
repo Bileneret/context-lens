@@ -17,7 +17,7 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import type { LensSettings } from "../shared/types.ts";
 import type { GeminiPaths } from "./paths.ts";
-import { estimateTokensFromChars } from "./tokens.ts";
+import { countCodePoints, estimateTokensFromChars } from "./tokens.ts";
 
 /** Measured cost of one lazily listed MCP tool name (range 6–12). */
 export const LAZY_TOKENS_PER_TOOL = 9;
@@ -274,14 +274,15 @@ function readMetaContext(
   const metaFiles: MetaFileSummary[] = [];
 
   const addFile = (label: string, file: string, text: string): void => {
+    const charsCount = countCodePoints(text);
     metaFiles.push({
       label,
       path: path.resolve(file),
-      chars: text.length,
-      tokens: estimateTokensFromChars(text.length),
+      chars: charsCount,
+      tokens: estimateTokensFromChars(charsCount),
       scope: "global",
     });
-    chars += text.length;
+    chars += charsCount;
   };
 
   const geminiMd = cache.read(paths.globalGeminiMdPath);
@@ -338,11 +339,12 @@ function readWorkspaceMetaContext(
     if (!fileRead) return;
 
     known.add(key);
+    const charsCount = countCodePoints(fileRead.text);
     metaFiles.push({
       label,
       path: resolved,
-      chars: fileRead.text.length,
-      tokens: estimateTokensFromChars(fileRead.text.length),
+      chars: charsCount,
+      tokens: estimateTokensFromChars(charsCount),
       scope: "workspace",
     });
   };
@@ -436,7 +438,8 @@ function collectSkills(
       const name = header.name ?? fallbackName;
       const description = header.description ?? "";
 
-      const entryChars = name.length + description.length + SKILL_ENTRY_OVERHEAD_CHARS;
+      const entryChars =
+        countCodePoints(name) + countCodePoints(description) + SKILL_ENTRY_OVERHEAD_CHARS;
       count += 1;
       indexChars += entryChars;
       items.push({
@@ -488,6 +491,14 @@ function readMcpConfig(
   return servers;
 }
 
+/**
+ * Collects MCP server surfaces and assigns each cached tool directory to at
+ * most one active server.
+ *
+ * Assignment is exclusive so that overlapping names (`foo` / `foo-bar`) never
+ * double-count the same cache directory: exact name matches win first, then the
+ * longest `name_`/`name-` prefix, then the longest `includes(name)` match.
+ */
 function collectMcpServers(
   paths: GeminiPaths,
   settings: LensSettings,
@@ -517,6 +528,55 @@ function collectMcpServers(
     .filter((entry) => entry.isDirectory)
     .map((entry) => entry.name);
 
+  const activeServers = [...byName.values()].filter(
+    (server) => server.config.disabled !== true,
+  );
+  const assignedDirs = new Map<string, string[]>();
+  const takenDirs = new Set<string>();
+  const assignDir = (server: RawMcpServer, dir: string): void => {
+    const list = assignedDirs.get(server.name);
+    if (list) list.push(dir);
+    else assignedDirs.set(server.name, [dir]);
+    takenDirs.add(dir);
+  };
+  const pickLongestName = (candidates: RawMcpServer[]): RawMcpServer | undefined =>
+    candidates.sort((left, right) => {
+      const byLength = right.name.length - left.name.length;
+      return byLength !== 0 ? byLength : compareByName(left.name, right.name);
+    })[0];
+
+  // Pass 1: an exact directory/server name match wins outright.
+  for (const dir of cacheDirs) {
+    if (takenDirs.has(dir)) continue;
+    const exact = activeServers.find((server) => server.name === dir);
+    if (exact) assignDir(exact, dir);
+  }
+
+  // Pass 2: `name_` / `name-` prefixes go to the longest matching server name.
+  for (const dir of cacheDirs) {
+    if (takenDirs.has(dir)) continue;
+    const candidates = activeServers.filter(
+      (server) => dir.startsWith(`${server.name}_`) || dir.startsWith(`${server.name}-`),
+    );
+    const winner = pickLongestName(candidates);
+    if (winner) assignDir(winner, dir);
+  }
+
+  // Pass 3: substring fallback — only for servers that did not already claim
+  // an exact or prefix directory, again preferring the longest server name.
+  const fallbackServers = activeServers.filter(
+    (server) => !assignedDirs.has(server.name) && server.name.length > 0,
+  );
+  for (const dir of cacheDirs) {
+    if (takenDirs.has(dir)) continue;
+    const candidates = fallbackServers.filter((server) => dir.includes(server.name));
+    const winner = pickLongestName(candidates);
+    if (winner) assignDir(winner, dir);
+  }
+
+  // Deterministic per-server directory order.
+  for (const list of assignedDirs.values()) list.sort(compareByName);
+
   const servers: McpServerSummary[] = [];
   let tokens = 0;
 
@@ -524,10 +584,7 @@ function collectMcpServers(
     if (server.config.disabled === true) continue;
     const name = server.name;
 
-    const matchingDirs = cacheDirs.filter(
-      (dir) => dir === name || dir.startsWith(`${name}_`) || dir.startsWith(`${name}-`),
-    );
-    const selectedDirs = matchingDirs.length > 0 ? matchingDirs : cacheDirs.filter((dir) => dir.includes(name));
+    const selectedDirs = assignedDirs.get(name) ?? [];
 
     let toolCount = 0;
     let eagerChars = 0;
@@ -544,12 +601,12 @@ function collectMcpServers(
           const tool = cache.read(file);
           if (!tool) continue;
           toolCount += 1;
-          eagerChars += tool.text.length;
+          eagerChars += countCodePoints(tool.text);
           note("mcp-tool", file, tool.mtimeMs, tool.size);
         } else if (entry.isFile && entry.name.toLowerCase() === "instructions.md") {
           const instructions = cache.read(file);
           if (!instructions) continue;
-          eagerChars += instructions.text.length;
+          eagerChars += countCodePoints(instructions.text);
           note("mcp-instructions", file, instructions.mtimeMs, instructions.size);
         }
       }
@@ -602,9 +659,9 @@ function collectPlugins(
     result.push({
       name: plugin.name,
       configPath,
-      skillNames: pluginSkills.map((skill) => skill.name),
+      skillNames: pluginSkills.map((skill) => skill.name).sort(compareByName),
       skillTokens: pluginSkills.reduce((sum, skill) => sum + skill.tokens, 0),
-      mcpServerNames: pluginServers.map((server) => server.name),
+      mcpServerNames: pluginServers.map((server) => server.name).sort(compareByName),
       mcpTokens: pluginServers.reduce((sum, server) => sum + server.tokens, 0),
     });
   }

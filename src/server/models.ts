@@ -262,9 +262,11 @@ export function resolveModelWindow(
  * conversation override → database request budget → database checkpointer
  * limit → user model override → built-in default compaction budget → `null`.
  *
- * The native window always comes from the model registry (or the user's model
- * override when one matches), because overrides describe the window the user
- * wants to see, not the model's real capacity.
+ * The native window describes the model itself. Built-in models report the
+ * window from the registry, so a user override never rewrites their real
+ * capacity. Unknown models have no registry entry and fall back to the longest
+ * matching `modelWindowOverrides` entry, which keeps the second Dual Cap scale
+ * meaningful once a request budget from the database is present.
  */
 export function resolveDualCapLimits(
   model: string | null | undefined,
@@ -281,7 +283,8 @@ export function resolveDualCapLimits(
       ? longestPrefixNumberMatch(normalizedModel, options.modelWindowOverrides ?? {})
       : null;
 
-  const nativeWindowTokens = builtinMatch?.spec.nativeWindowTokens ?? null;
+  const nativeWindowTokens =
+    builtinMatch?.spec.nativeWindowTokens ?? overrideMatch?.value ?? null;
 
   const candidates: Array<{ value: number | null; source: EffectiveLimitSource }> = [
     {

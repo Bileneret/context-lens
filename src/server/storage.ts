@@ -3,16 +3,20 @@
  *
  * Reads are deliberately forgiving: a missing directory, a missing file, or
  * malformed JSON fall back to {@link DEFAULT_LENS_SETTINGS} instead of failing
- * the MCP server. Writes are atomic (temp file + rename in the same directory).
+ * the MCP server. A syntactically valid file is salvaged field by field, so one
+ * corrupt entry never discards the rest. Before overwriting a file that had to
+ * be salvaged, `saveSettings` keeps a best-effort `settings.json.bak` copy of
+ * the original bytes. Writes are atomic (temp file + rename in the same
+ * directory).
  */
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { z } from "zod";
 import {
   DEFAULT_ALERT_SETTINGS,
   DEFAULT_LENS_SETTINGS,
   type AlertSettings,
+  type Language,
   type LensSettings,
   type LensSettingsPatch,
   type SurfaceSettings,
@@ -21,39 +25,13 @@ import {
 /** File name inside `${PLUGIN_DATA}`. */
 export const SETTINGS_FILE_NAME = "settings.json";
 
-/** Shape accepted from disk; every field is optional so partial edits survive. */
-const RawSettingsSchema = z.object({
-  language: z.enum(["en", "ru"]).optional(),
-  surfaces: z
-    .object({
-      auxPane: z.boolean().optional(),
-      global: z.boolean().optional(),
-      inline: z.boolean().optional(),
-    })
-    .optional(),
-  windowLimitOverrides: z.record(z.string(), z.unknown()).optional(),
-  modelWindowOverrides: z.record(z.string(), z.unknown()).optional(),
-  eagerMcpServers: z.array(z.unknown()).optional(),
-  pinnedConversationId: z.string().nullable().optional(),
-  // Inner fields stay `unknown` so one corrupt alert cannot invalidate the
-  // whole file; `normalizeAlerts` validates and clamps each field on its own.
-  alerts: z
-    .object({
-      enabled: z.unknown().optional(),
-      compactionWarnPercent: z.unknown().optional(),
-      tier200kWarn: z.unknown().optional(),
-      heavyStepTokens: z.unknown().optional(),
-      brokenCacheHitPercent: z.unknown().optional(),
-    })
-    .optional()
-    .catch(undefined),
-});
-
-type RawSettings = z.infer<typeof RawSettingsSchema>;
-
 /** `settings.json` path for a given data directory. */
 export function settingsPath(dataDir: string): string {
   return path.join(dataDir, SETTINGS_FILE_NAME);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function validLimit(value: unknown): number | null {
@@ -156,22 +134,6 @@ function cloneAlerts(alerts: AlertSettings): AlertSettings {
   };
 }
 
-function toSettings(raw: RawSettings): LensSettings {
-  return {
-    language: raw.language ?? "en",
-    surfaces: {
-      auxPane: raw.surfaces?.auxPane ?? true,
-      global: raw.surfaces?.global ?? true,
-      inline: raw.surfaces?.inline ?? false,
-    },
-    windowLimitOverrides: normalizeLimits(raw.windowLimitOverrides),
-    modelWindowOverrides: normalizeLimits(raw.modelWindowOverrides),
-    eagerMcpServers: normalizeEager(raw.eagerMcpServers),
-    pinnedConversationId: normalizePinned(raw.pinnedConversationId),
-    alerts: normalizeAlerts(raw.alerts),
-  };
-}
-
 /** Independent copy of the defaults (never hand out the frozen singleton). */
 function cloneDefaults(): LensSettings {
   return {
@@ -197,36 +159,147 @@ function cloneSettings(settings: LensSettings): LensSettings {
   };
 }
 
-/**
- * Loads settings, falling back to defaults on every failure mode.
- *
- * @param dataDir `${PLUGIN_DATA}` or `null` when the host did not pass it.
- */
-export function loadSettings(dataDir: string | null): LensSettings {
-  if (!dataDir) return cloneDefaults();
+type LoadedSettings = {
+  settings: LensSettings;
+  /** Original file contents (BOM included), or `null` when nothing was read. */
+  rawText: string | null;
+  /** `true` when any field had to be repaired or the JSON was unreadable. */
+  hadCorruption: boolean;
+};
 
-  let text: string;
-  try {
-    text = readFileSync(settingsPath(dataDir), "utf8");
-  } catch {
-    return cloneDefaults();
+/**
+ * Reads `settings.json` and salvages it field by field.
+ *
+ * Unreadable JSON (or a non-object root) yields defaults with `hadCorruption`.
+ * For a readable object, every top-level field is validated independently: a
+ * bad value resets only that field, so one corrupt entry never discards valid
+ * neighbours. `rawText` preserves the on-disk string for a backup.
+ */
+function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
+  if (!dataDir) {
+    return { settings: cloneDefaults(), rawText: null, hadCorruption: false };
   }
 
-  // A UTF-8 BOM (Windows editors) makes JSON.parse throw, and the next
-  // saveSettings would then persist the defaults over the real file.
+  let rawText: string;
+  try {
+    rawText = readFileSync(settingsPath(dataDir), "utf8");
+  } catch {
+    return { settings: cloneDefaults(), rawText: null, hadCorruption: false };
+  }
+
+  // A UTF-8 BOM (Windows editors) makes JSON.parse throw. Strip it only for
+  // parsing; `rawText` above keeps the original bytes for the `.bak` copy.
+  let text = rawText;
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return cloneDefaults();
+    return { settings: cloneDefaults(), rawText, hadCorruption: true };
   }
 
-  const result = RawSettingsSchema.safeParse(parsed);
-  if (!result.success) return cloneDefaults();
+  if (!isPlainObject(parsed)) {
+    return { settings: cloneDefaults(), rawText, hadCorruption: true };
+  }
 
-  return toSettings(result.data);
+  let hadCorruption = false;
+
+  let language: Language = "en";
+  if (parsed.language !== undefined) {
+    if (parsed.language === "en" || parsed.language === "ru") {
+      language = parsed.language;
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  const surfaces: SurfaceSettings = {
+    auxPane: DEFAULT_LENS_SETTINGS.surfaces.auxPane,
+    global: DEFAULT_LENS_SETTINGS.surfaces.global,
+    inline: DEFAULT_LENS_SETTINGS.surfaces.inline,
+  };
+  if (parsed.surfaces !== undefined) {
+    if (isPlainObject(parsed.surfaces)) {
+      for (const key of ["auxPane", "global", "inline"] as const) {
+        const value = parsed.surfaces[key];
+        if (value === undefined) continue;
+        if (typeof value === "boolean") surfaces[key] = value;
+        else hadCorruption = true;
+      }
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  let windowLimitOverrides: Record<string, number> = {};
+  if (parsed.windowLimitOverrides !== undefined) {
+    if (isPlainObject(parsed.windowLimitOverrides)) {
+      windowLimitOverrides = normalizeLimits(parsed.windowLimitOverrides);
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  let modelWindowOverrides: Record<string, number> = {};
+  if (parsed.modelWindowOverrides !== undefined) {
+    if (isPlainObject(parsed.modelWindowOverrides)) {
+      modelWindowOverrides = normalizeLimits(parsed.modelWindowOverrides);
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  let eagerMcpServers: string[] = [];
+  if (parsed.eagerMcpServers !== undefined) {
+    if (Array.isArray(parsed.eagerMcpServers)) {
+      eagerMcpServers = normalizeEager(parsed.eagerMcpServers);
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  let pinnedConversationId: string | null = null;
+  if (parsed.pinnedConversationId !== undefined && parsed.pinnedConversationId !== null) {
+    if (typeof parsed.pinnedConversationId === "string") {
+      pinnedConversationId = normalizePinned(parsed.pinnedConversationId);
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  let alerts: AlertSettings = cloneAlerts(DEFAULT_ALERT_SETTINGS);
+  if (parsed.alerts !== undefined) {
+    if (isPlainObject(parsed.alerts)) {
+      alerts = normalizeAlerts(parsed.alerts);
+    } else {
+      hadCorruption = true;
+    }
+  }
+
+  return {
+    settings: {
+      language,
+      surfaces,
+      windowLimitOverrides,
+      modelWindowOverrides,
+      eagerMcpServers,
+      pinnedConversationId,
+      alerts,
+    },
+    rawText,
+    hadCorruption,
+  };
+}
+
+/**
+ * Loads settings, salvaging every readable field and falling back to defaults
+ * per field on corruption.
+ *
+ * @param dataDir `${PLUGIN_DATA}` or `null` when the host did not pass it.
+ */
+export function loadSettings(dataDir: string | null): LensSettings {
+  return loadSettingsWithStatus(dataDir).settings;
 }
 
 /**
@@ -372,6 +445,10 @@ function writeSettings(dataDir: string, settings: LensSettings): void {
 /**
  * Merges `patch` into the settings on disk, validates it, and persists it.
  *
+ * The current file is loaded with per-field salvage first. If that load saw
+ * corruption, the original text is copied to `settings.json.bak` (best effort,
+ * never fatal) and only then is the file rewritten.
+ *
  * A `null` (or `0`) limit override removes that key. `eagerMcpServers` is
  * trimmed and de-duplicated.
  *
@@ -381,8 +458,21 @@ export function saveSettings(
   dataDir: string | null,
   patch: LensSettingsPatch,
 ): LensSettings {
-  const merged = mergeSettings(loadSettings(dataDir), patch);
-  if (dataDir) writeSettings(dataDir, merged);
+  const loaded = loadSettingsWithStatus(dataDir);
+  const merged = mergeSettings(loaded.settings, patch);
+  if (dataDir) {
+    // Keep the broken original before overwriting it. A failed backup must
+    // never break saving, so this stays best-effort.
+    if (loaded.hadCorruption && loaded.rawText !== null) {
+      try {
+        mkdirSync(dataDir, { recursive: true });
+        writeFileSync(`${settingsPath(dataDir)}.bak`, loaded.rawText, "utf8");
+      } catch {
+        // Best-effort: a failed backup must never break saving.
+      }
+    }
+    writeSettings(dataDir, merged);
+  }
   return merged;
 }
 

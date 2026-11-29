@@ -189,6 +189,32 @@ function writeSyntheticJpeg(file: string, width: number, height: number): void {
   );
 }
 
+/** Writes a JPEG whose marker codes are preceded by extra 0xFF fill bytes. */
+function writeSyntheticJpegWithFill(file: string, width: number, height: number): void {
+  const app0 = Buffer.alloc(19);
+  app0[0] = 0xff;
+  app0[1] = 0xff;
+  app0[2] = 0xe0;
+  app0.writeUInt16BE(16, 3);
+  app0.write("JFIF\0", 5, "ascii");
+
+  const sof0 = Buffer.alloc(21);
+  sof0[0] = 0xff;
+  sof0[1] = 0xff;
+  sof0[2] = 0xff;
+  sof0[3] = 0xc0;
+  sof0.writeUInt16BE(17, 4);
+  sof0[6] = 8;
+  sof0.writeUInt16BE(height, 7);
+  sof0.writeUInt16BE(width, 9);
+  sof0[11] = 3;
+
+  writeFileSync(
+    file,
+    Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof0, Buffer.from([0xff, 0xd9])]),
+  );
+}
+
 describe("transcript generations", () => {
   it("gen1: no tokens, no usage, no fabricated window", () => {
     const { file } = makeTranscript();
@@ -461,6 +487,27 @@ describe("truncated content", () => {
     // The SKILL.md detection must use the untruncated arguments too.
     assert.equal(result.skillReadChars, "SKILL BODY".length);
   });
+
+  it("resolves duplicate type#step_index entries in occurrence order", () => {
+    const { directory, file } = makeTranscript();
+    const firstFull = "A".repeat(100);
+    const secondFull = "B".repeat(200);
+
+    // Two truncated GENERIC records share step_index 5.
+    writeRecords(file, [
+      generic(5, "first truncated...", undefined, ["content"]),
+      generic(5, "second truncated...", undefined, ["content"]),
+    ]);
+    writeRecords(path.join(directory, "transcript_full.jsonl"), [
+      generic(5, firstFull),
+      generic(5, secondFull),
+    ]);
+
+    const result = analyze(file);
+    assert.equal(result.toolResultChars, firstFull.length + secondFull.length);
+    // The old single-range map resolved both records to the second line.
+    assert.notEqual(result.toolResultChars, secondFull.length * 2);
+  });
 });
 
 describe("media", () => {
@@ -496,6 +543,17 @@ describe("media", () => {
     assert.equal(result.mediaCount, 3);
     // 1200x800 => 1280 tokens (twice), missing file => 560.
     assert.equal(result.mediaTokens, 1280 + 1280 + 560);
+  });
+
+  it("skips arbitrary 0xFF fill bytes before JPEG markers", () => {
+    const { directory } = makeTranscript();
+    const jpeg = path.join(directory, "filled.jpg");
+    writeSyntheticJpegWithFill(jpeg, 640, 480);
+
+    const tokens = estimateMediaTokens(jpeg, "image/jpeg", directory);
+    // 640x480 => 410 tokens; the unparsed-dimensions fallback would be 560.
+    assert.equal(tokens, Math.round((640 * 480) / 750));
+    assert.notEqual(tokens, DEFAULT_IMAGE_TOKENS);
   });
 
   it("resolves relative .tempmediaStorage URIs against the conversation directory", () => {
@@ -1039,6 +1097,20 @@ describe("top heavy steps", () => {
       checkpoint(2, ""),
     ]);
     assert.deepEqual(analyze(file).topHeavySteps, []);
+  });
+});
+
+describe("unicode character counts", () => {
+  it("counts code points, not UTF-16 units, for user text and heavy steps", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [userInput(0, "😀".repeat(40))]);
+
+    const result = analyze(file);
+    // A single emoji is two UTF-16 code units but one code point.
+    assert.equal(result.userTextChars, 40);
+    assert.equal(result.topHeavySteps[0]?.kind, "user");
+    assert.equal(result.topHeavySteps[0]?.tokens, estimateTokensFromChars(40));
+    assert.equal(result.topHeavySteps[0]?.tokens, 10);
   });
 });
 

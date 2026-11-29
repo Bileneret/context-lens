@@ -897,3 +897,134 @@ describe("scanConfig plugins summary (v0.3.0)", () => {
     );
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1: exclusive MCP cache dirs, code-point counters, stable plugin order  */
+/* -------------------------------------------------------------------------- */
+
+describe("scanConfig MCP cache dir exclusivity (v0.3.1)", () => {
+  it("keeps exact and prefixed cache dirs with their own server (F-23)", () => {
+    const paths = makePaths();
+    writeGlobalMcp(paths, { foo: { command: "node" }, "foo-bar": { command: "node" } });
+    seedMcpCache(paths, "foo_1", ['{"name":"foo-one"}']);
+    seedMcpCache(paths, "foo-bar_1", ['{"name":"foo-bar-one"}', '{"name":"foo-bar-two"}']);
+
+    const result = scanConfig(paths, makeSettings());
+    const byName = new Map(result.mcpServers.map((server) => [server.name, server]));
+    const foo = byName.get("foo");
+    const fooBar = byName.get("foo-bar");
+    assert.ok(foo);
+    assert.ok(fooBar);
+    assert.equal(foo.toolCount, 1);
+    assert.equal(fooBar.toolCount, 2);
+    assert.equal(foo.lazyTokens, LAZY_TOKENS_PER_TOOL);
+    assert.equal(fooBar.lazyTokens, 2 * LAZY_TOKENS_PER_TOOL);
+  });
+
+  it("assigns a shared fallback dir only to the longest matching server (F-23)", () => {
+    const paths = makePaths();
+    writeGlobalMcp(paths, { db: { command: "node" }, "postgres-db": { command: "node" } });
+    const tools = ['{"name":"one"}', '{"name":"two"}', '{"name":"three"}'];
+    seedMcpCache(paths, "my_postgres-db_cache", tools);
+
+    const result = scanConfig(paths, makeSettings());
+    const byName = new Map(result.mcpServers.map((server) => [server.name, server]));
+    const db = byName.get("db");
+    const postgres = byName.get("postgres-db");
+    assert.ok(db);
+    assert.ok(postgres);
+
+    // Before F-23 both servers matched `includes("db")` and the dir was billed
+    // twice. Now only the longer name owns it.
+    assert.equal(postgres.toolCount, tools.length);
+    assert.equal(db.toolCount, 0);
+    assert.equal(db.tokens, 0);
+    assert.equal(db.eagerTokens, 0);
+    assert.equal(result.mcpServers.reduce((sum, server) => sum + server.toolCount, 0), tools.length);
+  });
+
+  it("prefers the longest prefix match and never counts a dir twice (F-23)", () => {
+    const paths = makePaths();
+    writeGlobalMcp(paths, { a: { command: "node" }, "a-b": { command: "node" } });
+    const tools = ['{"name":"one"}', '{"name":"two"}'];
+    seedMcpCache(paths, "a-b_1", tools);
+
+    const result = scanConfig(paths, makeSettings());
+    const byName = new Map(result.mcpServers.map((server) => [server.name, server]));
+    const short = byName.get("a");
+    const long = byName.get("a-b");
+    assert.ok(short);
+    assert.ok(long);
+    assert.equal(long.toolCount, tools.length);
+    assert.equal(short.toolCount, 0);
+    assert.equal(short.tokens, 0);
+    assert.equal(result.mcpServers.reduce((sum, server) => sum + server.toolCount, 0), tools.length);
+  });
+
+  it("does not attach unrelated substring dirs to a server that already has a direct match (F-23)", () => {
+    const paths = makePaths();
+    writeGlobalMcp(paths, { api: { command: "node" } });
+    seedMcpCache(paths, "api", ['{"name":"own"}']);
+    seedMcpCache(paths, "rapid_tools", ['{"name":"foreign-1"}', '{"name":"foreign-2"}']);
+
+    const result = scanConfig(paths, makeSettings());
+    const api = result.mcpServers.find((server) => server.name === "api");
+    assert.ok(api);
+    assert.equal(api.toolCount, 1);
+  });
+});
+
+describe("scanConfig code-point counters (v0.3.1)", () => {
+  it("counts astral characters in meta files by code point (F-26)", () => {
+    const paths = makePaths();
+    write(paths.globalGeminiMdPath, "😀".repeat(40));
+
+    const result = scanConfig(paths, makeSettings());
+    assert.equal(result.metaFiles.length, 1);
+    const row = result.metaFiles[0];
+    assert.ok(row);
+    // 40 code points, not 80 UTF-16 code units.
+    assert.equal(row.chars, 40);
+    assert.equal(row.tokens, 10);
+    assert.equal(result.metaContextChars, 40);
+  });
+
+  it("counts astral characters in skill names and descriptions by code point (F-26)", () => {
+    const paths = makePaths();
+    write(
+      path.join(paths.globalSkillsDir, "emoji", "SKILL.md"),
+      `---\nname: emoji-skill\ndescription: ${"😀".repeat(40)}\n---\n`,
+    );
+
+    const result = scanConfig(paths, makeSettings());
+    assert.equal(result.skills.length, 1);
+    const skill = result.skills[0];
+    assert.ok(skill);
+    const expectedChars = "emoji-skill".length + 40 + 4;
+    assert.equal(skill.chars, expectedChars);
+    assert.equal(skill.tokens, Math.ceil(expectedChars / 4));
+    assert.equal(result.skillIndexChars, expectedChars);
+    assert.equal(result.skillIndexTokens, Math.ceil(expectedChars / 4));
+  });
+});
+
+describe("scanConfig plugin summary ordering (v0.3.1)", () => {
+  it("sorts plugin skill and server names deterministically (F-23)", () => {
+    const paths = makePaths();
+    const pluginDir = path.join(paths.pluginsDir, "order-plugin");
+    // Created in reverse alphabetical order: unsorted output would preserve the
+    // directory listing order instead of a stable ascending order.
+    seedPluginSkill(pluginDir, "z-skill", "z-skill", "Last");
+    seedPluginSkill(pluginDir, "a-skill", "a-skill", "First");
+    writePluginMcp(pluginDir, {
+      "z-server": { command: "node" },
+      "a-server": { command: "node" },
+    });
+
+    const result = scanConfig(paths, makeSettings());
+    const plugin = (result.plugins ?? []).find((item) => item.name === "order-plugin");
+    assert.ok(plugin);
+    assert.deepEqual(plugin.skillNames, ["a-skill", "z-skill"]);
+    assert.deepEqual(plugin.mcpServerNames, ["a-server", "z-server"]);
+  });
+});

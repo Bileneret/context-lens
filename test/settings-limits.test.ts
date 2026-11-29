@@ -15,11 +15,15 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { DEFAULT_LENS_SETTINGS, type LensSettingsPatch } from "../src/shared/types.ts";
+import {
+  DEFAULT_ALERT_SETTINGS,
+  DEFAULT_LENS_SETTINGS,
+  type LensSettingsPatch,
+} from "../src/shared/types.ts";
 import { resolveModelWindow } from "../src/server/models.ts";
 import { loadSettings, saveSettings, settingsPath } from "../src/server/storage.ts";
 import { readPositiveInteger } from "../src/ui/components/ControlsBar.ts";
@@ -136,6 +140,61 @@ describe("loadSettings with a UTF-8 BOM", () => {
     const directory = makeTempDir();
     writeFileSync(settingsPath(directory), "\uFEFF{ not valid json", "utf8");
     assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+  });
+});
+
+describe("per-field salvage and settings.json.bak", () => {
+  const partiallyBroken = `{ "language": "de", "pinnedConversationId": "chat-1", "windowLimitOverrides": { "chat-a": 8192 }, "surfaces": { "auxPane": false, "inline": "bad" } }`;
+
+  it("salvages valid fields and resets only the corrupt ones", () => {
+    const directory = makeTempDir();
+    writeFileSync(settingsPath(directory), partiallyBroken, "utf8");
+
+    const settings = loadSettings(directory);
+    assert.equal(settings.language, "en");
+    assert.equal(settings.pinnedConversationId, "chat-1");
+    assert.deepEqual(settings.windowLimitOverrides, { "chat-a": 8192 });
+    assert.deepEqual(settings.surfaces, { auxPane: false, global: true, inline: false });
+    assert.deepEqual(settings.eagerMcpServers, []);
+    assert.deepEqual(settings.modelWindowOverrides, {});
+    assert.deepEqual(settings.alerts, DEFAULT_ALERT_SETTINGS);
+  });
+
+  it("backs up the exact original text before saving salvaged settings", () => {
+    const directory = makeTempDir();
+    writeFileSync(settingsPath(directory), partiallyBroken, "utf8");
+
+    saveSettings(directory, { eagerMcpServers: ["context7"] });
+
+    // The backup is byte-for-byte the broken original.
+    assert.equal(readFileSync(`${settingsPath(directory)}.bak`, "utf8"), partiallyBroken);
+
+    const saved = loadSettings(directory);
+    assert.equal(saved.language, "en");
+    assert.equal(saved.pinnedConversationId, "chat-1");
+    assert.deepEqual(saved.windowLimitOverrides, { "chat-a": 8192 });
+    assert.deepEqual(saved.surfaces, { auxPane: false, global: true, inline: false });
+    assert.deepEqual(saved.eagerMcpServers, ["context7"]);
+  });
+
+  it("backs up an unparsable file and still writes valid settings", () => {
+    const directory = makeTempDir();
+    writeFileSync(settingsPath(directory), "{ broken", "utf8");
+
+    saveSettings(directory, {});
+
+    assert.equal(readFileSync(`${settingsPath(directory)}.bak`, "utf8"), "{ broken");
+    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+  });
+
+  it("does not create a backup for a valid settings file", () => {
+    const directory = makeTempDir();
+    writeFileSync(settingsPath(directory), JSON.stringify({ language: "ru" }), "utf8");
+
+    const saved = saveSettings(directory, {});
+
+    assert.equal(saved.language, "ru");
+    assert.equal(existsSync(`${settingsPath(directory)}.bak`), false);
   });
 });
 

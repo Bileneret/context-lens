@@ -10,6 +10,7 @@
  *   must be resolved selectively from `transcript_full.jsonl`;
  * - `media` entries carry unreliable `mime_type`s, so images are identified by
  *   magic bytes and their token cost is estimated from the real dimensions.
+ * - every `*Chars` counter is measured in Unicode code points, not UTF-16 units.
  *
  * Only numbers and safe metadata leave this module — never raw text.
  */
@@ -24,7 +25,7 @@ import type {
   TopHeavyStepKind,
   TranscriptGeneration,
 } from "../shared/types.ts";
-import { estimateTokensFromChars } from "./tokens.ts";
+import { countCodePoints, estimateTokensFromChars } from "./tokens.ts";
 
 /** Upper bound for a full/active read of `transcript.jsonl`. */
 export const MAX_ACTIVE_READ_BYTES = 4 * 1024 * 1024;
@@ -342,31 +343,55 @@ function readJpegDimensions(buffer: Buffer): { width: number; height: number } |
   if (buffer[0] !== 0xff || buffer[1] !== 0xd8) return null;
 
   let index = 2;
-  while (index + 9 <= buffer.length) {
+  while (index < buffer.length) {
     if (buffer[index] !== 0xff) {
       index += 1;
       continue;
     }
 
-    const marker = buffer[index + 1];
-    // Standalone markers that carry no length field.
-    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      index += 2;
+    // Fill bytes: any number of consecutive 0xFF before the marker code
+    // (ITU-T T.81 allows padding between segments).
+    let markerIndex = index + 1;
+    while (markerIndex < buffer.length && buffer[markerIndex] === 0xff) markerIndex += 1;
+    if (markerIndex >= buffer.length) break;
+
+    const marker = buffer[markerIndex];
+
+    // 0x00 is byte-stuffing inside entropy-coded data, not a marker.
+    if (marker === 0x00) {
+      index = markerIndex + 1;
+      continue;
+    }
+    if (marker === 0xd9) break; // EOI
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      index = markerIndex + 1;
       continue;
     }
 
-    const length = buffer.readUInt16BE(index + 2);
+    if (markerIndex + 3 > buffer.length) break;
+    const length = buffer.readUInt16BE(markerIndex + 1);
     if (length < 2) break;
 
     // SOF0/SOF1/SOF2 (and the rest of SOF family except DHT/JPG/DAC).
     const isStartOfFrame =
       marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
     if (isStartOfFrame) {
-      const height = buffer.readUInt16BE(index + 5);
-      const width = buffer.readUInt16BE(index + 7);
-      if (width > 0 && height > 0) return { width, height };    }
+      if (length < 7 || markerIndex + 8 > buffer.length) break;
+      // Segment layout: marker(1) + length(2) + precision(1) => height at +4,
+      // width at +6 relative to the marker code byte.
+      const height = buffer.readUInt16BE(markerIndex + 4);
+      const width = buffer.readUInt16BE(markerIndex + 6);
+      if (
+        width > 0 &&
+        height > 0 &&
+        width <= MAX_IMAGE_DIMENSION &&
+        height <= MAX_IMAGE_DIMENSION
+      ) {
+        return { width, height };
+      }
+    }
 
-    index += 2 + length;
+    index = markerIndex + 1 + length;
   }
 
   return null;
@@ -424,15 +449,15 @@ type FullTextRange = { start: number; end: number };
 type FullTextIndex = {
   mtimeMs: number;
   size: number;
-  /** `type#step_index` -> byte range of that exact line. */
-  ranges: Map<string, FullTextRange>;
+  /** `type#step_index` -> byte ranges of every matching line, in file order. */
+  ranges: Map<string, FullTextRange[]>;
 };
 type FullTextIndexStore = Map<string, FullTextIndex | null>;
 
 const FULL_TEXT_INDEX_CHUNK = 1024 * 1024;
 
 function indexFullTextLine(
-  ranges: Map<string, FullTextRange>,
+  ranges: Map<string, FullTextRange[]>,
   text: string,
   start: number,
   end: number,
@@ -443,7 +468,10 @@ function indexFullTextLine(
   if (typeMatch === null || stepMatch === null) return;
   const stepIndex = Number(stepMatch[1]);
   if (!Number.isFinite(stepIndex)) return;
-  ranges.set(`${typeMatch[1]}#${stepIndex}`, { start, end });
+  const key = `${typeMatch[1]}#${stepIndex}`;
+  const list = ranges.get(key);
+  if (list === undefined) ranges.set(key, [{ start, end }]);
+  else list.push({ start, end });
 }
 
 /**
@@ -456,7 +484,7 @@ function indexFullTextLine(
 function buildFullTextIndex(fullPath: string, stats: Stats): FullTextIndex {
   const descriptor = openSync(fullPath, "r");
   try {
-    const ranges = new Map<string, FullTextRange>();
+    const ranges = new Map<string, FullTextRange[]>();
     let position = 0;
     let carry = Buffer.alloc(0);
     let carryStart = 0;
@@ -511,6 +539,8 @@ function createFullTextResolver(
 ): FullTextResolver {
   const fullPath = path.join(path.dirname(transcriptFile), "transcript_full.jsonl");
   const recordCache = new Map<string, RawRecord | null>();
+  /** How many times each `type#step_index` key has already been requested. */
+  const occurrenceCursor = new Map<string, number>();
   let indexLoaded = false;
   let index: FullTextIndex | null = null;
 
@@ -543,21 +573,26 @@ function createFullTextResolver(
 
   return (type, stepIndex) => {
     const key = `${type}#${stepIndex}`;
-    if (recordCache.has(key)) return recordCache.get(key) ?? null;
-
     const built = ensureIndex();
     if (built === null) return null;
 
-    const range = built.ranges.get(key);
-    if (!range) {
-      recordCache.set(key, null);
-      return null;
-    }
+    const list = built.ranges.get(key);
+    if (!list || list.length === 0) return null;
 
+    // Duplicate `type#step_index` keys (two truncated records of one step) are
+    // resolved in file order: 0, 1, 2, ... and the last one repeats at the end.
+    const cursor = occurrenceCursor.get(key) ?? 0;
+    const occIndex = Math.min(cursor, list.length - 1);
+    occurrenceCursor.set(key, cursor + 1);
+
+    const cacheKey = `${key}#${occIndex}`;
+    if (recordCache.has(cacheKey)) return recordCache.get(cacheKey) ?? null;
+
+    const range = list[occIndex];
     const record = parseRecord(
       readRange(fullPath, range.start, range.end - range.start).toString("utf8"),
     );
-    recordCache.set(key, record);
+    recordCache.set(cacheKey, record);
     return record;
   };
 }
@@ -1079,6 +1114,11 @@ function textTokens(chars: number): number {
   return estimateTokensFromChars(chars);
 }
 
+/** Code-point length of an optional string (never UTF-16 `.length`). */
+function countChars(text: string | null): number {
+  return text === null ? 0 : countCodePoints(text);
+}
+
 /**
  * Remembers the heaviest step seen since the last token-bearing request.
  *
@@ -1119,14 +1159,14 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
   switch (type) {
     case "SYSTEM_MESSAGE": {
       const { content } = resolveRecordText(record, options.resolver);
-      state.systemMessageChars += content?.length ?? 0;
+      state.systemMessageChars += countChars(content);
       if (stepIndex !== null) state.systemMessageStepIndices.push(stepIndex);
       break;
     }
 
     case "USER_INPUT": {
       const { content } = resolveRecordText(record, options.resolver);
-      const textChars = content?.length ?? 0;
+      const textChars = countChars(content);
       const media = mediaTokensOfRecord(record, options.baseDir);
 
       state.userTextChars += textChars;
@@ -1251,21 +1291,23 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         }
       }
 
-      state.assistantTextChars += content?.length ?? 0;
-      state.thinkingChars += thinking?.length ?? 0;
+      const contentChars = countChars(content);
+      const thinkingChars = countChars(thinking);
+      state.assistantTextChars += contentChars;
+      state.thinkingChars += thinkingChars;
 
       recordDriverCandidate(
         state,
         "assistant",
         "Assistant reply",
-        textTokens((content?.length ?? 0) + (thinking?.length ?? 0)),
+        textTokens(contentChars + thinkingChars),
       );
 
       pushHeavyStep(state, {
         stepIndex: stepIndex ?? 0,
         kind: "assistant",
         label: "Assistant reply",
-        tokens: textTokens((content?.length ?? 0) + (thinking?.length ?? 0)),
+        tokens: textTokens(contentChars + thinkingChars),
         estimated: true,
       });
 
@@ -1273,7 +1315,7 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       for (const call of calls) {
         if (!isRecord(call)) continue;
         const callChars =
-          (str(call.name)?.length ?? 0) + safeStringify(call.args).length;
+          countChars(str(call.name)) + countCodePoints(safeStringify(call.args));
         state.toolCallChars += callChars;
 
         pushHeavyStep(state, {
@@ -1293,7 +1335,7 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
 
     case "GENERIC": {
       const { content } = resolveRecordText(record, options.resolver);
-      const chars = content?.length ?? 0;
+      const chars = countChars(content);
       const media = mediaTokensOfRecord(record, options.baseDir);
 
       state.toolResultChars += chars;
@@ -1339,7 +1381,8 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       // it carries `input_tokens`, those are not counted as usage.
       state.hasCheckpoint = true;
       state.checkpointStepIndex = stepIndex;
-      state.checkpointContentChars = content?.length ?? 0;
+      const contentChars = countChars(content);
+      state.checkpointContentChars = contentChars;
       state.modelBeforeCheckpoint = state.modelAfterCheckpoint ?? state.modelBeforeCheckpoint;
       state.modelAfterCheckpoint = null;
 
@@ -1354,7 +1397,7 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         stepIndex: stepIndex ?? 0,
         kind: "checkpoint",
         label: "Checkpoint summary",
-        tokens: textTokens(content?.length ?? 0),
+        tokens: textTokens(contentChars),
         estimated: true,
       });
       // The summary is part of the next interval's input, not this one's.
@@ -1362,7 +1405,7 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         state,
         "checkpoint",
         "Checkpoint summary",
-        textTokens(content?.length ?? 0),
+        textTokens(contentChars),
       );
       break;
     }
@@ -1509,7 +1552,7 @@ function computeFirstStep(
       if (user === null) {
         const { content } = resolveRecordText(record, NO_FULL_TEXT);
         const media = mediaTokensOfRecord(record, baseDir);
-        user = { textChars: content?.length ?? 0, mediaTokens: media.tokens };
+        user = { textChars: countChars(content), mediaTokens: media.tokens };
       }
       continue;
     }

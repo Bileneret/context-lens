@@ -34,6 +34,10 @@ import {
   resolveModelWindow,
 } from "../src/server/models.ts";
 import {
+  countCodePoints,
+  estimateTokensFromText,
+} from "../src/server/tokens.ts";
+import {
   loadSettings,
   saveSettings,
   SETTINGS_FILE_NAME,
@@ -451,6 +455,25 @@ describe("models", () => {
     assert.equal(claude.effectiveLimitTokens, 160_000);
     assert.equal(claude.nativeWindowTokens, 200_000);
     assert.equal(claude.effectiveLimitSource, "builtin");
+  });
+
+  it("uses the model override as the native window of an unknown model", () => {
+    const resolution = resolveDualCapLimits("my-custom-model", {
+      modelWindowOverrides: { "my-custom-model": 500_000 },
+      dbRequestBudgetTokens: 256_000,
+    });
+    assert.equal(resolution.effectiveLimitTokens, 256_000);
+    assert.equal(resolution.effectiveLimitSource, "db_request_budget");
+    assert.equal(resolution.nativeWindowTokens, 500_000);
+  });
+
+  it("reports the override source and native window for an unknown model", () => {
+    const resolution = resolveDualCapLimits("my-custom-model", {
+      modelWindowOverrides: { "my-custom-model": 500_000 },
+    });
+    assert.equal(resolution.effectiveLimitTokens, 500_000);
+    assert.equal(resolution.effectiveLimitSource, "model_override");
+    assert.equal(resolution.nativeWindowTokens, 500_000);
   });
 });
 
@@ -880,5 +903,39 @@ describe("storage alerts", () => {
     ]);
     assert.equal(alerts.enabled, false);
     assert.equal(alerts.compactionWarnPercent, 75);
+  });
+});
+
+describe("tokens", () => {
+  it("counts ASCII code points and estimates tokens", () => {
+    assert.equal(countCodePoints("hello"), 5);
+    assert.equal(estimateTokensFromText("hello"), 2);
+  });
+
+  it("counts Cyrillic code points", () => {
+    assert.equal(countCodePoints("привет"), 6);
+  });
+
+  it("folds surrogate pairs into single code points", () => {
+    const emoji = "😀".repeat(40);
+    assert.equal(emoji.length, 80);
+    assert.equal(countCodePoints(emoji), 40);
+    assert.equal(estimateTokensFromText(emoji), 10);
+  });
+
+  it("returns zero for empty and missing text", () => {
+    assert.equal(countCodePoints(""), 0);
+    assert.equal(estimateTokensFromText(""), 0);
+    assert.equal(estimateTokensFromText(null), 0);
+    assert.equal(estimateTokensFromText(undefined), 0);
+  });
+
+  it("counts lone surrogates one by one", () => {
+    assert.equal(countCodePoints("\uD83D"), 1);
+    assert.equal(countCodePoints("\uD83D\uD83D"), 2);
+  });
+
+  it("counts a mixed string", () => {
+    assert.equal(countCodePoints("a😀b"), 3);
   });
 });
