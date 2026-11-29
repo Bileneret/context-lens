@@ -71,7 +71,8 @@ export function readPositiveInteger(value: string): number | null {
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const parsed = Number.parseInt(trimmed, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  const safe = Number.isFinite(parsed) && parsed > 0 && parsed <= Number.MAX_SAFE_INTEGER;
+  return safe ? parsed : null;
 }
 
 /** Splits the comma-separated Eager server field into trimmed names. */

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -52,6 +54,18 @@ function writeTranscript(paths: GeminiPaths, id: string, mtimeMs: number): void 
 function writeAnnotation(paths: GeminiPaths, id: string, content: string): void {
   mkdirSync(paths.annotationsDir, { recursive: true });
   writeFileSync(annotationPath(paths, id), content, "utf8");
+}
+
+/**
+ * Lets case-differing directory names coexist: NTFS merges `ABC` and `abc`
+ * unless the parent opts into per-directory case sensitivity. No-op outside
+ * Windows; tests fall back to `t.skip` when the volume refuses.
+ */
+function enableCaseSensitiveDirectories(directory: string): void {
+  if (process.platform !== "win32") return;
+  spawnSync("fsutil", ["file", "setCaseSensitiveInfo", directory, "enable"], {
+    stdio: "ignore",
+  });
 }
 
 describe("parseAnnotationPbtxt", () => {
@@ -165,6 +179,65 @@ describe("discoverConversations", () => {
       assert.equal(entry.lastUserViewMs, null);
       assert.match(entry.title, /^Conversation /);
     }
+  });
+
+  it("breaks view-time ties by codepoint order, not the machine locale", (t) => {
+    const { paths } = makePaths();
+    mkdirSync(paths.brainDir, { recursive: true });
+    enableCaseSensitiveDirectories(paths.brainDir);
+
+    writeTranscript(paths, "ABC", 1_700_000_000_000);
+    writeTranscript(paths, "abc", 1_700_000_000_000);
+    writeAnnotation(
+      paths,
+      "ABC",
+      'title:"Upper"\nlast_user_view_time:{seconds:1700000000 nanos:0}',
+    );
+    writeAnnotation(
+      paths,
+      "abc",
+      'title:"Lower"\nlast_user_view_time:{seconds:1700000000 nanos:0}',
+    );
+
+    // A case-insensitive volume (fsutil refused) merges the two ids into one.
+    if (readdirSync(paths.brainDir).length !== 2) {
+      t.skip("case-sensitive directories are unavailable on this volume");
+      return;
+    }
+
+    const entries = discoverConversations(paths);
+    // 'A' = U+0041 sorts before 'a' = U+0061; ICU collations (en/uk/ru)
+    // reverse this, so the tie-break must not go through localeCompare.
+    assert.deepEqual(
+      entries.map((entry) => entry.id),
+      ["ABC", "abc"],
+    );
+    // The auto-selected chat follows the same deterministic order.
+    assert.equal(resolveActiveConversation(paths)?.id, "ABC");
+  });
+
+  it("orders id tie-breaks by codepoints: 'abc-1' before 'abc_1'", () => {
+    const { paths } = makePaths();
+
+    writeTranscript(paths, "abc_1", 1_700_000_000_000);
+    writeTranscript(paths, "abc-1", 1_700_000_000_000);
+    writeAnnotation(
+      paths,
+      "abc_1",
+      'title:"Underscore"\nlast_user_view_time:{seconds:1700000000 nanos:0}',
+    );
+    writeAnnotation(
+      paths,
+      "abc-1",
+      'title:"Hyphen"\nlast_user_view_time:{seconds:1700000000 nanos:0}',
+    );
+
+    // '-' = U+002D sorts before '_' = U+005F; some ICU collations (e.g. th)
+    // treat them as equal and the order would then depend on readdir.
+    assert.deepEqual(
+      discoverConversations(paths).map((entry) => entry.id),
+      ["abc-1", "abc_1"],
+    );
   });
 
   it("never lets a background transcript outrank a chat the user viewed", () => {

@@ -277,6 +277,15 @@ describe("formatTokens", () => {
     assert.equal(formatTokens(-1_500), "-1.5K");
   });
 
+  it("switches to M before the K form would render a 4-digit count", () => {
+    assert.equal(formatTokens(999_949), "999.9K");
+    assert.equal(formatTokens(999_950), "1M");
+    assert.equal(formatTokens(999_999), "1M");
+    assert.equal(formatTokens(-999_950), "-1M");
+    // Lower tiers stay on K exactly as before.
+    assert.equal(formatTokens(512_000), "512K");
+  });
+
   it("renders a dash for missing values", () => {
     assert.equal(formatTokens(null), DASH);
     assert.equal(formatTokens(undefined), DASH);

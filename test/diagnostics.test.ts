@@ -1309,6 +1309,109 @@ describe("buildCacheDiagnostics", () => {
     );
     assert.equal(drop.dropPoints, 50);
   });
+
+  it("finds a sharp drop near the start of a 45-step window", () => {
+    // A steady 0.9 hit rate with one 50-point drop at array position 2. The
+    // drop scan is not windowed: position 2 would fall outside a 40-step
+    // slice, and the drop used to be missed silently.
+    const steps = Array.from({ length: 45 }, (_, index) =>
+      makeStep({
+        stepIndex: index + 1,
+        inputTokens: index === 2 ? 600 : 100,
+        cacheReadTokens: index === 2 ? 400 : 900,
+      }),
+    );
+
+    const payload = buildCache(makeAnalysis({ activePlannerSteps: steps }));
+
+    assert.equal(payload.activeSteps, 45);
+    assert.equal(payload.drops.length, 1);
+    const drop = firstDrop(payload);
+    assert.equal(drop.stepIndex, 3);
+    assert.equal(drop.fromHitRate, 0.9);
+    assert.equal(drop.toHitRate, 0.4);
+    assert.equal(drop.dropPoints, 50);
+    assert.deepEqual(drop.reasons, [
+      { kind: "prefix_shift", confidence: "heuristic" },
+    ]);
+  });
+
+  it("flags the post-checkpoint first step in a 45-step window", () => {
+    // transcript.ts pushes the first step after a CHECKPOINT into the emptied
+    // array, so it is always activePlannerSteps[0]: with 45 steps it used to
+    // fall outside the 40-step slice and the checkpoint drop was missed.
+    const steps = Array.from({ length: 45 }, (_, index) =>
+      makeStep({
+        stepIndex: index + 1,
+        inputTokens: index === 0 ? 800 : 100,
+        cacheReadTokens: index === 0 ? 100 : 900,
+      }),
+    );
+
+    const payload = buildCache(
+      makeAnalysis({
+        hasCheckpoint: true,
+        postCheckpointStepIndex: 1,
+        activePlannerSteps: steps,
+      }),
+    );
+
+    assert.equal(payload.drops.length, 1);
+    const drop = firstDrop(payload);
+    assert.equal(drop.stepIndex, 1);
+    assert.equal(drop.fromHitRate, null);
+    assert.equal(drop.toHitRate, 100 / 900);
+    assert.equal(drop.dropPoints, 0);
+    assert.deepEqual(drop.reasons, [{ kind: "checkpoint", confidence: "exact" }]);
+  });
+
+  it("keeps scanning a window of exactly 40 steps as before", () => {
+    const steps = Array.from({ length: 40 }, (_, index) =>
+      makeStep({
+        stepIndex: index + 1,
+        inputTokens: index === 2 ? 600 : 100,
+        cacheReadTokens: index === 2 ? 400 : 900,
+      }),
+    );
+
+    const payload = buildCache(makeAnalysis({ activePlannerSteps: steps }));
+
+    assert.equal(payload.activeSteps, 40);
+    assert.equal(payload.drops.length, 1);
+    assert.equal(firstDrop(payload).stepIndex, 3);
+    assert.equal(firstDrop(payload).dropPoints, 50);
+  });
+
+  it("still caps the burn-rate series at 40 points while drops scan every step", () => {
+    const totals = Array.from({ length: 45 }, (_, index) => (index + 1) * 1000);
+    const metrics = expectBurnRate(
+      makeAnalysis({ activePlannerSteps: makeStepsFromTotals(totals) }),
+      null,
+    );
+
+    assert.equal(metrics.series.length, 40);
+    // The window keeps starting at steps[5]: its delta is still measured
+    // against steps[4] outside the window.
+    assert.equal(metrics.series[0].stepIndex, 6);
+    assert.equal(metrics.series[0].deltaTokens, 1000);
+    assert.equal(metrics.series[39].stepIndex, 45);
+  });
+
+  it("marks the payload burnRateWindowed only when the series was truncated", () => {
+    const makeSteps = (count: number): PlannerStepInfo[] =>
+      Array.from({ length: count }, (_, index) =>
+        makeStep({ stepIndex: index + 1, inputTokens: 100, cacheReadTokens: 900 }),
+      );
+
+    const windowed = buildCache(
+      makeAnalysis({ activePlannerSteps: makeSteps(45) }),
+    );
+    assert.equal(windowed.burnRateWindowed, true);
+
+    const full = buildCache(makeAnalysis({ activePlannerSteps: makeSteps(40) }));
+    assert.equal(full.burnRateWindowed, undefined);
+    assert.equal("burnRateWindowed" in full, false);
+  });
 });
 
 /* -------------------------------------------------------------------------- */

@@ -706,16 +706,18 @@ export function buildCacheDiagnostics(
   const steps = analysis.activePlannerSteps;
   const drops: CacheDropEvent[] = [];
 
-  const sliceStart = Math.max(0, steps.length - BURN_RATE_SERIES_LIMIT);
-  for (let index = sliceStart; index < steps.length; index += 1) {
+  // Every active step is scanned: unlike the burn-rate series, the drop scan
+  // is not windowed to BURN_RATE_SERIES_LIMIT — a longer window would push the
+  // first (post-checkpoint) step out of the slice and hide its drop.
+  for (let index = 0; index < steps.length; index += 1) {
     const curr = steps[index];
     const currTotal = totalTokensOf(curr);
     if (currTotal <= 0) continue;
     const currRate = curr.cacheReadTokens / currTotal;
 
     if (index === 0) {
-      // The window starts right after the last checkpoint: there is no
-      // previous step to compare against, so only the checkpoint rule applies.
+      // The first active step has no previous step to compare against, so
+      // only the checkpoint rule applies.
       const postCheckpoint = isPostCheckpointStep(analysis, curr);
       if (postCheckpoint && currRate < POST_CHECKPOINT_MIN_HIT_RATE) {
         drops.push({
@@ -796,13 +798,20 @@ export function buildCacheDiagnostics(
     });
   }
 
-  return {
+  const payload: CacheDiagnosticsPayload = {
     schemaVersion: SCHEMA_VERSION,
     kind: "cache",
     activeSteps: steps.length,
     drops,
     generatedAt: input.generatedAt ?? new Date().toISOString(),
   };
+
+  // Only worth saying when the burn-rate sparkline actually lost older steps.
+  if (steps.length > BURN_RATE_SERIES_LIMIT) {
+    payload.burnRateWindowed = true;
+  }
+
+  return payload;
 }
 
 /* -------------------------------------------------------------------------- */

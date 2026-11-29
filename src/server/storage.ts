@@ -59,6 +59,8 @@ export function settingsPath(dataDir: string): string {
 function validLimit(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const limit = Math.floor(value);
+  // Astronomical values (1e25, 300-digit runs) would pin usedFraction near 0.
+  if (limit > Number.MAX_SAFE_INTEGER) return null;
   return limit >= 1 ? limit : null;
 }
 
@@ -210,6 +212,10 @@ export function loadSettings(dataDir: string | null): LensSettings {
     return cloneDefaults();
   }
 
+  // A UTF-8 BOM (Windows editors) makes JSON.parse throw, and the next
+  // saveSettings would then persist the defaults over the real file.
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -245,7 +251,7 @@ function applyLimitPatch(
       continue;
     }
     if (typeof raw !== "number" || !Number.isFinite(raw)) continue;
-    if (Math.floor(raw) <= 0) {
+    if (raw <= 0) {
       delete next[trimmed];
       continue;
     }

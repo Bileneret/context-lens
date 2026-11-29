@@ -329,6 +329,12 @@ export type CacheDiagnosticsPayload = {
   schemaVersion: typeof SCHEMA_VERSION;
   kind: "cache";
   activeSteps: number;
+  /**
+   * `true` when the burn-rate series was windowed to the newest 40 steps;
+   * absent for shorter windows. The drop scan itself always covers every
+   * active step regardless of the window.
+   */
+  burnRateWindowed?: boolean;
   drops: CacheDropEvent[];
   generatedAt: string;
 };

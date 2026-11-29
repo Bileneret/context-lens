@@ -567,10 +567,10 @@ registerAppTool(
         })
         .optional(),
       windowLimitOverrides: z
-        .record(z.string(), z.number().nullable())
+        .record(z.string(), z.number().max(Number.MAX_SAFE_INTEGER).nullable())
         .optional(),
       modelWindowOverrides: z
-        .record(z.string(), z.number().nullable())
+        .record(z.string(), z.number().max(Number.MAX_SAFE_INTEGER).nullable())
         .optional(),
       eagerMcpServers: z.array(z.string()).optional(),
       pinnedConversationId: z.string().nullable().optional(),

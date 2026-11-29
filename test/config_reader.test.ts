@@ -146,6 +146,34 @@ describe("parseSkillHeader", () => {
       description: null,
     });
   });
+
+  it("parses CRLF files and files starting with a UTF-8 BOM", () => {
+    // The key on the last frontmatter line must survive its trailing CR.
+    assert.deepEqual(
+      parseSkillHeader("---\r\nname: alpha\r\ndescription: Alpha\r\n---\r\n"),
+      { name: "alpha", description: "Alpha" },
+    );
+    assert.deepEqual(
+      parseSkillHeader("---\r\ndescription: Beta\r\nname: beta\r\n---\r\n"),
+      { name: "beta", description: "Beta" },
+    );
+
+    // A BOM must not hide the opening `---`.
+    assert.deepEqual(parseSkillHeader("\uFEFF---\nname: gamma\ndescription: Gamma\n---\n"), {
+      name: "gamma",
+      description: "Gamma",
+    });
+    assert.deepEqual(parseSkillHeader("\uFEFF---\r\nname: delta\r\ndescription: Delta\r\n---\r\n"), {
+      name: "delta",
+      description: "Delta",
+    });
+
+    // Clean LF files keep parsing exactly as before.
+    assert.deepEqual(parseSkillHeader("---\nname: eta\ndescription: Eta\n---\n"), {
+      name: "eta",
+      description: "Eta",
+    });
+  });
 });
 
 describe("scanConfig", () => {
@@ -349,6 +377,40 @@ describe("scanConfig MCP server configPath", () => {
       pluginServer.configPath,
       path.resolve(path.join(paths.pluginsDir, "plugin-on", "mcp_config.json")),
     );
+  });
+});
+
+describe("scanConfig with UTF-8 BOM config files", () => {
+  it("parses a config.json plugin map and mcp_config.json written with a BOM", () => {
+    const paths = makePaths();
+    seedFixture(paths);
+
+    // Without a BOM the disabled plugin is already excluded.
+    const plain = scanConfig(paths, makeSettings());
+    assert.equal(plain.skills.some((skill) => skill.name === "epsilon-skill"), false);
+    assert.equal(
+      plain.mcpServers.some((server) => server.name === "disabled-plugin-server"),
+      false,
+    );
+
+    // The same files prefixed with a BOM must behave identically.
+    const config = readFileSync(path.join(paths.configDir, "config.json"), "utf8");
+    write(path.join(paths.configDir, "config.json"), `\uFEFF${config}`);
+    const mcpConfig = readFileSync(paths.globalMcpConfigPath, "utf8");
+    write(paths.globalMcpConfigPath, `\uFEFF${mcpConfig}`);
+
+    const withBom = scanConfig(paths, makeSettings());
+    assert.equal(withBom.skills.some((skill) => skill.name === "epsilon-skill"), false);
+    assert.equal(
+      withBom.mcpServers.some((server) => server.name === "disabled-plugin-server"),
+      false,
+    );
+    const lazy = withBom.mcpServers.find((server) => server.name === "lazy");
+    assert.ok(lazy);
+    assert.equal(lazy.toolCount, 2);
+
+    // The BOM changes nothing else in the computed index.
+    assert.deepEqual(withBom.skills, plain.skills);
   });
 });
 
