@@ -10,8 +10,12 @@
  * - decodes only the handful of protobuf fields the panel needs, using a tiny
  *   wire-format walker instead of a generated schema;
  * - caches per `(dbMtime, dbSize, walMtime, walSize)`;
- * - returns `null` — never throws — when `node:sqlite` is unavailable (Node
- *   20.19), the file is missing/locked/corrupt, or the schema changed.
+ * - never throws: `readConversationDbDetailed` reports `absent`,
+ *   `sqlite_unavailable`, `read_failed`, `empty` or `ok` together with the real
+ *   file stat, and transient failures are never cached;
+ * - `readConversationDb` resolves to `null` on any failure — including an
+ *   unavailable `node:sqlite` (Node 20.19), a missing/locked/corrupt file, or
+ *   a changed schema — telling the caller to fall back to `transcript.jsonl`.
  *
  * The fallback to `transcript.jsonl` lives in `breakdown.ts`; nothing here is
  * required for the plugin to work.
@@ -74,6 +78,24 @@ export type DbConversationSnapshot = {
   groups: DbTokenGroup[];
   usage: DbUsage | null;
   stat: DbStat;
+};
+
+/** Outcome of one database read attempt. */
+export type DbReadStatus =
+  | "ok"
+  | "absent"
+  | "sqlite_unavailable"
+  | "read_failed"
+  | "empty";
+
+/**
+ * Detailed read result: unlike {@link DbConversationSnapshot}, it always keeps
+ * the real file stat and distinguishes "no data" from a transient failure.
+ */
+export type DbReadResult = {
+  status: DbReadStatus;
+  snapshot: DbConversationSnapshot | null;
+  stat: DbStat | null;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -403,6 +425,7 @@ async function loadNodeSqlite(): Promise<SqliteModuleLike | null> {
 
 type CacheEntry = {
   key: string;
+  status: "ok" | "empty";
   snapshot: DbConversationSnapshot | null;
 };
 
@@ -463,7 +486,14 @@ function cloneSnapshot(snapshot: DbConversationSnapshot | null): DbConversationS
 
 type RowLike = { data?: unknown };
 
-/** Reads one row from an optional table; missing tables yield `null`. */
+/**
+ * Reads one row from an optional table.
+ *
+ * A missing table is a normal state for a fresh database and resolves to
+ * `null`; any other SQLite failure (locked/busy/corrupt/not-a-database) is
+ * rethrown so the caller can report a transient `read_failed` instead of
+ * caching an empty result.
+ */
 function readLatestBlob(
   database: SqliteDatabaseLike,
   table: string,
@@ -474,8 +504,10 @@ function readLatestBlob(
     );
     const row = statement.get() as RowLike | undefined;
     return row === undefined ? null : toBuffer(row.data);
-  } catch {
-    return null; // Table missing or schema changed.
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return null;
+    throw error;
   }
 }
 
@@ -483,24 +515,28 @@ function readFromDatabase(
   sqlite: SqliteModuleLike,
   dbPath: string,
   stat: DbStat,
-): DbConversationSnapshot | null {
+): DbReadResult {
   let database: SqliteDatabaseLike | null = null;
   try {
     database = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const genMetadata = readLatestBlob(database, "gen_metadata");
     const executorMetadata = readLatestBlob(database, "executor_metadata");
 
-    if (genMetadata === null && executorMetadata === null) return null;
+    if (genMetadata === null && executorMetadata === null) {
+      return { status: "empty", snapshot: null, stat };
+    }
 
     const decoded = decodeConversationMetadata(
       genMetadata ?? Buffer.alloc(0),
       executorMetadata,
     );
-    if (decoded === null) return null;
+    if (decoded === null) {
+      return { status: "empty", snapshot: null, stat };
+    }
 
-    return { ...decoded, stat };
+    return { status: "ok", snapshot: { ...decoded, stat }, stat };
   } catch {
-    return null; // Locked, corrupt, or incompatible SQLite build.
+    return { status: "read_failed", snapshot: null, stat };
   } finally {
     try {
       database?.close();
@@ -508,6 +544,71 @@ function readFromDatabase(
       // Closing a half-open database is best-effort.
     }
   }
+}
+
+/**
+ * Reads the optional database for one conversation and keeps the real file
+ * stat in every result (including failures).
+ *
+ * Never throws: every failure mode resolves to a status. Transient failures
+ * (`read_failed`) are never cached, so a retry can succeed.
+ */
+export async function readConversationDbDetailed(
+  dbPath: string,
+  options: DbReaderOptions = {},
+): Promise<DbReadResult> {
+  const stat = statConversationDb(dbPath);
+  if (stat === null) return { status: "absent", snapshot: null, stat: null };
+
+  // Custom loaders (and the disabled path) bypass the cache: their behaviour
+  // must not be masked by a cached result produced by a different option set.
+  const useCache =
+    options.disableSqlite !== true && options.loadSqlite === undefined;
+
+  const key = statCacheKey(stat);
+  if (useCache) {
+    const cached = snapshotCache.get(dbPath);
+    if (cached && cached.key === key) {
+      return { status: cached.status, snapshot: cloneSnapshot(cached.snapshot), stat };
+    }
+  }
+
+  const sqlite =
+    options.disableSqlite === true
+      ? null
+      : await loadSqliteSafe(options.loadSqlite ?? loadNodeSqlite);
+
+  // Without SQLite the file may still be perfectly valid: report its stat.
+  if (sqlite === null) {
+    return { status: "sqlite_unavailable", snapshot: null, stat };
+  }
+
+  const result = readFromDatabase(sqlite, dbPath, stat);
+
+  // A transient read failure must never be cached: drop any stale entry so the
+  // next refresh performs a real attempt.
+  if (result.status === "read_failed") {
+    snapshotCache.delete(dbPath);
+    return { status: "read_failed", snapshot: null, stat };
+  }
+
+  if (useCache && (result.status === "ok" || result.status === "empty")) {
+    if (snapshotCache.size >= MAX_CACHE_ENTRIES && !snapshotCache.has(dbPath)) {
+      const oldest = snapshotCache.keys().next().value;
+      if (typeof oldest === "string") snapshotCache.delete(oldest);
+    }
+    snapshotCache.set(dbPath, {
+      key,
+      status: result.status,
+      snapshot: result.snapshot,
+    });
+  }
+
+  return {
+    status: result.status,
+    snapshot: cloneSnapshot(result.snapshot),
+    stat,
+  };
 }
 
 /**
@@ -520,36 +621,7 @@ export async function readConversationDb(
   dbPath: string,
   options: DbReaderOptions = {},
 ): Promise<DbConversationSnapshot | null> {
-  const stat = statConversationDb(dbPath);
-  if (stat === null) return null;
-
-  // Custom loaders (and the disabled path) bypass the cache: their behaviour
-  // must not be masked by a cached result produced by a different option set.
-  const useCache =
-    options.disableSqlite !== true && options.loadSqlite === undefined;
-
-  const key = statCacheKey(stat);
-  if (useCache) {
-    const cached = snapshotCache.get(dbPath);
-    if (cached && cached.key === key) return cloneSnapshot(cached.snapshot);
-  }
-
-  const sqlite =
-    options.disableSqlite === true
-      ? null
-      : await (options.loadSqlite ?? loadNodeSqlite)();
-
-  const snapshot = sqlite === null ? null : readFromDatabase(sqlite, dbPath, stat);
-
-  if (useCache) {
-    if (snapshotCache.size >= MAX_CACHE_ENTRIES && !snapshotCache.has(dbPath)) {
-      const oldest = snapshotCache.keys().next().value;
-      if (typeof oldest === "string") snapshotCache.delete(oldest);
-    }
-    snapshotCache.set(dbPath, { key, snapshot });
-  }
-
-  return cloneSnapshot(snapshot);
+  return (await readConversationDbDetailed(dbPath, options)).snapshot;
 }
 
 /* -------------------------------------------------------------------------- */

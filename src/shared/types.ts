@@ -151,6 +151,13 @@ export type ConversationSummary = {
   isSubagent: boolean;
 };
 
+/** Machine-readable cause of a degraded snapshot (see `ContextLensPayload.warningCodes`). */
+export type WarningCode =
+  | "db_read_failed"
+  | "transcript_read_failed"
+  | "db_groups_unmapped"
+  | "db_groups_unreadable";
+
 /** Overall state of the payload. */
 export type ContextLensStatus =
   | "ok"
@@ -476,6 +483,8 @@ export type ContextLensPayload = {
   cache: CacheMetrics;
   /** Human-readable, non-fatal notes (partial data, missing model, ...). */
   warnings: string[];
+  /** Machine-readable counterparts of the degraded-data warnings. */
+  warningCodes?: WarningCode[];
   /** Compaction budget: the primary denominator of `usedFraction`. */
   effectiveLimitTokens: number | null;
   effectiveLimitSource: EffectiveLimitSource;

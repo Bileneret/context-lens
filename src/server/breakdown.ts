@@ -23,6 +23,7 @@ import type {
   ConversationSummary,
   LensSettings,
   TopHeavyStep,
+  WarningCode,
 } from "../shared/types.ts";
 import { DEFAULT_ALERT_SETTINGS, SCHEMA_VERSION } from "../shared/types.ts";
 import type { ConfigScanResult } from "./config_reader.ts";
@@ -52,6 +53,12 @@ export type BreakdownInput = {
   config: ConfigScanResult;
   settings: LensSettings;
   transcriptStat: TranscriptStat | null;
+  /** Explicit database file identity; overrides `db.stat` when set. */
+  dbStat?: DbStat | null;
+  /** The conversation database could not be read at all. */
+  dbReadFailed?: boolean;
+  /** The conversation transcript could not be read at all. */
+  transcriptReadFailed?: boolean;
   generatedAt?: string;
 };
 
@@ -62,6 +69,10 @@ export type RevisionInput = {
   dbStat: DbStat | null;
   configFingerprint: string;
   settings: LensSettings;
+  activeAnnotationKey?: string | null;
+  conversationIds?: readonly string[];
+  transcriptReadFailed?: boolean;
+  dbReadFailed?: boolean;
 };
 
 type RawTokens = {
@@ -128,6 +139,22 @@ function statKey(stat: TranscriptStat | DbStat | null): string {
 }
 
 /**
+ * Revision component of the active conversation: title, last-activity time and
+ * the annotation/subagent flags. `null` means "no active conversation".
+ */
+export function annotationRevisionKey(conversation: ConversationEntry | null): string {
+  if (conversation === null) return "-";
+  return hashString(
+    JSON.stringify([
+      conversation.title,
+      conversation.updatedAt,
+      conversation.hasAnnotation,
+      conversation.isSubagent,
+    ]),
+  );
+}
+
+/**
  * Stable fingerprint of everything that can change the payload without a new
  * conversation turn (file stats, config scan, settings).
  */
@@ -139,6 +166,10 @@ export function computeRevision(input: RevisionInput): string {
       statKey(input.dbStat),
       input.configFingerprint,
       hashString(settingsKey(input.settings)),
+      input.activeAnnotationKey ?? "-",
+      input.conversationIds ? input.conversationIds.join(",") : "-",
+      input.transcriptReadFailed ? "err:tr" : "ok",
+      input.dbReadFailed ? "err:db" : "ok",
     ].join("|"),
   );
 }
@@ -233,10 +264,12 @@ function exactCategories(
   let systemTools = 0;
   let hasSystemPrompt = false;
   let hasSystemTools = false;
+  let hasMappedGroup = false;
 
   for (const group of db.groups) {
     switch (group.type) {
       case TOKEN_GROUP.SYSTEM_PROMPT: {
+        if (group.tokens > 0) hasMappedGroup = true;
         hasSystemPrompt = true;
         let remaining = group.tokens;
         for (const child of group.children) {
@@ -256,6 +289,7 @@ function exactCategories(
         break;
       }
       case TOKEN_GROUP.SYSTEM_TOOLS:
+        if (group.tokens > 0) hasMappedGroup = true;
         hasSystemTools = true;
         systemTools += group.tokens;
         break;
@@ -264,21 +298,28 @@ function exactCategories(
       case TOKEN_GROUP.WORKFLOWS:
       case TOKEN_GROUP.PLUGINS:
       case TOKEN_GROUP.FLOWS:
+        if (group.tokens > 0) hasMappedGroup = true;
         meta += group.tokens;
         break;
       case TOKEN_GROUP.MCP_TOOLS:
+        if (group.tokens > 0) hasMappedGroup = true;
         mcp += group.tokens;
         break;
       case TOKEN_GROUP.SKILLS:
+        if (group.tokens > 0) hasMappedGroup = true;
         skills += group.tokens;
         break;
       case TOKEN_GROUP.CHAT_MESSAGES:
+        if (group.tokens > 0) hasMappedGroup = true;
         messages += group.tokens;
         break;
       default:
         break;
     }
   }
+
+  // Unknown group types only: never fabricate a system base from the total.
+  if (!hasMappedGroup) return [];
 
   let base = systemPrompt + systemTools;
   if (!hasSystemPrompt && !hasSystemTools && totalPromptTokens !== null) {
@@ -525,7 +566,6 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
   const activeSteps = analysis.activePlannerSteps;
   const lastActive = activeSteps.length > 0 ? activeSteps[activeSteps.length - 1] : null;
   const isPostCompaction = analysis.isPostCompaction;
-  const hasDbGroups = db !== null && db.groups.some((group) => group.tokens > 0);
 
   let totalPromptTokens: number | null = null;
   if (lastActive !== null) {
@@ -538,6 +578,12 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
     totalPromptTokens = dbUsageTotal(db);
   }
 
+  const rawHasDbGroups = db !== null && db.groups.some((group) => group.tokens > 0);
+  const exactFromDb =
+    rawHasDbGroups && db !== null ? exactCategories(db, totalPromptTokens) : [];
+  const hasUsableDbGroups = exactFromDb.length > 0;
+  const dbGroupsUnmapped = rawHasDbGroups && !hasUsableDbGroups;
+
   const warnings: string[] = [];
 
   let status: ContextLensPayload["status"];
@@ -548,12 +594,13 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
   } else if (
     analysis.generation === "unknown" &&
     totalPromptTokens === null &&
-    !hasDbGroups
+    !hasUsableDbGroups &&
+    input.transcriptReadFailed !== true
   ) {
     status = "empty";
-  } else if (totalPromptTokens === null && !hasDbGroups) {
+  } else if (totalPromptTokens === null && !hasUsableDbGroups) {
     status = "no_tokens";
-  } else if (analysis.isPartial && !hasDbGroups) {
+  } else if (analysis.isPartial && !hasUsableDbGroups) {
     status = "partial";
   } else {
     status = "ok";
@@ -564,9 +611,9 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
   let categories: BreakdownCategory[] = [];
   let breakdownSource: BreakdownSource = "none";
   if (status === "ok") {
-    if (hasDbGroups && db !== null) {
-      categories = exactCategories(db, totalPromptTokens);
-      if (categories.length > 0) breakdownSource = "exact_db";
+    if (hasUsableDbGroups) {
+      categories = exactFromDb;
+      breakdownSource = "exact_db";
     }
     if (categories.length === 0) {
       categories = estimatedCategories(analysis, config, totalPromptTokens);
@@ -596,11 +643,27 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
   } else if (status === "empty") {
     warnings.push("Empty conversation: send a message to start measuring");
   } else if (status === "no_tokens") {
-    warnings.push("No token data (legacy log format)");
-  } else if (analysis.isPartial && hasDbGroups) {
+    if (input.transcriptReadFailed !== true) {
+      warnings.push("No token data (legacy log format)");
+    }
+  } else if (analysis.isPartial && hasUsableDbGroups) {
     warnings.push("Partial transcript: breakdown from database, cache metrics from the recent tail");
   } else if (status === "partial") {
     warnings.push("Partial data: log exceeds 4 MiB without a checkpoint");
+  }
+
+  const warningCodes: WarningCode[] = [];
+  if (input.transcriptReadFailed === true) {
+    warningCodes.push("transcript_read_failed");
+    warnings.push("Transcript read failed: showing degraded data");
+  }
+  if (input.dbReadFailed === true) {
+    warningCodes.push("db_read_failed");
+    warnings.push("Conversation database could not be read: using transcript estimate");
+  }
+  if (dbGroupsUnmapped) {
+    warningCodes.push("db_groups_unmapped");
+    warnings.push("Database token groups use an unrecognized schema: falling back to estimates");
   }
 
   if (model === null && limits.effectiveLimitTokens === null) {
@@ -645,12 +708,17 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
     settings,
   });
 
+  const resolvedDbStat = input.dbStat !== undefined ? input.dbStat : (db?.stat ?? null);
   const revision = computeRevision({
     conversationId: conversation?.id ?? null,
     transcriptStat: input.transcriptStat,
-    dbStat: db?.stat ?? null,
+    dbStat: resolvedDbStat,
     configFingerprint: config.configFingerprint,
     settings,
+    activeAnnotationKey: annotationRevisionKey(conversation),
+    conversationIds: input.conversations.map((entry) => entry.id),
+    transcriptReadFailed: input.transcriptReadFailed === true,
+    dbReadFailed: input.dbReadFailed === true,
   });
 
   const topHeavySteps: TopHeavyStep[] = analysis.topHeavySteps
@@ -672,6 +740,7 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
     categories,
     cache: buildCacheMetrics(analysis, isPostCompaction),
     warnings,
+    ...(warningCodes.length > 0 ? { warningCodes } : {}),
     effectiveLimitTokens,
     effectiveLimitSource: limits.effectiveLimitSource,
     nativeWindowTokens: limits.nativeWindowTokens,

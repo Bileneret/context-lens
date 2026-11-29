@@ -299,6 +299,51 @@ function clientOptions(fixture: Fixture, env: NodeJS.ProcessEnv = {}): ClientOpt
   };
 }
 
+/** `<geminiDir>/antigravity/conversations/<id>.db` (parent directory created). */
+function conversationDbPathIn(fixture: Fixture, conversationId: string): string {
+  const directory = path.join(fixture.geminiDir, "antigravity", "conversations");
+  mkdirSync(directory, { recursive: true });
+  return path.join(directory, `${conversationId}.db`);
+}
+
+/** Writes one chat transcript under `brain/<id>/.../logs/transcript.jsonl`. */
+function writeTranscript(
+  geminiDir: string,
+  conversationId: string,
+  records: Array<Record<string, unknown>>,
+): void {
+  const logs = path.join(
+    geminiDir,
+    "antigravity",
+    "brain",
+    conversationId,
+    ".system_generated",
+    "logs",
+  );
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(
+    path.join(logs, "transcript.jsonl"),
+    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+    "utf8",
+  );
+}
+
+type SqliteExecCtor = new (
+  path: string,
+  options?: { readOnly?: boolean },
+) => { exec: (sql: string) => void; close: () => void };
+
+/** `node:sqlite` handle for fixture databases; `null` on older Node builds. */
+async function loadSqliteExecCtor(): Promise<SqliteExecCtor | null> {
+  const specifier = "node:sqlite";
+  try {
+    const module = (await import(specifier)) as { DatabaseSync?: SqliteExecCtor };
+    return module.DatabaseSync ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Multi-step chat (user turn plus two token-bearing planner steps). */
 function createDiagnosticsFixture(): Fixture {
   const root = makeTempDir("context-lens-diag-");
@@ -1095,6 +1140,152 @@ describe("dist/server.mjs", () => {
         sameAbsolutePath(resolved, expected),
         `workspace row points at ${resolved}, expected ${expected}`,
       );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("keeps the refresh fast path stable with an empty SQLite database", async (context) => {
+    const ctor = await loadSqliteExecCtor();
+    if (ctor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const fixture = createFixture();
+    const dbFile = conversationDbPathIn(fixture, fixture.conversationId);
+    const database = new ctor(dbFile);
+    // A valid database without the Antigravity tables reads as "empty".
+    database.exec("CREATE TABLE probe (id INTEGER)");
+    database.close();
+
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const shown = await client.request<ToolCallResult>("tools/call", {
+        name: "show_context_lens",
+        arguments: {},
+      });
+      const payload = diagnosticsPayloadOf(shown);
+      assert.equal(payload.status, "ok");
+      assert.equal(typeof payload.revision, "string");
+      // An empty-but-readable database is not a degraded state.
+      assert.equal(payload.warningCodes, undefined);
+
+      const unchanged = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: { lastRevision: payload.revision },
+      });
+      assert.equal(unchanged.structuredContent?.unchanged, true);
+      assert.equal(unchanged.structuredContent?.revision, payload.revision);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("flags a corrupt conversation database and never reports it as unchanged", async (context) => {
+    const ctor = await loadSqliteExecCtor();
+    if (ctor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const fixture = createFixture();
+    const dbFile = conversationDbPathIn(fixture, fixture.conversationId);
+    writeFileSync(dbFile, "this is not a database", "utf8");
+
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const shown = await client.request<ToolCallResult>("tools/call", {
+        name: "show_context_lens",
+        arguments: {},
+      });
+      const payload = diagnosticsPayloadOf(shown);
+      // The transcript is healthy, so the snapshot still renders...
+      assert.equal(payload.status, "ok");
+      assert.deepEqual(payload.warningCodes, ["db_read_failed"]);
+      assert.ok(
+        (payload.warnings as string[]).some((warning) =>
+          warning.includes("database could not be read"),
+        ),
+        "the degraded database warning is missing",
+      );
+
+      // ...but its error marker must not match the error-free fast path.
+      const refreshed = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: { lastRevision: payload.revision as string },
+      });
+      assert.notEqual(refreshed.structuredContent?.unchanged, true);
+      assert.equal(refreshed.structuredContent?.revision, payload.revision);
+      assert.deepEqual(refreshed.structuredContent?.warningCodes, ["db_read_failed"]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("returns a fresh snapshot when only the annotation title changes", async () => {
+    const fixture = createFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const shown = await client.request<ToolCallResult>("tools/call", {
+        name: "show_context_lens",
+        arguments: {},
+      });
+      const payload = diagnosticsPayloadOf(shown);
+      assert.equal(
+        (payload.conversation as { title?: string } | null)?.title,
+        "Smoke chat",
+      );
+
+      // The transcript is untouched; only the annotation sidecar changes.
+      writeFileSync(
+        path.join(
+          fixture.geminiDir,
+          "antigravity",
+          "annotations",
+          `${fixture.conversationId}.pbtxt`,
+        ),
+        'title:"Renamed chat"\nlast_user_view_time:{seconds:1767225600 nanos:0}\n',
+        "utf8",
+      );
+
+      const refreshed = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: { lastRevision: payload.revision as string },
+      });
+      assert.notEqual(refreshed.structuredContent?.unchanged, true);
+      assert.equal(
+        (refreshed.structuredContent?.conversation as { title?: string } | null)?.title,
+        "Renamed chat",
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("returns an updated conversation list when a new chat appears", async () => {
+    const fixture = createFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const shown = await client.request<ToolCallResult>("tools/call", {
+        name: "show_context_lens",
+        arguments: {},
+      });
+      const payload = diagnosticsPayloadOf(shown);
+      const before = payload.conversations as Array<{ id?: string }>;
+      assert.equal(before.some((entry) => entry.id === "smoke-chat-3"), false);
+
+      writeTranscript(fixture.geminiDir, "smoke-chat-3", [
+        { step_index: 0, type: "USER_INPUT", content: "third chat" },
+      ]);
+
+      const refreshed = await client.request<ToolCallResult>("tools/call", {
+        name: "refresh_context_lens",
+        arguments: { lastRevision: payload.revision as string },
+      });
+      assert.notEqual(refreshed.structuredContent?.unchanged, true);
+      const after = refreshed.structuredContent?.conversations as Array<{ id?: string }>;
+      assert.equal(after.some((entry) => entry.id === "smoke-chat-3"), true);
     } finally {
       await client.close();
     }

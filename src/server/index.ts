@@ -14,6 +14,7 @@ import {
   type LensSettingsPatch,
 } from "../shared/types.ts";
 import {
+  annotationRevisionKey,
   buildContextLensPayload,
   computeRevision,
   type TranscriptStat,
@@ -21,7 +22,7 @@ import {
 import { scanConfig, type ConfigScanResult } from "./config_reader.ts";
 import {
   inspectConversationDb,
-  readConversationDb,
+  readConversationDbDetailed,
   statConversationDb,
   type DbConversationSnapshot,
   type DbStat,
@@ -135,21 +136,25 @@ function statTranscript(file: string): TranscriptFileStat | null {
 
 function analyzeConversation(
   conversation: ConversationEntry | null,
-): { analysis: TranscriptAnalysis; stat: TranscriptStat | null } {
+): { analysis: TranscriptAnalysis; stat: TranscriptStat | null; readFailed: boolean } {
   if (conversation === null) {
-    return { analysis: emptyTranscriptAnalysis(), stat: null };
+    return { analysis: emptyTranscriptAnalysis(), stat: null, readFailed: false };
   }
 
   const stat = statTranscript(conversation.transcriptPath);
   if (stat === null) {
-    return { analysis: emptyTranscriptAnalysis(), stat: null };
+    return { analysis: emptyTranscriptAnalysis(), stat: null, readFailed: false };
   }
 
   try {
-    return { analysis: transcripts.analyze(conversation.transcriptPath), stat };
+    return {
+      analysis: transcripts.analyze(conversation.transcriptPath),
+      stat,
+      readFailed: false,
+    };
   } catch {
-    // The file vanished between `stat` and `read`: degrade to an empty window.
-    return { analysis: emptyTranscriptAnalysis(), stat };
+    // The file vanished (or became unreadable) between `stat` and `read`.
+    return { analysis: emptyTranscriptAnalysis(), stat, readFailed: true };
   }
 }
 
@@ -171,20 +176,33 @@ async function loadSnapshotInputs(conversationId?: string | null): Promise<{
   stat: TranscriptStat | null;
   db: DbConversationSnapshot | null;
   config: ConfigScanResult;
+  transcriptReadFailed: boolean;
+  dbStat: DbStat | null;
+  dbReadFailed: boolean;
 }> {
   const settings = loadSettings(dataDir);
   const conversation = resolveConversation(conversationId, settings);
-  const { analysis, stat } = analyzeConversation(conversation);
+  const { analysis, stat, readFailed } = analyzeConversation(conversation);
 
-  const db =
+  const dbResult =
     conversation === null
       ? null
-      : await readConversationDb(conversationDbPath(paths, conversation.id));
+      : await readConversationDbDetailed(conversationDbPath(paths, conversation.id));
   // Workspace files add breakdown rows but never change `configFingerprint`,
   // so the panel and its drill-downs scan config with the detected workspace.
   const config = scanConfig(paths, settings, analysis.detectedWorkspaceDir);
 
-  return { settings, conversation, analysis, stat, db, config };
+  return {
+    settings,
+    conversation,
+    analysis,
+    stat,
+    db: dbResult?.snapshot ?? null,
+    config,
+    transcriptReadFailed: readFailed,
+    dbStat: dbResult?.stat ?? null,
+    dbReadFailed: dbResult?.status === "read_failed",
+  };
 }
 
 /** Snapshot built from an already-loaded set of inputs (no conversation list). */
@@ -195,6 +213,9 @@ function snapshotFromInputs(inputs: {
   stat: TranscriptStat | null;
   db: DbConversationSnapshot | null;
   config: ConfigScanResult;
+  transcriptReadFailed: boolean;
+  dbStat: DbStat | null;
+  dbReadFailed: boolean;
 }): ContextLensPayload {
   return buildContextLensPayload({
     conversation: inputs.conversation,
@@ -204,12 +225,24 @@ function snapshotFromInputs(inputs: {
     config: inputs.config,
     settings: inputs.settings,
     transcriptStat: inputs.stat,
+    dbStat: inputs.dbStat,
+    dbReadFailed: inputs.dbReadFailed,
+    transcriptReadFailed: inputs.transcriptReadFailed,
   });
 }
 
 async function buildSnapshot(conversationId?: string | null): Promise<ContextLensPayload> {
-  const { settings, conversation, analysis, stat, db, config } =
-    await loadSnapshotInputs(conversationId);
+  const {
+    settings,
+    conversation,
+    analysis,
+    stat,
+    db,
+    config,
+    transcriptReadFailed,
+    dbStat,
+    dbReadFailed,
+  } = await loadSnapshotInputs(conversationId);
   const conversations = discoverConversations(paths, {
     limit: CONVERSATION_LIST_LIMIT,
   });
@@ -222,6 +255,9 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextLen
     config,
     settings,
     transcriptStat: stat,
+    dbStat,
+    dbReadFailed,
+    transcriptReadFailed,
   });
 }
 
@@ -240,6 +276,10 @@ async function currentRevision(
     conversation === null
       ? null
       : statConversationDb(conversationDbPath(paths, conversation.id));
+  // Same list as `buildSnapshot`, so a new chat is not masked as "unchanged".
+  const conversations = discoverConversations(paths, {
+    limit: CONVERSATION_LIST_LIMIT,
+  });
 
   const revision = computeRevision({
     conversationId: conversation?.id ?? null,
@@ -247,6 +287,10 @@ async function currentRevision(
     dbStat,
     configFingerprint: config.configFingerprint,
     settings,
+    activeAnnotationKey: annotationRevisionKey(conversation),
+    conversationIds: conversations.map((entry) => entry.id),
+    transcriptReadFailed: false,
+    dbReadFailed: false,
   });
 
   return { revision, conversation };

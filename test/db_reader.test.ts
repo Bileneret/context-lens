@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -17,7 +18,9 @@ import {
   decodeWireFields,
   inspectConversationDb,
   readConversationDb,
+  readConversationDbDetailed,
   statConversationDb,
+  type DbReadResult,
   type SqliteModuleLike,
   TOKEN_GROUP,
 } from "../src/server/db_reader.ts";
@@ -442,6 +445,143 @@ describe("readConversationDb", () => {
     database.close();
 
     assert.equal(await readConversationDb(file, { disableSqlite: true }), null);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Detailed read results (F-01 / F-09)                                        */
+/* -------------------------------------------------------------------------- */
+
+describe("readConversationDbDetailed", () => {
+  it("reports an absent database with a null stat", async () => {
+    const directory = makeTempDir();
+    const result = await readConversationDbDetailed(
+      path.join(directory, "missing.db"),
+    );
+    assert.equal(result.status, "absent");
+    assert.equal(result.snapshot, null);
+    assert.equal(result.stat, null);
+  });
+
+  it("keeps the real stat when SQLite is unavailable (F-01)", async () => {
+    const directory = makeTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const disabled = await readConversationDbDetailed(file, { disableSqlite: true });
+    assert.equal(disabled.status, "sqlite_unavailable");
+    assert.equal(disabled.snapshot, null);
+    assert.ok(disabled.stat);
+
+    const nullLoader = await readConversationDbDetailed(file, {
+      loadSqlite: async () => null,
+    });
+    assert.equal(nullLoader.status, "sqlite_unavailable");
+    assert.equal(nullLoader.snapshot, null);
+    assert.ok(nullLoader.stat);
+  });
+
+  it("reports empty for a database without the metadata tables", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const file = path.join(directory, "empty.db");
+    createDatabase(file, { withTables: false }).close();
+
+    const result = await readConversationDbDetailed(file);
+    assert.equal(result.status, "empty");
+    assert.equal(result.snapshot, null);
+    assert.ok(result.stat);
+  });
+
+  it("reports read_failed for a corrupt file while keeping the stat", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const file = path.join(directory, "corrupt.db");
+    writeFileSync(file, "this is not a database", "utf8");
+
+    const result = await readConversationDbDetailed(file);
+    assert.equal(result.status, "read_failed");
+    assert.equal(result.snapshot, null);
+    assert.ok(result.stat);
+  });
+
+  it("does not stick on a transient SQLite failure (F-09)", async () => {
+    const directory = makeTempDir();
+    const file = path.join(directory, "chat.db");
+    writeFileSync(file, "");
+
+    const gen = encodeGenMetadata({
+      model: "gemini-4-neon",
+      groups: SAMPLE_GROUPS,
+      usage: { input: 1 },
+    });
+
+    let calls = 0;
+    const stub = makeSqliteStub(() => {
+      calls += 1;
+      if (calls === 1) throw new Error("database is locked");
+      return {
+        prepare: () => ({ get: () => ({ data: gen }) }),
+        close: () => {},
+      };
+    });
+    const loadSqlite = async () => stub.sqlite;
+
+    const failed: DbReadResult = await readConversationDbDetailed(file, { loadSqlite });
+    assert.equal(failed.status, "read_failed");
+    assert.equal(failed.snapshot, null);
+    assert.ok(failed.stat);
+
+    // Retrying must perform a real read instead of replaying the failure.
+    const retried = await readConversationDbDetailed(file, { loadSqlite });
+    assert.equal(retried.status, "ok");
+    assert.equal(retried.snapshot?.model, "gemini-4-neon");
+    assert.ok(retried.stat);
+    assert.equal(calls, 2);
+  });
+
+  it("does not cache read_failed on the real loader (F-09)", async (context) => {
+    if (sqliteCtor === null) {
+      context.skip("node:sqlite is unavailable on this runtime");
+      return;
+    }
+
+    const directory = makeTempDir();
+    const file = path.join(directory, "chat.db");
+    const database = createDatabase(file);
+    database
+      .prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)")
+      .run(1, encodeGenMetadata({ model: "gemini-4-neon", groups: SAMPLE_GROUPS }), 1);
+    database.close();
+
+    const originalBytes = readFileSync(file);
+    const originalMtime = statSync(file).mtimeMs;
+
+    // Same size and (restored) mtime, so the cache key stays the same.
+    const corrupted = Buffer.from(originalBytes);
+    for (let index = 0; index < 16; index += 1) corrupted.writeUInt8(0, index);
+    writeFileSync(file, corrupted);
+    utimesSync(file, new Date(originalMtime), new Date(originalMtime));
+
+    const failed = await readConversationDbDetailed(file);
+    assert.equal(failed.status, "read_failed");
+    assert.equal(failed.snapshot, null);
+    assert.ok(failed.stat);
+
+    writeFileSync(file, originalBytes);
+    utimesSync(file, new Date(originalMtime), new Date(originalMtime));
+
+    const restored = await readConversationDbDetailed(file);
+    assert.equal(restored.status, "ok");
+    assert.equal(restored.snapshot?.model, "gemini-4-neon");
   });
 });
 

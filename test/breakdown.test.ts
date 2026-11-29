@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  annotationRevisionKey,
   buildContextLensPayload,
   computeRevision,
   type BreakdownInput,
@@ -900,10 +901,182 @@ describe("revision stability across analysis-derived sections", () => {
       dbStat: null,
       configFingerprint: shared.config.configFingerprint,
       settings: shared.settings,
+      activeAnnotationKey: annotationRevisionKey(makeEntry()),
+      conversationIds: ["chat-1"],
     };
     assert.equal(rich.revision, computeRevision(revisionInput));
     assert.equal(sparse.revision, computeRevision(revisionInput));
     assert.equal(rich.revision, sparse.revision);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1 — revision contract (F-01, F-08)                                    */
+/* -------------------------------------------------------------------------- */
+
+describe("revision contract (F-01, F-08)", () => {
+  it("fingerprints an explicit dbStat even when no snapshot was read", () => {
+    const dbStat = { mtimeMs: 100, size: 200, walMtimeMs: null, walSize: null };
+    const analysis = makeAnalysis({ activePlannerSteps: [step(1000, 0)] });
+    const payload = buildContextLensPayload(makeInput({ analysis, db: null, dbStat }));
+
+    const expected = {
+      conversationId: "chat-1",
+      transcriptStat: { mtimeMs: 1_700_000_000_000, size: 1234 },
+      dbStat,
+      configFingerprint: "config-v1",
+      settings: makeSettings(),
+      activeAnnotationKey: annotationRevisionKey(makeEntry()),
+      conversationIds: ["chat-1"],
+      transcriptReadFailed: false,
+      dbReadFailed: false,
+    };
+
+    assert.equal(payload.revision, computeRevision(expected));
+    assert.notEqual(payload.revision, computeRevision({ ...expected, dbStat: null }));
+  });
+
+  it("fingerprints the active annotation and the conversation id list", () => {
+    const analysis = makeAnalysis({ activePlannerSteps: [step(1000, 0)] });
+    const base = buildContextLensPayload(
+      makeInput({ analysis, conversations: [makeEntry("chat-2")] }),
+    );
+
+    const renamed = buildContextLensPayload(
+      makeInput({
+        analysis,
+        conversations: [makeEntry("chat-2")],
+        conversation: makeEntry("chat-1", { title: "Renamed" }),
+      }),
+    );
+    assert.notEqual(renamed.revision, base.revision);
+
+    // Fields of a non-active chat do not feed `activeAnnotationKey`.
+    const touched = buildContextLensPayload(
+      makeInput({
+        analysis,
+        conversations: [
+          makeEntry("chat-2", {
+            title: "Renamed other",
+            updatedAt: new Date(BASE_TIME).toISOString(),
+            hasAnnotation: false,
+            isSubagent: true,
+          }),
+        ],
+        conversation: makeEntry("chat-1", { title: "Renamed" }),
+      }),
+    );
+    assert.equal(touched.revision, renamed.revision);
+
+    const longerList = buildContextLensPayload(
+      makeInput({
+        analysis,
+        conversations: [makeEntry("chat-2"), makeEntry("chat-3")],
+        conversation: makeEntry("chat-1", { title: "Renamed" }),
+      }),
+    );
+    assert.notEqual(longerList.revision, renamed.revision);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.3.1 — degraded data signals (F-06, F-09, F-15)                          */
+/* -------------------------------------------------------------------------- */
+
+describe("degraded data signals (F-06, F-09, F-15)", () => {
+  it("reports a transcript read failure as no_tokens instead of empty", () => {
+    const analysis = makeAnalysis({ generation: "unknown", activePlannerSteps: [] });
+    const healthy = buildContextLensPayload(makeInput({ analysis }));
+    const failing = buildContextLensPayload(
+      makeInput({ analysis, transcriptReadFailed: true }),
+    );
+
+    assert.equal(healthy.status, "empty");
+    assert.equal(failing.status, "no_tokens");
+    assert.deepEqual(failing.categories, []);
+    assert.equal(failing.breakdownSource, "none");
+    assert.deepEqual(failing.warningCodes, ["transcript_read_failed"]);
+    assert.ok(failing.warnings.includes("Transcript read failed: showing degraded data"));
+    assert.equal(
+      failing.warnings.includes("No token data (legacy log format)"),
+      false,
+    );
+    assert.notEqual(failing.revision, healthy.revision);
+  });
+
+  it("flags a database read failure and changes the revision", () => {
+    const analysis = makeAnalysis({ activePlannerSteps: [step(1000, 0)] });
+    const healthy = buildContextLensPayload(makeInput({ analysis }));
+    const failing = buildContextLensPayload(
+      makeInput({ analysis, dbReadFailed: true }),
+    );
+
+    assert.equal(healthy.warningCodes, undefined);
+    assert.deepEqual(failing.warningCodes, ["db_read_failed"]);
+    assert.ok(
+      failing.warnings.includes(
+        "Conversation database could not be read: using transcript estimate",
+      ),
+    );
+    assert.notEqual(failing.revision, healthy.revision);
+  });
+
+  it("refuses to fabricate exact categories from an unknown group schema", () => {
+    const groups: DbTokenGroup[] = [{ type: 999, tokens: 5000, children: [] }];
+    const withoutTokens = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({
+          generation: "gen1",
+          model: null,
+          activePlannerSteps: [],
+        }),
+        db: makeDb(groups),
+      }),
+    );
+
+    assert.equal(withoutTokens.status, "no_tokens");
+    assert.equal(withoutTokens.breakdownSource, "none");
+    assert.deepEqual(withoutTokens.categories, []);
+    assert.deepEqual(withoutTokens.warningCodes, ["db_groups_unmapped"]);
+    assert.ok(
+      withoutTokens.warnings.includes(
+        "Database token groups use an unrecognized schema: falling back to estimates",
+      ),
+    );
+
+    const withTranscriptTokens = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(groups),
+      }),
+    );
+
+    assert.equal(withTranscriptTokens.status, "ok");
+    // Not a fake `exact_db` with a 100% system base.
+    assert.equal(withTranscriptTokens.breakdownSource, "estimated");
+    assert.deepEqual(withTranscriptTokens.warningCodes, ["db_groups_unmapped"]);
+    assert.ok(withTranscriptTokens.categories.length > 0);
+    assert.ok(
+      withTranscriptTokens.categories.every((category) => category.estimated),
+    );
+    const tokens = withTranscriptTokens.categories.reduce(
+      (acc, category) => acc + category.tokens,
+      0,
+    );
+    assert.equal(tokens, 10_000);
+  });
+
+  it("omits warningCodes for a healthy snapshot", () => {
+    const payload = buildContextLensPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(SAMPLE_GROUPS),
+      }),
+    );
+
+    assert.equal(payload.breakdownSource, "exact_db");
+    assert.equal(payload.warningCodes, undefined);
+    assert.equal("warningCodes" in payload, false);
   });
 });
 
