@@ -41,6 +41,7 @@ import {
   type ConversationEntry,
 } from "./discovery.ts";
 import { buildHandoffSummary } from "./handoff.ts";
+import { diagnosticEnvNames, logEvent } from "./log.ts";
 import {
   conversationDbPath,
   resolveGeminiPaths,
@@ -54,9 +55,6 @@ import {
 } from "./transcript.ts";
 
 const SERVER_NAME = "context-tally";
-
-/** Env prefixes whose *names* (never values) are logged for diagnostics. */
-const ENV_PREFIXES = ["ANTIGRAVITY_", "PLUGIN_", "CONTEXT_TALLY_"] as const;
 
 /** Newest conversations exposed to the selector. */
 const CONVERSATION_LIST_LIMIT = 15;
@@ -75,24 +73,18 @@ function parseDataDir(argv: readonly string[]): string | null {
 
 /**
  * Diagnostics go to stderr exclusively: stdout is the JSON-RPC channel and any
- * stray write there corrupts the stream. Only variable *names* are reported.
+ * stray write there corrupts the stream. Only enum-shaped fields are reported,
+ * so a path or an environment value can never reach the log.
  */
-function logStartup(dataDir: string | null, settings: ReturnType<typeof loadSettings>): void {
-  const envNames = Object.keys(process.env)
-    .filter(
-      (name) =>
-        ENV_PREFIXES.some((prefix) => name.startsWith(prefix)) &&
-        (process.env[name] ?? "").length > 0,
-    )
-    .sort();
-
-  const lines = [
-    `[context-tally] v${APP_VERSION} started on Node ${process.version}`,
-    `[context-tally] data dir: ${dataDir ?? "(not provided)"}`,
-    `[context-tally] surfaces: auxPane=${settings.surfaces.auxPane} global=${settings.surfaces.global} inline=${settings.surfaces.inline}`,
-    `[context-tally] env vars present: ${envNames.length > 0 ? envNames.join(", ") : "(none)"}`,
-  ];
-  process.stderr.write(`${lines.join("\n")}\n`);
+function logStartup(settings: ReturnType<typeof loadSettings>): void {
+  logEvent("startup", {
+    mode: `v${APP_VERSION}`,
+    envNames: diagnosticEnvNames(),
+    count:
+      (settings.surfaces.auxPane ? 1 : 0) +
+      (settings.surfaces.global ? 1 : 0) +
+      (settings.surfaces.inline ? 1 : 0),
+  });
 }
 
 type CachedAppHtml = { path: string; mtimeMs: number; size: number; html: string };
@@ -129,9 +121,7 @@ function loadAppHtml(): string {
   }
 
   cachedAppHtml = null;
-  process.stderr.write(
-    `[context-tally] app.html not found (looked at: ${candidates.join(", ")}); serving built-in placeholder\n`,
-  );
+  logEvent("app_html_missing", { count: candidates.length });
   return `<!doctype html><meta charset="utf-8"><title>Context Tally</title><p>Context Tally UI bundle is missing. Run \`npm run build\`.</p>`;
 }
 
@@ -140,7 +130,7 @@ const paths: GeminiPaths = resolveGeminiPaths();
 const startupSettings = loadSettings(dataDir);
 const transcripts = new TranscriptCache();
 
-logStartup(dataDir, startupSettings);
+logStartup(startupSettings);
 
 /* -------------------------------------------------------------------------- */
 /* Snapshot assembly                                                          */

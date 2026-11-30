@@ -900,12 +900,12 @@ describe("dist/server.mjs", () => {
       assert.equal(settingsOnDisk.surfaces.inline, true);
 
       await waitFor(
-        () => client.stderr.includes("env vars present"),
+        () => client.stderr.includes('"event":"startup"'),
         "startup diagnostics on stderr",
       );
       const stderr = client.stderr;
       assert.ok(
-        stderr.includes(`[context-tally] v${APP_VERSION} started on Node v`),
+        stderr.includes(`"mode":"v${APP_VERSION}"`),
         "startup log should name the running version",
       );
       assert.ok(
