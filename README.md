@@ -14,7 +14,7 @@
 
 </div>
 
-**Official MCP App (`ui://`) context window & prompt-cache monitor — Zero-RPC, Zero-OAuth, Zero-CDP, Zero-Python.**
+**Local MCP App (`ui://`) context window & prompt-cache monitor — Zero-RPC, Zero-OAuth, Zero-CDP, Zero-Python.**
 
 Context Tally is a local, read-only MCP App for the Antigravity App. It shows how full
 your context window really is, where the prompt tokens go, and how well the prompt
@@ -27,15 +27,18 @@ It ships as one MCP server (stdio) plus one HTML bundle:
 ui://context-tally/app.html   →  dist/app.html   (single file, inlined CSS/JS)
 tools: show_context_usage, refresh_context_usage, save_view_settings
        get_context_diagnostics (app-only: category | cache | what_if | env)
-       build_handoff_summary   (app-only, on-demand, 0 prompt tokens)
+       build_handoff_summary   (app-only, on-demand; no tool-schema tokens)
 ```
 
 All five tools — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
 `get_context_diagnostics` and `build_handoff_summary` — are **app-only**
-(`visibility: ["app"]`): the model never sees them, so the monitor costs **0 prompt
-tokens**. `build_handoff_summary` is invoked strictly on demand by an explicit user
-click and never in the background. Prompt tokens are only added by the opt-in `inline`
-card (`show_context_inline`, off by default).
+(`visibility: ["app"]`): the model never sees them, so their **tool schemas cost 0
+prompt tokens**. The MCP server header itself is a separate, measured `mcp_servers`
+group (`type 4`); the payload exposes it as `serverHeaderTokens` and
+`scripts/measure-server-tokens.mjs` prints it for one database. `build_handoff_summary`
+is invoked strictly on demand by an explicit user click and never in the background.
+Prompt tokens are only added by the opt-in `inline` card (`show_context_inline`, off by
+default).
 
 ## Screenshots
 
@@ -71,11 +74,17 @@ compaction begins.
 - **`exact_db`** — reads the locally stored `conversations/<id>.db` **read-only** through
   the built-in `node:sqlite` module (no npm runtime dependencies, no Python). The native
   `TopLevelTokenGroup` breakdown, `request_budget_tokens`, checkpointer limit, usage
-  counters and the model name come straight from the database.
-- **Transcript fallback** — if `node:sqlite` is unavailable, the file is missing, or the
-  schema changes, Context Tally falls back to `transcript.jsonl`, supporting all three
-  known generations (Gen 1 without tokens, Gen 2 without a model field, Gen 3 with
-  tokens + model).
+  counters and the model name come straight from the database. Numbers are only labelled
+  exact when typed groups cover the prompt and the schema guard passes.
+- **Transcript fallback** — if `node:sqlite` is unavailable, the file is missing, the
+  schema changed, or the groups are untyped, Context Tally falls back to
+  `transcript.jsonl`, supporting all three known generations (Gen 1 without tokens, Gen 2
+  without a model field, Gen 3 with tokens + model). `dataMode` (`exact_db` /
+  `transcript_fallback`) and `dbStatus` (`ok`, `empty`, `read_failed`,
+  `sqlite_unavailable`, `absent`) drive one badge: `Exact (DB)`, `DB read failed`,
+  `Transcript (Node)`, `DB empty`, `Transcript (no DB)` or `DB groups missing`.
+- **Reading boundary:** the active conversation plus its direct children (at most 25, read
+  lazily for their token counts). The rest of the corpus is never scanned during polling.
 - Handles `CHECKPOINT` with and without embedded tokens, compaction savings
   (`before → after`), `post_compaction` state (updates on the next turn), empty chats
   (`0%`), and `partial` data for logs over 4 MiB without a checkpoint.
@@ -86,15 +95,18 @@ compaction begins.
   `CHECKPOINT`.
 
 ### Five categories, two visualisations, Top-5 heavy steps
-- Categories: **messages, MCP tools, skills, meta context, system base** — always
-  summing to 100%, with an **Exact (DB)** vs **Estimated** badge.
+- Categories: **messages, MCP tools, skills, meta context, system base** — the five rows
+  add up to the typed database groups; a `categoriesCoverage` ratio reports how much of
+  the prompt they cover. Token groups without a type are reported separately as
+  `unattributed` (never as a sixth category), and rows carry **Exact** / **Est.** badges
+  plus a provenance tooltip (source, basis, groups covered, data time).
 - **Segmented bar ↔ 10×10 dot grid** toggle; both describe the same numbers.
 - **Top-5 heaviest steps** with redacted metadata only (step index, kind, redacted
   label, token count).
 
 ### Category drill-down
 - Click a category for a lazy inspector via app-only `get_context_diagnostics`
-  (**0 prompt tokens**), with **Exact** / **Est.** badges and a mismatch note.
+  (**no tool-schema tokens**), with **Exact** / **Est.** badges and a mismatch note.
 - Workspace rules/instructions are detected; **Open file** uses `toggle-aux-pane` with a
   clipboard path fallback.
 
@@ -105,8 +117,9 @@ compaction begins.
 
 ### Cache diagnostics and session totals
 - Click the cache card for sharp drops (**≥ 15 pp**, or **< 50%** after a `CHECKPOINT`),
-  explained by **exact** causes (checkpoint compaction, model switch, ≥ 5-minute TTL pause)
-  or **heuristic** ones (config change, system message, prefix shift).
+  explained by **exact** causes (checkpoint compaction, model switch) or **heuristic**
+  ones (a ≥ 5-minute pause — the provider TTL is not proven — config change, system
+  message, prefix shift).
 - Whole-session tokens and cache savings survive `CHECKPOINT` in the cache card and the
   copied `/context` report.
 

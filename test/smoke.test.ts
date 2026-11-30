@@ -1018,6 +1018,38 @@ describe("dist/server.mjs", () => {
     }
   });
 
+  it("registers five app-only tools and a transcript-fallback snapshot without a database", async () => {
+    const fixture = createFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const tools = await client.request<ToolListResult>("tools/list");
+      const appOnly = [
+        "show_context_usage",
+        "refresh_context_usage",
+        "save_view_settings",
+        "get_context_diagnostics",
+        "build_handoff_summary",
+      ];
+      for (const name of appOnly) {
+        const tool = findTool(tools, name);
+        assert.ok(tool, `${name} is not registered`);
+        const ui = metaOf(tool).ui as Record<string, unknown> | undefined;
+        assert.deepEqual(ui?.visibility, ["app"], `${name} is not app-only`);
+      }
+
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "show_context_usage",
+        arguments: {},
+      });
+      const payload = result.structuredContent as Record<string, unknown>;
+      // No conversation database in the fixture: the transcript path is used.
+      assert.equal(payload.dataMode, "transcript_fallback");
+      assert.equal(payload.dbStatus, "absent");
+    } finally {
+      await client.close();
+    }
+  });
+
   it("drills into the messages category for a multi-step chat", async () => {
     const fixture = createDiagnosticsFixture();
     const client = await connectClient(clientOptions(fixture));

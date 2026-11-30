@@ -7,6 +7,75 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-01
+
+**Exact read-only foundation.** The numbers for the active conversation now carry their
+source, coverage and basis; a database whose schema changed can no longer produce
+"exact" rows.
+
+### Added
+
+- **`unattributed` is a separate field.** Token groups with `type = 0` are reported as
+  `{ tokens, groups }` instead of being folded into one of the five categories.
+  `CATEGORY_IDS` stays at five entries, so the bar, rounding and CSS are unchanged.
+- **`categoriesCoverage`** (`Σ typed group tokens / totalPromptTokens`) makes a shortfall
+  visible instead of fabricating a system base from the prompt total.
+- **`dataMode` (`exact_db` | `transcript_fallback`) and `dbStatus`
+  (`ok` | `empty` | `read_failed` | `sqlite_unavailable` | `absent`)** drive the single
+  `accuracyBadge`: `Exact (DB)`, `DB read failed`, `Transcript (Node)`, `DB empty`,
+  `Transcript (no DB)`, `DB groups missing`.
+- **Schema drift guard** (`src/server/schema.ts`): `PRAGMA user_version`, required tables
+  and columns, plus a checked protobuf walk (`decodeWireFieldsChecked`). Any mismatch is
+  reported as `db_schema_changed` and withholds exact numbers. Types 8 and 10 are no
+  longer mapped (they do not exist in the corpus); an unknown non-zero type fails closed
+  with `db_groups_unmapped`.
+- **Ordinal pairing** of `gen_metadata` and `steps.step_type = 15`
+  (`src/server/pairs.ts`), with `genUnpaired`/`stepUnpaired` reported separately — no
+  join on `idx`.
+- **Latency block**: TTFT (`f11`), model wait (`f11 + f12`), tool time (`f8 − f7`) and
+  TPS (`output / f12`, only when `f12 ≥ 1000 ms`), each with `p50`, `n`, `total` and a
+  basis. `f7 − f1` is no longer emitted.
+- **`usageLimit`** from `chat_start.context_window_metadata` (`f10.1` used, `f10.4`
+  limit), basis `inferred`; the field is present with `unavailable` when `f10.1` is
+  missing. The database response model (`f19`) now wins over the planner/display name,
+  with `modelSource` exposed.
+- **Depth-1 subagent tree** from `conversation_summaries.db` plus manifests: roots /
+  children counts, `killed` state, missing-manifest flag, and child tokens read from at
+  most 25 child databases (`quotaShare` is always `null`).
+- **Provenance and quality**: `payload.provenance` (source, basis, group coverage,
+  `asOf`) and `payload.quality` (untyped/unmapped groups, unpaired rows, missing
+  timestamps/tool durations/manifests). Category badges carry a provenance tooltip.
+- **Measured MCP server header**: `payload.serverHeaderTokens` reports the whole
+  `mcp_servers` (`type 4`) group; `scripts/measure-server-tokens.mjs` prints it for one
+  database.
+- **Structured stderr logger** (`logEvent`) and a path classifier (`classifyPath`):
+  only enum-shaped fields reach stderr — never paths, env values or message text.
+- **Offline corpus check** `scripts/corpus-check.mjs --mode regression` with an
+  `id + mtimeMs + size` snapshot.
+
+### Changed
+
+- **Exact database numbers require Node ≥ 22.13.0.** On 22.12.0 `node:sqlite` is still
+  behind `--experimental-sqlite`; Node 20.19 runs the transcript fallback and shows a
+  `Transcript (Node)` badge. `engines` is now `^20.19.0 || >=22.13.0`.
+- **`ttl_pause` is `heuristic`**, not `exact`: the 5-minute provider TTL is not proven
+  (S2). The native window and the built-in compaction budget are labelled as
+  assumptions in the header tooltips.
+- **What-If wording** says “estimated change”, never “savings”; the handoff success
+  message says the handoff was sent to a **background** chat (foreground switching is
+  not promised).
+- `diagnostics.ts` is now a small facade over independent analyzers
+  (`analyzers/*`); behaviour is unchanged.
+
+### Corpus regression (snapshot 2026-12-01)
+
+222 conversations / 222 summaries, all with typed groups; group-type database counts
+`1/2/7 = 222/222/222`, `3/4/5 = 48/48/48`, `6/9 = 37/37`; 27 databases with untyped
+groups; 30 300 generations, 30 293 generation-steps and 30 287 ordinal pairs;
+30 267 TTFT samples; 30 293 tool durations; 189 roots / 33 children, 32 manifests.
+`user_version = 1` on all 222 databases; 0 wire failures. Absolute numbers drift with
+the live corpus — the regression compares the snapshot, not these constants.
+
 ## [0.4.0] - 2026-11-30
 
 ### Changed
