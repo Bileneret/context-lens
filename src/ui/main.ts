@@ -34,6 +34,7 @@ import {
   type TallySettingsPatch,
 } from "../shared/types.ts";
 import { APP_VERSION } from "../shared/version.ts";
+import { appendHostCapabilities, hostCapabilityKeys } from "./capabilities.ts";
 import { createAlertStrip } from "./components/AlertStrip.ts";
 import { createCacheFooter } from "./components/CacheFooter.ts";
 import { createCategoryList } from "./components/CategoryList.ts";
@@ -1108,8 +1109,10 @@ async function copyDiagnosticInfo(): Promise<void> {
       return;
     }
 
-    // `text` is preformatted and anonymized on the server: copy it verbatim.
-    const { text } = classified.payload;
+    // `text` is preformatted and anonymized on the server: append the client
+    // capability names (never values) and copy the result verbatim.
+    const capabilities = hostCapabilityKeys(app.getHostCapabilities());
+    const text = appendHostCapabilities(classified.payload.text, capabilities);
     if (await writeClipboard(text)) {
       controls.showFallbackText(null);
       controls.showNotice(t(state.locale, "footer.diagCopied"));

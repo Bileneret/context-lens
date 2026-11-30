@@ -23,11 +23,16 @@ import type {
   DataMode,
   DbStatus,
   ModelSource,
+  PayloadProvenance,
+  Provenance,
+  ProvenanceSource,
+  ServerHeaderTokens,
   SubagentSummary,
   TallySettings,
   TopHeavyStep,
   UsageLimit,
   WarningCode,
+  DataQuality,
 } from "../shared/types.ts";
 import {
   CATEGORY_IDS,
@@ -298,6 +303,26 @@ const EMPTY_MAPPING: ExactMapping = {
   mappedTokens: 0,
   allTokens: 0,
 };
+
+/**
+ * Measured model cost of the MCP server header.
+ *
+ * The header is `TopLevelTokenGroup` type 4 (`mcp_servers`). Its child rows are
+ * not broken down per server in the database, so the whole group is measured
+ * and labelled as such — never an absolute "0 tokens" claim.
+ */
+export function measureServerHeaderTokens(
+  groups: readonly { type: number; tokens: number }[],
+): ServerHeaderTokens {
+  let tokens = 0;
+  let found = false;
+  for (const group of groups) {
+    if (group.type !== TOKEN_GROUP.MCP_TOOLS || group.tokens <= 0) continue;
+    tokens += group.tokens;
+    found = true;
+  }
+  return { tokens: found ? tokens : null, found };
+}
 
 /**
  * `exact_db` mapping from `TopLevelTokenGroup` to the five categories.
@@ -701,15 +726,23 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
   const isPostCompaction = analysis.isPostCompaction;
 
   let totalPromptTokens: number | null = null;
+  let totalSource: ProvenanceSource = "none";
   if (lastActive !== null) {
     totalPromptTokens = lastActive.inputTokens + lastActive.cacheReadTokens;
+    totalSource = "transcript";
   } else if (!isPostCompaction && analysis.lastUsage !== null) {
     totalPromptTokens =
       analysis.lastUsage.inputTokens + analysis.lastUsage.cacheReadTokens;
+    totalSource = "transcript";
   }
   if (totalPromptTokens === null && !isPostCompaction) {
-    totalPromptTokens = dbUsageTotal(db);
+    const dbTotal = dbUsageTotal(db);
+    if (dbTotal !== null) {
+      totalPromptTokens = dbTotal;
+      totalSource = "db_usage";
+    }
   }
+  let totalBackfilled = false;
 
   const exactMapping = db !== null ? exactCategories(db) : EMPTY_MAPPING;
   const schemaChanged = isSchemaChanged(db?.schema);
@@ -777,6 +810,8 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
       exactMapping.allTokens > 0
         ? exactMapping.allTokens
         : categories.reduce((acc, category) => acc + category.tokens, 0);
+    totalSource = "db_groups";
+    totalBackfilled = true;
   }
 
   // Coverage is the fraction of the prompt that landed in the five categories;
@@ -809,6 +844,61 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     limit: db?.requestBudgetTokens ?? null,
     basis: (db?.contextUsedTokens ?? null) !== null ? "inferred" : "unavailable",
   };
+
+  // Provenance: every headline block states where it came from and how much of
+  // the source it covers. `asOf` is the database mtime (the data's own age),
+  // falling back to the snapshot time when there is no database.
+  const asOf = db?.stat ? new Date(db.stat.mtimeMs).toISOString() : generatedAt;
+  const categoriesProvenance: Provenance = {
+    source:
+      breakdownSource === "exact_db"
+        ? "db_groups"
+        : breakdownSource === "estimated"
+          ? "transcript"
+          : "none",
+    basis:
+      breakdownSource === "exact_db"
+        ? categoriesCoverage === 1
+          ? "exact"
+          : "inferred"
+        : breakdownSource === "estimated"
+          ? "estimated"
+          : "unavailable",
+    coverage:
+      exactMapping.totalGroups > 0
+        ? { n: exactMapping.typedGroups, total: exactMapping.totalGroups }
+        : null,
+    asOf,
+  };
+  const totalsProvenance: Provenance = {
+    source: totalSource,
+    basis:
+      totalPromptTokens === null
+        ? "unavailable"
+        : totalBackfilled
+          ? "inferred"
+          : "exact",
+    coverage: null,
+    asOf,
+  };
+  const provenance: PayloadProvenance = {
+    categories: categoriesProvenance,
+    totals: totalsProvenance,
+  };
+
+  const serverHeaderTokens =
+    db !== null ? measureServerHeaderTokens(db.groups) : null;
+
+  const quality: DataQuality = {
+    untypedGroups: exactMapping.unattributed?.groups ?? 0,
+    unmappedGroups: exactMapping.unmappedGroups,
+    unpairedGenerations: latencyStats?.counts.genUnpaired ?? 0,
+    unpairedSteps: latencyStats?.counts.stepUnpaired ?? 0,
+    missingTimestamps: latencyStats?.ttftMissing ?? 0,
+    missingToolDurations: latencyStats?.toolMissing ?? 0,
+    missingManifests: input.subagents?.manifestsMissing ?? 0,
+  };
+  const hasQualityAnomaly = Object.values(quality).some((value) => value > 0);
 
   if (conversation === null) {
     warnings.push("No conversation found");
@@ -940,6 +1030,9 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     ...(input.subagents !== null && input.subagents !== undefined
       ? { subagents: input.subagents }
       : {}),
+    provenance,
+    ...(hasQualityAnomaly ? { quality } : {}),
+    ...(serverHeaderTokens !== null ? { serverHeaderTokens } : {}),
     cache: buildCacheMetrics(analysis, isPostCompaction),
     warnings,
     ...(warningCodes.length > 0 ? { warningCodes } : {}),

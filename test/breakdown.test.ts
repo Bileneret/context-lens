@@ -389,6 +389,76 @@ describe("model and context window source", () => {
   });
 });
 
+describe("provenance and quality", () => {
+  it("describes the source, basis and coverage of the headline blocks", () => {
+    const payload = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(SAMPLE_GROUPS),
+      }),
+    );
+
+    assert.ok(payload.provenance);
+    assert.equal(payload.provenance.categories.source, "db_groups");
+    // Typed groups cover 4 800 of the 10 000-token prompt.
+    assert.equal(payload.provenance.categories.basis, "inferred");
+    assert.deepEqual(payload.provenance.categories.coverage, { n: 7, total: 7 });
+    assert.equal(payload.provenance.totals.source, "transcript");
+    assert.equal(payload.provenance.totals.basis, "exact");
+    assert.match(payload.provenance.categories.asOf, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("marks an estimated breakdown as such", () => {
+    const payload = buildContextTallyPayload(
+      makeInput({ analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }) }),
+    );
+    assert.equal(payload.provenance?.categories.source, "transcript");
+    assert.equal(payload.provenance?.categories.basis, "estimated");
+    assert.equal(payload.provenance?.categories.coverage, null);
+  });
+
+  it("reports local anomalies only when they exist", () => {
+    const healthy = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(SAMPLE_GROUPS),
+      }),
+    );
+    assert.equal(healthy.quality, undefined);
+
+    const untyped = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb([
+          { type: 0, tokens: 700, children: [] },
+          { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 9300, children: [] },
+        ]),
+      }),
+    );
+    assert.ok(untyped.quality);
+    assert.equal(untyped.quality.untypedGroups, 1);
+    assert.equal(untyped.quality.unmappedGroups, 0);
+  });
+
+  it("measures the MCP server header as a whole group", () => {
+    const withMcp = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(SAMPLE_GROUPS),
+      }),
+    );
+    assert.deepEqual(withMcp.serverHeaderTokens, { tokens: 100, found: true });
+
+    const withoutMcp = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb([{ type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 3000, children: [] }]),
+      }),
+    );
+    assert.deepEqual(withoutMcp.serverHeaderTokens, { tokens: null, found: false });
+  });
+});
+
 describe("estimated breakdown", () => {
   it("sums to exactly the prompt total and 100%", () => {
     const analysis = makeAnalysis({

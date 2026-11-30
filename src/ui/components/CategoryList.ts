@@ -21,6 +21,7 @@ import {
   DASH,
   formatPercent,
   formatTokens,
+  provenanceTooltip,
   stepKindLabel,
   t,
 } from "../i18n.ts";
@@ -289,6 +290,10 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     const byId = new Map<BreakdownCategory["id"], BreakdownCategory>();
     for (const category of payload.categories) byId.set(category.id, category);
 
+    // One provenance line for every row: the rows share a single source, so a
+    // per-row tooltip would repeat the same sentence five times.
+    const categoriesProvenance = payload.provenance?.categories;
+
     rows.forEach((row, index) => {
       const id = CATEGORY_IDS[index] ?? "messages";
       const category = byId.get(id);
@@ -307,6 +312,14 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
         category.estimated ? t(locale, "category.estimated") : t(locale, "category.exact"),
       );
       row.badge.className = `tally-badge tally-badge--${category.estimated ? "estimated" : "exact"}`;
+      if (categoriesProvenance === undefined) {
+        row.badge.removeAttribute("title");
+        row.badge.removeAttribute("aria-label");
+      } else {
+        const tooltip = provenanceTooltip(locale, categoriesProvenance);
+        row.badge.setAttribute("title", tooltip);
+        row.badge.setAttribute("aria-label", tooltip);
+      }
     });
 
     const hasCategories = payload.categories.length > 0;

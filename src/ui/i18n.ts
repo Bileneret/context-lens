@@ -24,6 +24,7 @@ import type {
   EffectiveLimitSource,
   HandoffSummaryPayload,
   Language,
+  Provenance,
   TopHeavyStepKind,
   WarningCode,
   WhatIfCatalogPayload,
@@ -70,6 +71,18 @@ export const EN_MESSAGES = {
   "accuracy.transcriptNoDb": "Transcript (no DB)",
   "accuracy.dbEmpty": "DB empty",
   "accuracy.dbGroupsMissing": "DB groups missing",
+
+  "provenance.tooltip": "{source} · {basis} · {n}/{total} groups · {asOf}",
+  "provenance.noCoverage": "{source} · {basis} · {asOf}",
+  "provenance.source.db_groups": "DB groups",
+  "provenance.source.db_usage": "DB counters",
+  "provenance.source.transcript": "Transcript",
+  "provenance.source.none": "No source",
+  "provenance.basis.exact": "exact",
+  "provenance.basis.inferred": "inferred",
+  "provenance.basis.estimated": "estimate",
+  "provenance.basis.assumption": "assumption",
+  "provenance.basis.unavailable": "unavailable",
 
   "source.conversation_override": "Override",
   "source.db_request_budget": "DB budget",
@@ -378,6 +391,18 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "accuracy.transcriptNoDb": "Лог (без БД)",
   "accuracy.dbEmpty": "БД пуста",
   "accuracy.dbGroupsMissing": "Групп БД нет",
+
+  "provenance.tooltip": "{source} · {basis} · {n}/{total} групп · {asOf}",
+  "provenance.noCoverage": "{source} · {basis} · {asOf}",
+  "provenance.source.db_groups": "Группы БД",
+  "provenance.source.db_usage": "Счётчики БД",
+  "provenance.source.transcript": "Лог",
+  "provenance.source.none": "Нет источника",
+  "provenance.basis.exact": "точно",
+  "provenance.basis.inferred": "выведено",
+  "provenance.basis.estimated": "оценка",
+  "provenance.basis.assumption": "допущение",
+  "provenance.basis.unavailable": "недоступно",
 
   "source.conversation_override": "Переопределение",
   "source.db_request_budget": "Бюджет из БД",
@@ -1096,6 +1121,29 @@ export function accuracyBadge(
     };
   }
   return { label: t(locale, "accuracy.none"), tone: "muted" };
+}
+
+/**
+ * Tooltip for one provenance block: source, basis, group coverage and the
+ * timestamp of the underlying data. Kept compact because it sits on a badge.
+ */
+export function provenanceTooltip(
+  locale: Language | string | null | undefined,
+  provenance: Provenance,
+): string {
+  const source = t(locale, `provenance.source.${provenance.source}` as MessageKey);
+  const basis = t(locale, `provenance.basis.${provenance.basis}` as MessageKey);
+  const asOf = provenance.asOf.slice(0, 16).replace("T", " ");
+  const coverage = provenance.coverage;
+  return coverage === null
+    ? t(locale, "provenance.noCoverage", { source, basis, asOf })
+    : t(locale, "provenance.tooltip", {
+        source,
+        basis,
+        n: coverage.n,
+        total: coverage.total,
+        asOf,
+      });
 }
 
 /** Human-readable status used by the header banner and the copied report. */
