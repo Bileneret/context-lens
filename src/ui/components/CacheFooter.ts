@@ -11,7 +11,7 @@
 import type {
   CacheDiagnosticsPayload,
   CacheDropReason,
-  ContextLensPayload,
+  ContextTallyPayload,
   Language,
 } from "../../shared/types.ts";
 import { DASH, formatPercent, formatTokens, t } from "../i18n.ts";
@@ -31,7 +31,7 @@ export type CacheFooterOptions = {
 
 export type CacheFooter = {
   element: HTMLElement;
-  update(payload: ContextLensPayload, locale: Language): void;
+  update(payload: ContextTallyPayload, locale: Language): void;
   setDiagnosticsState(state: CacheDiagState): void;
   /** Opens the cache-diagnostics drawer and scrolls the card into view. */
   openDiagnostics(): void;
@@ -43,25 +43,25 @@ type Meter = {
   fill: HTMLElement;
 };
 
-const DIAG_ID = "lens-cache-diag";
+const DIAG_ID = "tally-cache-diag";
 
 function createMeter(labelText: string): Meter {
-  const value = el("span", { className: "lens-cache__value", text: DASH });
-  const fill = el("span", { className: "lens-meter__fill" });
+  const value = el("span", { className: "tally-cache__value", text: DASH });
+  const fill = el("span", { className: "tally-meter__fill" });
   const meter = el("span", {
-    className: "lens-meter",
+    className: "tally-meter",
     attrs: { "aria-hidden": "true" },
     children: [fill],
   });
   const row = el("button", {
-    className: "lens-cache__row lens-cache__row--interactive",
+    className: "tally-cache__row tally-cache__row--interactive",
     attrs: {
       type: "button",
       "aria-expanded": "false",
       "aria-controls": DIAG_ID,
     },
     children: [
-      el("span", { className: "lens-cache__label", text: labelText }),
+      el("span", { className: "tally-cache__label", text: labelText }),
       value,
       meter,
     ],
@@ -96,40 +96,40 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
   const activeWindow = createMeter("");
 
   const diagDrawer = el("div", {
-    className: "lens-cache-diag",
+    className: "tally-cache-diag",
     attrs: { id: DIAG_ID },
   });
   setHidden(diagDrawer, true);
 
-  const note = el("p", { className: "lens-card__note" });
+  const note = el("p", { className: "tally-card__note" });
   setHidden(note, true);
 
   const compactionTitle = el("span", {
-    className: "lens-cache__label",
+    className: "tally-cache__label",
     text: t("en", "compaction.title"),
   });
-  const compactionCount = el("span", { className: "lens-cache__value", text: DASH });
-  const compactionDetail = el("span", { className: "lens-cache__meta" });
+  const compactionCount = el("span", { className: "tally-cache__value", text: DASH });
+  const compactionDetail = el("span", { className: "tally-cache__meta" });
   const compactionRow = el("div", {
-    className: "lens-cache__row lens-cache__row--compaction",
+    className: "tally-cache__row tally-cache__row--compaction",
     children: [compactionTitle, compactionCount, compactionDetail],
   });
   setHidden(compactionRow, true);
 
   const sessionTitle = el("span", {
-    className: "lens-cache__label",
+    className: "tally-cache__label",
     text: t("en", "session.title"),
   });
-  const sessionValue = el("span", { className: "lens-cache__value" });
-  const sessionDetail = el("span", { className: "lens-cache__meta" });
+  const sessionValue = el("span", { className: "tally-cache__value" });
+  const sessionDetail = el("span", { className: "tally-cache__meta" });
   const sessionRow = el("div", {
-    className: "lens-cache__row lens-cache__row--compaction lens-session-totals",
+    className: "tally-cache__row tally-cache__row--compaction tally-session-totals",
     children: [sessionTitle, sessionValue, sessionDetail],
   });
   setHidden(sessionRow, true);
 
   const element = el("section", {
-    className: "lens-card lens-cache",
+    className: "tally-card tally-cache",
     children: [
       lastTurn.row,
       activeWindow.row,
@@ -165,7 +165,7 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
       case "loading":
         diagDrawer.append(
           el("p", {
-            className: "lens-cache-diag__status",
+            className: "tally-cache-diag__status",
             text: t(locale, "cache.diagLoading"),
           }),
         );
@@ -173,7 +173,7 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
       case "error":
         diagDrawer.append(
           el("p", {
-            className: "lens-cache-diag__status lens-cache-diag__status--error",
+            className: "tally-cache-diag__status tally-cache-diag__status--error",
             text: t(locale, "cache.diagError"),
           }),
         );
@@ -182,7 +182,7 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
         const payload = state.payload;
         diagDrawer.append(
           el("p", {
-            className: "lens-cache-diag__title",
+            className: "tally-cache-diag__title",
             text: t(locale, "cache.diagTitle"),
           }),
         );
@@ -192,7 +192,7 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
         if (payload.burnRateWindowed === true) {
           diagDrawer.append(
             el("p", {
-              className: "lens-cache-diag__status",
+              className: "tally-cache-diag__status",
               text: t(locale, "cache.burnRateWindowed"),
             }),
           );
@@ -201,24 +201,24 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
         if (payload.drops.length === 0) {
           diagDrawer.append(
             el("p", {
-              className: "lens-cache-diag__status",
+              className: "tally-cache-diag__status",
               text: t(locale, "cache.noDrops"),
             }),
           );
           return;
         }
 
-        const list = el("ul", { className: "lens-cache-diag__list" });
+        const list = el("ul", { className: "tally-cache-diag__list" });
         // Newest drop first: the user opens the drawer right after noticing it.
         for (const drop of [...payload.drops].reverse()) {
-          const reasons = el("div", { className: "lens-cache-diag__reasons" });
+          const reasons = el("div", { className: "tally-cache-diag__reasons" });
           for (const reason of drop.reasons) {
             reasons.append(
               el("div", {
-                className: "lens-cache-diag__reason",
+                className: "tally-cache-diag__reason",
                 children: [
                   el("span", {
-                    className: `lens-reason-pill lens-reason-pill--${reason.confidence}`,
+                    className: `tally-reason-pill tally-reason-pill--${reason.confidence}`,
                     text: t(
                       locale,
                       reason.confidence === "exact"
@@ -227,7 +227,7 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
                     ),
                   }),
                   el("span", {
-                    className: "lens-reason-text",
+                    className: "tally-reason-text",
                     text: formatDropReason(locale, reason),
                   }),
                 ],
@@ -250,9 +250,9 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
 
           list.append(
             el("li", {
-              className: "lens-cache-diag__item",
+              className: "tally-cache-diag__item",
               children: [
-                el("p", { className: "lens-cache-diag__headline", text: headline }),
+                el("p", { className: "tally-cache-diag__headline", text: headline }),
                 reasons,
               ],
             }),
@@ -290,7 +290,7 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
     meter.row.title = detail;
   }
 
-  function applySessionTotals(payload: ContextLensPayload, locale: Language): void {
+  function applySessionTotals(payload: ContextTallyPayload, locale: Language): void {
     const totals = payload.sessionTotals;
     if (totals === null || totals === undefined || totals.plannerSteps <= 0) {
       setHidden(sessionRow, true);
@@ -324,12 +324,12 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
     setHidden(sessionRow, false);
   }
 
-  function update(payload: ContextLensPayload, locale: Language): void {
+  function update(payload: ContextTallyPayload, locale: Language): void {
     currentLocale = locale;
 
-    setText(lastTurn.row.querySelector(".lens-cache__label"), t(locale, "cache.lastTurn"));
+    setText(lastTurn.row.querySelector(".tally-cache__label"), t(locale, "cache.lastTurn"));
     setText(
-      activeWindow.row.querySelector(".lens-cache__label"),
+      activeWindow.row.querySelector(".tally-cache__label"),
       t(locale, "cache.activeWindow"),
     );
 

@@ -10,12 +10,12 @@ import {
   scanConfig,
 } from "../src/server/config_reader.ts";
 import { resolveGeminiPaths, type GeminiPaths } from "../src/server/paths.ts";
-import { DEFAULT_LENS_SETTINGS, type LensSettings } from "../src/shared/types.ts";
+import { DEFAULT_TALLY_SETTINGS, type TallySettings } from "../src/shared/types.ts";
 
 const temporaryDirectories: string[] = [];
 
 function makePaths(): GeminiPaths {
-  const root = mkdtempSync(path.join(tmpdir(), "context-lens-config-"));
+  const root = mkdtempSync(path.join(tmpdir(), "context-tally-config-"));
   temporaryDirectories.push(root);
   return resolveGeminiPaths(root);
 }
@@ -28,10 +28,10 @@ afterEach(() => {
   }
 });
 
-function makeSettings(overrides: Partial<LensSettings> = {}): LensSettings {
+function makeSettings(overrides: Partial<TallySettings> = {}): TallySettings {
   return {
-    language: DEFAULT_LENS_SETTINGS.language,
-    surfaces: { ...DEFAULT_LENS_SETTINGS.surfaces },
+    language: DEFAULT_TALLY_SETTINGS.language,
+    surfaces: { ...DEFAULT_TALLY_SETTINGS.surfaces },
     windowLimitOverrides: {},
     modelWindowOverrides: {},
     eagerMcpServers: [],
@@ -416,7 +416,7 @@ describe("scanConfig with UTF-8 BOM config files", () => {
 
 describe("scanConfig workspace meta files", () => {
   function makeWorkspace(): string {
-    const workspace = mkdtempSync(path.join(tmpdir(), "context-lens-workspace-"));
+    const workspace = mkdtempSync(path.join(tmpdir(), "context-tally-workspace-"));
     temporaryDirectories.push(workspace);
 
     write(path.join(workspace, "GEMINI.md"), "# Workspace\nStay scoped.\n");
@@ -517,7 +517,7 @@ describe("scanConfig workspace meta files", () => {
     const paths = makePaths();
     seedFixture(paths);
 
-    const workspace = mkdtempSync(path.join(tmpdir(), "context-lens-workspace-empty-"));
+    const workspace = mkdtempSync(path.join(tmpdir(), "context-tally-workspace-empty-"));
     temporaryDirectories.push(workspace);
     write(path.join(workspace, "GEMINI.md"), "");
     write(path.join(workspace, "AGENTS.md"), "");

@@ -17,9 +17,9 @@ import type {
   BurnRatePoint,
   CacheDiagnosticsPayload,
   CategoryDrilldownPayload,
-  ContextLensPayload,
-  ContextLensStatus,
-  ContextLensUnchanged,
+  ContextTallyPayload,
+  ContextTallyStatus,
+  ContextTallyUnchanged,
   DiagnosticInfoPayload,
   EffectiveLimitSource,
   HandoffSummaryPayload,
@@ -150,7 +150,7 @@ export const EN_MESSAGES = {
   "controls.saved": "Saved",
   "controls.invalidLimit": "Enter a positive number of tokens",
 
-  "summary.title": "Context Lens",
+  "summary.title": "Context Tally",
   "summary.state": "State",
   "summary.model": "Model",
   "summary.context": "Context",
@@ -449,7 +449,7 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "controls.saved": "Сохранено",
   "controls.invalidLimit": "Введите положительное число токенов",
 
-  "summary.title": "Context Lens",
+  "summary.title": "Context Tally",
   "summary.state": "Состояние",
   "summary.model": "Модель",
   "summary.context": "Контекст",
@@ -655,7 +655,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *
  * Two signals are trusted, in order:
  *
- * 1. `payload.surface === "inline"` — set by `show_context_lens_inline`, the
+ * 1. `payload.surface === "inline"` — set by `show_context_inline`, the
  *    deterministic 100% signal;
  * 2. a finite, positive `hostContext.containerDimensions.maxHeight` — the host
  *    only passes a bounded height for inline frames.
@@ -705,8 +705,8 @@ export function formatWarningCode(
 
 /** Discriminated shapes one tool result can carry in `structuredContent`. */
 export type ClassifiedToolResult =
-  | { kind: "payload"; payload: ContextLensPayload }
-  | { kind: "unchanged"; payload: ContextLensUnchanged }
+  | { kind: "payload"; payload: ContextTallyPayload }
+  | { kind: "unchanged"; payload: ContextTallyUnchanged }
   | { kind: "category"; payload: CategoryDrilldownPayload }
   | { kind: "cache"; payload: CacheDiagnosticsPayload }
   | { kind: "what_if"; payload: WhatIfCatalogPayload }
@@ -736,7 +736,7 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
     typeof value.revision === "string" &&
     (schemaVersion === undefined || schemaMatches)
   ) {
-    return { kind: "unchanged", payload: value as unknown as ContextLensUnchanged };
+    return { kind: "unchanged", payload: value as unknown as ContextTallyUnchanged };
   }
 
   if (schemaMatches && value.kind === "category" && Array.isArray(value.items)) {
@@ -775,7 +775,7 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
     typeof value.status === "string" &&
     Array.isArray(value.categories)
   ) {
-    return { kind: "payload", payload: value as unknown as ContextLensPayload };
+    return { kind: "payload", payload: value as unknown as ContextTallyPayload };
   }
 
   return { kind: "unknown" };
@@ -1020,7 +1020,7 @@ export function stepKindLabel(
 export function accuracyBadge(
   locale: Language | string | null | undefined,
   payload: Pick<
-    ContextLensPayload,
+    ContextTallyPayload,
     "status" | "breakdownSource" | "generation" | "totalPromptTokens"
   >,
 ): { label: string; tone: "exact" | "estimated" | "muted" } {
@@ -1055,7 +1055,7 @@ export function accuracyBadge(
 /** Human-readable status used by the header banner and the copied report. */
 export function statusHeadline(
   locale: Language | string | null | undefined,
-  status: ContextLensStatus,
+  status: ContextTallyStatus,
 ): string {
   switch (status) {
     case "empty":
@@ -1077,7 +1077,7 @@ export function statusHeadline(
 
 /** The denominator a scale toggle currently points at. */
 export function scaleLimit(
-  payload: Pick<ContextLensPayload, "effectiveLimitTokens" | "nativeWindowTokens">,
+  payload: Pick<ContextTallyPayload, "effectiveLimitTokens" | "nativeWindowTokens">,
   scale: "compaction" | "native",
 ): number | null {
   if (scale === "native") {
@@ -1088,7 +1088,7 @@ export function scaleLimit(
 
 /** Remaining tokens before the next compaction, or `null` when unknown. */
 export function remainingBeforeCompaction(
-  payload: Pick<ContextLensPayload, "totalPromptTokens" | "effectiveLimitTokens">,
+  payload: Pick<ContextTallyPayload, "totalPromptTokens" | "effectiveLimitTokens">,
 ): number | null {
   if (payload.totalPromptTokens === null || payload.effectiveLimitTokens === null) {
     return null;
@@ -1104,7 +1104,7 @@ export function remainingBeforeCompaction(
  * sanitized on the server and Top-5 labels never carry raw message text.
  */
 export function formatContextSummaryText(
-  payload: ContextLensPayload,
+  payload: ContextTallyPayload,
   locale: Language | string | null | undefined,
 ): string {
   const lines: string[] = [];
@@ -1331,7 +1331,7 @@ export function allocateGridCells(
 
 /** `true` when the payload carries no drawable numbers. */
 export function hasDrawableBreakdown(
-  payload: Pick<ContextLensPayload, "categories" | "status">,
+  payload: Pick<ContextTallyPayload, "categories" | "status">,
 ): boolean {
   return payload.categories.length > 0 && payload.status !== "empty";
 }
@@ -1549,7 +1549,7 @@ export function computeWhatIfSavings(
  */
 export function buildAiHandoffPrompt(
   payload: Pick<
-    ContextLensPayload,
+    ContextTallyPayload,
     "totalPromptTokens" | "effectiveLimitTokens" | "usedFraction" | "conversation"
   > | null,
   locale: Language | string | null | undefined,

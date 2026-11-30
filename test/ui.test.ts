@@ -43,11 +43,11 @@ import {
 } from "../src/ui/i18n.ts";
 import {
   CATEGORY_IDS,
-  DEFAULT_LENS_SETTINGS,
+  DEFAULT_TALLY_SETTINGS,
   SCHEMA_VERSION,
   type BreakdownCategory,
   type BurnRatePoint,
-  type ContextLensPayload,
+  type ContextTallyPayload,
   type ConversationSummary,
   type TopHeavyStep,
   type WarningCode,
@@ -94,7 +94,7 @@ function makeHeavySteps(): TopHeavyStep[] {
   ];
 }
 
-function makePayload(overrides: Partial<ContextLensPayload> = {}): ContextLensPayload {
+function makePayload(overrides: Partial<ContextTallyPayload> = {}): ContextTallyPayload {
   return {
     schemaVersion: SCHEMA_VERSION,
     status: "ok",
@@ -135,8 +135,8 @@ function makePayload(overrides: Partial<ContextLensPayload> = {}): ContextLensPa
     topHeavySteps: makeHeavySteps(),
     conversations: [],
     settings: {
-      language: DEFAULT_LENS_SETTINGS.language,
-      surfaces: { ...DEFAULT_LENS_SETTINGS.surfaces },
+      language: DEFAULT_TALLY_SETTINGS.language,
+      surfaces: { ...DEFAULT_TALLY_SETTINGS.surfaces },
       windowLimitOverrides: {},
       modelWindowOverrides: {},
       eagerMcpServers: [],
@@ -190,7 +190,7 @@ describe("EN/RU dictionaries", () => {
 
   it("marks the inline card as on-request in both locales", () => {
     // The card is rendered only when the model calls
-    // `show_context_lens_inline`; the label must not promise auto-attachment.
+    // `show_context_inline`; the label must not promise auto-attachment.
     assert.match(EN_MESSAGES["controls.surface.inline"], /on request/);
     assert.match(RU_MESSAGES["controls.surface.inline"], /по запросу/);
     assert.match(EN_MESSAGES["controls.restartRequired"], /ask the agent to show context/);
@@ -214,7 +214,7 @@ describe("EN/RU dictionaries", () => {
 /* -------------------------------------------------------------------------- */
 
 describe("isInlineSurface", () => {
-  it("trusts the payload marker set by show_context_lens_inline", () => {
+  it("trusts the payload marker set by show_context_inline", () => {
     assert.equal(isInlineSurface({ surface: "inline" }, undefined), true);
     assert.equal(isInlineSurface({ surface: "inline" }, null), true);
     // The marker wins even when the host context claims a full dashboard.
@@ -424,7 +424,7 @@ describe("formatContextSummaryText", () => {
     const text = formatContextSummaryText(payload, "en");
     const lines = text.split("\n");
 
-    assert.equal(lines[0], "Context Lens — Refactor auth flow");
+    assert.equal(lines[0], "Context Tally — Refactor auth flow");
     assert.ok(lines.includes("Model: gemini-4-neon"));
     assert.ok(lines.includes("Context: 115.2K / 512K (22.5%)"));
     assert.ok(lines.includes("396.8K left before compaction"));
@@ -450,7 +450,7 @@ describe("formatContextSummaryText", () => {
 
   it("localises the whole report", () => {
     const text = formatContextSummaryText(makePayload(), "ru");
-    assert.ok(text.startsWith("Context Lens — Refactor auth flow"));
+    assert.ok(text.startsWith("Context Tally — Refactor auth flow"));
     assert.ok(text.includes("Модель: gemini-4-neon"));
     assert.ok(text.includes("396.8K до компакции"));
     assert.ok(text.includes("Нативное окно: 1.05M (лимит: Бюджет из БД)"));
@@ -930,9 +930,9 @@ describe("computeSparklinePoints", () => {
 
 describe("formatContextSummaryText (v0.2.0 burn rate and session)", () => {
   function withBurnAndSession(
-    burnOverrides: Partial<NonNullable<ContextLensPayload["burnRate"]>> = {},
-    totalsOverrides: Partial<NonNullable<ContextLensPayload["sessionTotals"]>> = {},
-  ): ContextLensPayload {
+    burnOverrides: Partial<NonNullable<ContextTallyPayload["burnRate"]>> = {},
+    totalsOverrides: Partial<NonNullable<ContextTallyPayload["sessionTotals"]>> = {},
+  ): ContextTallyPayload {
     return makePayload({
       burnRate: {
         series: [],
@@ -1371,7 +1371,7 @@ describe("computeWhatIfSavings", () => {
 
 describe("buildAiHandoffPrompt", () => {
   type HandoffInput = Pick<
-    ContextLensPayload,
+    ContextTallyPayload,
     "totalPromptTokens" | "effectiveLimitTokens" | "usedFraction" | "conversation"
   >;
 
@@ -1682,7 +1682,7 @@ describe("classifyToolResult (v0.3.1)", () => {
     // A future schema version must still reach applyPayload so it can show the
     // status.schemaMismatch banner instead of degrading to "no data".
     const value = makePayload({
-      schemaVersion: 99 as unknown as ContextLensPayload["schemaVersion"],
+      schemaVersion: 99 as unknown as ContextTallyPayload["schemaVersion"],
     });
     const classified = classifyToolResult(value);
 
@@ -1816,9 +1816,9 @@ describe("v0.3.1 contract parity", () => {
     for (const id of CATEGORY_IDS) {
       for (const selector of [
         `--cl-cat-${id}`,
-        `.lens-dot--${id}`,
-        `.lens-bar__slice--${id}`,
-        `.lens-grid__cell--${id}`,
+        `.tally-dot--${id}`,
+        `.tally-bar__slice--${id}`,
+        `.tally-grid__cell--${id}`,
       ]) {
         assert.ok(
           stylesCss.includes(selector),

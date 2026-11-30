@@ -29,14 +29,14 @@ const temporaryDirectories: string[] = [];
 const BASE_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
 
 function makeTranscript(): { directory: string; file: string } {
-  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-transcript-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "context-tally-transcript-"));
   temporaryDirectories.push(directory);
   return { directory, file: path.join(directory, "transcript.jsonl") };
 }
 
 /** Mimics `brain/<id>/.system_generated/logs/transcript.jsonl`. */
 function makeNestedTranscript(): { directory: string; chatDir: string; file: string } {
-  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-transcript-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "context-tally-transcript-"));
   temporaryDirectories.push(directory);
   const chatDir = path.join(directory, "brain", "chat-1");
   const logsDir = path.join(chatDir, ".system_generated", "logs");
@@ -614,7 +614,7 @@ describe("media", () => {
 
   it("rejects files outside baseDir and outside brain/", () => {
     const { chatDir } = makeNestedTranscript();
-    const external = mkdtempSync(path.join(tmpdir(), "context-lens-external-"));
+    const external = mkdtempSync(path.join(tmpdir(), "context-tally-external-"));
     temporaryDirectories.push(external);
     const png = path.join(external, "outside.png");
     writeSyntheticPng(png, 1500, 1500);

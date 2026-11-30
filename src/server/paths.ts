@@ -8,7 +8,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 
-/** Absolute locations of every file and directory Context Lens reads. */
+/** Absolute locations of every file and directory Context Tally reads. */
 export type GeminiPaths = {
   /** Root of the Gemini/Antigravity state: `<home>/.gemini`. */
   geminiDir: string;
@@ -66,11 +66,11 @@ function assertSafeConversationId(id: string): void {
  * Resolves every path once per server start.
  *
  * @param geminiDir Optional override (wins over the environment variable).
- *   Tests pass a temp directory; `CONTEXT_LENS_GEMINI_DIR` is the supported
+ *   Tests pass a temp directory; `CONTEXT_TALLY_GEMINI_DIR` is the supported
  *   escape hatch for local runs.
  */
 export function resolveGeminiPaths(geminiDir?: string | null): GeminiPaths {
-  const envOverride = process.env.CONTEXT_LENS_GEMINI_DIR?.trim();
+  const envOverride = process.env.CONTEXT_TALLY_GEMINI_DIR?.trim();
   const requested =
     (typeof geminiDir === "string" && geminiDir.trim().length > 0 ? geminiDir.trim() : null) ??
     (envOverride && envOverride.length > 0 ? envOverride : null) ??

@@ -21,8 +21,8 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
   DEFAULT_ALERT_SETTINGS,
-  DEFAULT_LENS_SETTINGS,
-  type LensSettingsPatch,
+  DEFAULT_TALLY_SETTINGS,
+  type TallySettingsPatch,
 } from "../src/shared/types.ts";
 import { resolveModelWindow } from "../src/server/models.ts";
 import { loadSettings, saveSettings, settingsPath } from "../src/server/storage.ts";
@@ -31,7 +31,7 @@ import { readPositiveInteger } from "../src/ui/components/ControlsBar.ts";
 const temporaryDirectories: string[] = [];
 
 function makeTempDir(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-settings-limits-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "context-tally-settings-limits-"));
   temporaryDirectories.push(directory);
   return directory;
 }
@@ -60,8 +60,8 @@ function seededDirectory(): string {
  * Builds a window-limit patch with a raw value that bypasses the
  * `Record<string, number | null>` patch type, exactly like a hostile client.
  */
-function rawPatch(value: unknown): LensSettingsPatch {
-  return { windowLimitOverrides: { "chat-a": value } } as unknown as LensSettingsPatch;
+function rawPatch(value: unknown): TallySettingsPatch {
+  return { windowLimitOverrides: { "chat-a": value } } as unknown as TallySettingsPatch;
 }
 
 describe("limit override patches (applyLimitPatch via saveSettings)", () => {
@@ -139,7 +139,7 @@ describe("loadSettings with a UTF-8 BOM", () => {
   it("still falls back to defaults for a BOM-prefixed malformed file", () => {
     const directory = makeTempDir();
     writeFileSync(settingsPath(directory), "\uFEFF{ not valid json", "utf8");
-    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(directory), DEFAULT_TALLY_SETTINGS);
   });
 });
 
@@ -184,7 +184,7 @@ describe("per-field salvage and settings.json.bak", () => {
     saveSettings(directory, {});
 
     assert.equal(readFileSync(`${settingsPath(directory)}.bak`, "utf8"), "{ broken");
-    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(directory), DEFAULT_TALLY_SETTINGS);
   });
 
   it("does not create a backup for a valid settings file", () => {

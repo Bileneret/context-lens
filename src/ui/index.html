@@ -4,14 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Context Lens</title>
+    <title>Context Tally</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="lens" id="lens">
-      <header class="lens__masthead">
+    <main class="tally" id="tally">
+      <header class="tally__masthead">
         <svg
-          class="lens__mark"
+          class="tally__mark"
           viewBox="0 0 128 128"
           aria-hidden="true"
           focusable="false"
@@ -40,22 +40,22 @@
           <circle cx="64" cy="64" r="8.5" fill="url(#cl-mark-core)" />
           <path d="M 49 48 A 22 22 0 0 1 64 42" fill="none" stroke="#ffffff" stroke-opacity="0.65" stroke-width="3" stroke-linecap="round" />
         </svg>
-        <div class="lens__brand">
-          <h1 class="lens__heading">Context Lens</h1>
-          <p class="lens__status" id="connection-status" role="status" aria-live="polite">
+        <div class="tally__brand">
+          <h1 class="tally__heading">Context Tally</h1>
+          <p class="tally__status" id="connection-status" role="status" aria-live="polite">
             Connecting…
           </p>
         </div>
       </header>
 
-      <p class="lens__banner" id="banner" role="status" aria-live="polite" hidden></p>
+      <p class="tally__banner" id="banner" role="status" aria-live="polite" hidden></p>
 
-      <div class="lens__layout" id="layout">
-        <div class="lens__column lens__column--primary" id="primary-column"></div>
-        <div class="lens__column lens__column--secondary" id="secondary-column"></div>
+      <div class="tally__layout" id="layout">
+        <div class="tally__column tally__column--primary" id="primary-column"></div>
+        <div class="tally__column tally__column--secondary" id="secondary-column"></div>
       </div>
 
-      <p class="lens__footer" id="footer"></p>
+      <p class="tally__footer" id="footer"></p>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

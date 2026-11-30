@@ -17,7 +17,7 @@
  * `role="progressbar"` element, so screen readers never hear a tick label.
  */
 
-import type { BreakdownCategory, ContextLensPayload, Language } from "../../shared/types.ts";
+import type { BreakdownCategory, ContextTallyPayload, Language } from "../../shared/types.ts";
 import { CATEGORY_IDS } from "../../shared/types.ts";
 import {
   allocateGridCells,
@@ -39,7 +39,7 @@ export type StackedBarView = {
 
 export type StackedBar = {
   element: HTMLElement;
-  update(payload: ContextLensPayload, locale: Language, view: StackedBarView): void;
+  update(payload: ContextTallyPayload, locale: Language, view: StackedBarView): void;
   /**
    * Emphasises one category slice (and its grid cells) or clears the emphasis
    * with `null`. The accessible category list owns hover/focus/pin state; the
@@ -72,24 +72,24 @@ export function sliceWidthPercent(fillFraction: number, share: number): number {
 
 export function createStackedBar(options: StackedBarOptions): StackedBar {
   const barButton = el("button", {
-    className: "lens-segmented__button",
+    className: "tally-segmented__button",
     attrs: { type: "button", "aria-pressed": "true" },
   });
   const gridButton = el("button", {
-    className: "lens-segmented__button",
+    className: "tally-segmented__button",
     attrs: { type: "button", "aria-pressed": "false" },
   });
   barButton.addEventListener("click", () => options.onViewChange("bar"));
   gridButton.addEventListener("click", () => options.onViewChange("grid"));
 
   const toggle = el("div", {
-    className: "lens-segmented lens-segmented--compact",
+    className: "tally-segmented tally-segmented--compact",
     attrs: { role: "group" },
     children: [barButton, gridButton],
   });
 
   const bar = el("div", {
-    className: "lens-bar__track",
+    className: "tally-bar__track",
     attrs: {
       role: "progressbar",
       "aria-valuemin": "0",
@@ -99,29 +99,29 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
   });
 
   const compactionMarker = el("span", {
-    className: "lens-bar__marker",
+    className: "tally-bar__marker",
     attrs: { "aria-hidden": "true" },
   });
   const tierMarker = el("span", {
-    className: "lens-bar__marker lens-bar__marker--tier",
+    className: "tally-bar__marker tally-bar__marker--tier",
     attrs: { "aria-hidden": "true" },
   });
   bar.append(compactionMarker, tierMarker);
 
   const grid = el("div", {
-    className: "lens-grid",
+    className: "tally-grid",
     attrs: { role: "img" },
   });
   setHidden(grid, true);
 
-  const note = el("p", { className: "lens-bar__note" });
+  const note = el("p", { className: "tally-bar__note" });
   setHidden(note, true);
 
   const slices: HTMLElement[] = [];
 
   for (const id of CATEGORY_IDS) {
     const slice = el("span", {
-      className: `lens-bar__slice lens-bar__slice--${id}`,
+      className: `tally-bar__slice tally-bar__slice--${id}`,
       attrs: { "aria-hidden": "true" },
     });
     slice.style.setProperty("width", "0%");
@@ -130,9 +130,9 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
   }
 
   const element = el("section", {
-    className: "lens-card lens-bar",
+    className: "tally-card tally-bar",
     children: [
-      el("div", { className: "lens-bar__head", children: [toggle] }),
+      el("div", { className: "tally-bar__head", children: [toggle] }),
       bar,
       grid,
       note,
@@ -150,7 +150,7 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
   }
 
   function renderGrid(
-    payload: ContextLensPayload,
+    payload: ContextTallyPayload,
     fillFraction: number | null,
     locale: Language,
     denominator: number,
@@ -163,7 +163,7 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
       for (let cell = 0; cell < count; cell += 1) {
         grid.append(
           el("span", {
-            className: `lens-grid__cell lens-grid__cell--${category.id}`,
+            className: `tally-grid__cell tally-grid__cell--${category.id}`,
             attrs: { "aria-hidden": "true" },
           }),
         );
@@ -173,7 +173,7 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
     for (let cell = allocation.filled; cell < GRID_CELLS; cell += 1) {
       grid.append(
         el("span", {
-          className: "lens-grid__cell lens-grid__cell--free",
+          className: "tally-grid__cell tally-grid__cell--free",
           attrs: { "aria-hidden": "true" },
         }),
       );
@@ -189,7 +189,7 @@ export function createStackedBar(options: StackedBarOptions): StackedBar {
   }
 
   function update(
-    payload: ContextLensPayload,
+    payload: ContextTallyPayload,
     locale: Language,
     view: StackedBarView,
   ): void {

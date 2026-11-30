@@ -13,9 +13,9 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
   DEFAULT_ALERT_SETTINGS,
-  DEFAULT_LENS_SETTINGS,
+  DEFAULT_TALLY_SETTINGS,
   type AlertSettings,
-  type LensSettings,
+  type TallySettings,
 } from "../src/shared/types.ts";
 import { REDACTED, redactText, redactTextWithCount, sanitizeTitle } from "../src/shared/redact.ts";
 import {
@@ -46,7 +46,7 @@ import {
 
 const temporaryDirectories: string[] = [];
 
-function makeTempDir(prefix = "context-lens-core-"): string {
+function makeTempDir(prefix = "context-tally-core-"): string {
   const directory = mkdtempSync(path.join(tmpdir(), prefix));
   temporaryDirectories.push(directory);
   return directory;
@@ -201,12 +201,12 @@ describe("redact", () => {
 });
 
 describe("paths", () => {
-  it("honours CONTEXT_LENS_GEMINI_DIR", () => {
+  it("honours CONTEXT_TALLY_GEMINI_DIR", () => {
     const directory = makeTempDir();
-    const previous = process.env.CONTEXT_LENS_GEMINI_DIR;
+    const previous = process.env.CONTEXT_TALLY_GEMINI_DIR;
 
     try {
-      process.env.CONTEXT_LENS_GEMINI_DIR = directory;
+      process.env.CONTEXT_TALLY_GEMINI_DIR = directory;
       const paths = resolveGeminiPaths();
       const root = path.resolve(directory);
 
@@ -235,23 +235,23 @@ describe("paths", () => {
         path.join(root, "antigravity", "builtin", "skills"),
       );
     } finally {
-      if (previous === undefined) delete process.env.CONTEXT_LENS_GEMINI_DIR;
-      else process.env.CONTEXT_LENS_GEMINI_DIR = previous;
+      if (previous === undefined) delete process.env.CONTEXT_TALLY_GEMINI_DIR;
+      else process.env.CONTEXT_TALLY_GEMINI_DIR = previous;
     }
   });
 
   it("prefers the explicit directory over the environment", () => {
     const environmentDirectory = makeTempDir();
     const explicitDirectory = makeTempDir();
-    const previous = process.env.CONTEXT_LENS_GEMINI_DIR;
+    const previous = process.env.CONTEXT_TALLY_GEMINI_DIR;
 
     try {
-      process.env.CONTEXT_LENS_GEMINI_DIR = environmentDirectory;
+      process.env.CONTEXT_TALLY_GEMINI_DIR = environmentDirectory;
       const paths = resolveGeminiPaths(explicitDirectory);
       assert.equal(paths.geminiDir, path.resolve(explicitDirectory));
     } finally {
-      if (previous === undefined) delete process.env.CONTEXT_LENS_GEMINI_DIR;
-      else process.env.CONTEXT_LENS_GEMINI_DIR = previous;
+      if (previous === undefined) delete process.env.CONTEXT_TALLY_GEMINI_DIR;
+      else process.env.CONTEXT_TALLY_GEMINI_DIR = previous;
     }
   });
 
@@ -480,7 +480,7 @@ describe("models", () => {
 describe("storage", () => {
   it("returns an independent copy of the defaults", () => {
     const defaults = loadSettings(null);
-    assert.deepEqual(defaults, DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(defaults, DEFAULT_TALLY_SETTINGS);
 
     defaults.surfaces.inline = true;
     defaults.eagerMcpServers.push("mutated");
@@ -494,14 +494,14 @@ describe("storage", () => {
 
   it("falls back to defaults for a missing or malformed file", () => {
     const directory = makeTempDir();
-    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(directory), DEFAULT_TALLY_SETTINGS);
 
     mkdirSync(directory, { recursive: true });
     writeFileSync(settingsPath(directory), "{ not valid json", "utf8");
-    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(directory), DEFAULT_TALLY_SETTINGS);
 
     writeFileSync(settingsPath(directory), JSON.stringify({ language: "de" }), "utf8");
-    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(directory), DEFAULT_TALLY_SETTINGS);
   });
 
   it("keeps only valid positive integer limits", () => {
@@ -537,7 +537,7 @@ describe("storage", () => {
 
   it("merges patches, writes atomically, and reloads them", () => {
     const directory = makeTempDir();
-    const patch: Partial<LensSettings> = {
+    const patch: Partial<TallySettings> = {
       language: "ru",
       surfaces: { auxPane: true, global: false, inline: true },
       windowLimitOverrides: { "chat-a": 2048 },
@@ -558,7 +558,7 @@ describe("storage", () => {
 
     const onDisk = JSON.parse(
       readFileSync(path.join(directory, SETTINGS_FILE_NAME), "utf8"),
-    ) as LensSettings;
+    ) as TallySettings;
     assert.deepEqual(onDisk, saved);
 
     const merged = saveSettings(directory, {
@@ -612,7 +612,7 @@ describe("storage", () => {
 });
 
 describe("storage alerts", () => {
-  function requireAlerts(settings: LensSettings): AlertSettings {
+  function requireAlerts(settings: TallySettings): AlertSettings {
     const alerts = settings.alerts;
     assert.ok(alerts, "loadSettings/saveSettings must always populate alerts");
     return alerts;
@@ -650,7 +650,7 @@ describe("storage alerts", () => {
 
   it("returns a mutable alerts copy that never aliases the frozen defaults", () => {
     const loaded = loadSettings(null);
-    assert.deepEqual(loaded, DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loaded, DEFAULT_TALLY_SETTINGS);
 
     const alerts = requireAlerts(loaded);
     assert.notEqual(alerts, DEFAULT_ALERT_SETTINGS);
@@ -659,7 +659,7 @@ describe("storage alerts", () => {
     alerts.compactionWarnPercent = 60;
 
     assert.equal(DEFAULT_ALERT_SETTINGS.compactionWarnPercent, 75);
-    assert.deepEqual(loadSettings(null), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(null), DEFAULT_TALLY_SETTINGS);
   });
 
   it("clamps compactionWarnPercent independently on load", () => {
@@ -776,7 +776,7 @@ describe("storage alerts", () => {
   it("falls back to defaults for a malformed top-level JSON file", () => {
     const directory = makeTempDir();
     writeFileSync(settingsPath(directory), "{ not valid json", "utf8");
-    assert.deepEqual(loadSettings(directory), DEFAULT_LENS_SETTINGS);
+    assert.deepEqual(loadSettings(directory), DEFAULT_TALLY_SETTINGS);
   });
 
   it("saves a partial alerts patch and reloads every field", () => {

@@ -15,7 +15,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
-import type { LensSettings } from "../shared/types.ts";
+import type { TallySettings } from "../shared/types.ts";
 import type { GeminiPaths } from "./paths.ts";
 import { countCodePoints, estimateTokensFromChars } from "./tokens.ts";
 
@@ -501,7 +501,7 @@ function readMcpConfig(
  */
 function collectMcpServers(
   paths: GeminiPaths,
-  settings: LensSettings,
+  settings: TallySettings,
   plugins: Array<{ name: string; dir: string }>,
   cache: ScanCache,
   note: (label: string, file: string, mtimeMs: number, size: number) => void,
@@ -684,7 +684,7 @@ function collectPlugins(
  */
 export function scanConfig(
   paths: GeminiPaths,
-  settings: LensSettings,
+  settings: TallySettings,
   workspaceDir?: string | null,
 ): ConfigScanResult {
   const cache = cacheFor(paths);

@@ -11,13 +11,13 @@ import {
   CATEGORY_IDS,
   SCHEMA_VERSION,
   type ContextDiagnosticsPayload,
-  type ContextLensPayload,
-  type LensSettingsPatch,
+  type ContextTallyPayload,
+  type TallySettingsPatch,
 } from "../shared/types.ts";
 import { APP_VERSION } from "../shared/version.ts";
 import {
   annotationRevisionKey,
-  buildContextLensPayload,
+  buildContextTallyPayload,
   computeRevision,
   type TranscriptStat,
 } from "./breakdown.ts";
@@ -53,10 +53,10 @@ import {
   type TranscriptAnalysis,
 } from "./transcript.ts";
 
-const SERVER_NAME = "context-lens";
+const SERVER_NAME = "context-tally";
 
 /** Env prefixes whose *names* (never values) are logged for diagnostics. */
-const ENV_PREFIXES = ["ANTIGRAVITY_", "PLUGIN_", "CONTEXT_LENS_"] as const;
+const ENV_PREFIXES = ["ANTIGRAVITY_", "PLUGIN_", "CONTEXT_TALLY_"] as const;
 
 /** Newest conversations exposed to the selector. */
 const CONVERSATION_LIST_LIMIT = 15;
@@ -87,10 +87,10 @@ function logStartup(dataDir: string | null, settings: ReturnType<typeof loadSett
     .sort();
 
   const lines = [
-    `[context-lens] v${APP_VERSION} started on Node ${process.version}`,
-    `[context-lens] data dir: ${dataDir ?? "(not provided)"}`,
-    `[context-lens] surfaces: auxPane=${settings.surfaces.auxPane} global=${settings.surfaces.global} inline=${settings.surfaces.inline}`,
-    `[context-lens] env vars present: ${envNames.length > 0 ? envNames.join(", ") : "(none)"}`,
+    `[context-tally] v${APP_VERSION} started on Node ${process.version}`,
+    `[context-tally] data dir: ${dataDir ?? "(not provided)"}`,
+    `[context-tally] surfaces: auxPane=${settings.surfaces.auxPane} global=${settings.surfaces.global} inline=${settings.surfaces.inline}`,
+    `[context-tally] env vars present: ${envNames.length > 0 ? envNames.join(", ") : "(none)"}`,
   ];
   process.stderr.write(`${lines.join("\n")}\n`);
 }
@@ -102,7 +102,7 @@ let cachedAppHtml: CachedAppHtml | null = null;
 
 /** Rebuilt `dist/app.html`, or an override for faster UI iteration. */
 function loadAppHtml(): string {
-  const override = process.env.CONTEXT_LENS_APP_HTML;
+  const override = process.env.CONTEXT_TALLY_APP_HTML;
   const candidates = [
     ...(override ? [path.resolve(override)] : []),
     path.resolve(serverDir, "app.html"),
@@ -130,9 +130,9 @@ function loadAppHtml(): string {
 
   cachedAppHtml = null;
   process.stderr.write(
-    `[context-lens] app.html not found (looked at: ${candidates.join(", ")}); serving built-in placeholder\n`,
+    `[context-tally] app.html not found (looked at: ${candidates.join(", ")}); serving built-in placeholder\n`,
   );
-  return `<!doctype html><meta charset="utf-8"><title>Context Lens</title><p>Context Lens UI bundle is missing. Run \`npm run build\`.</p>`;
+  return `<!doctype html><meta charset="utf-8"><title>Context Tally</title><p>Context Tally UI bundle is missing. Run \`npm run build\`.</p>`;
 }
 
 const dataDir = parseDataDir(process.argv.slice(2));
@@ -239,8 +239,8 @@ function snapshotFromInputs(inputs: {
   transcriptReadFailed: boolean;
   dbStat: DbStat | null;
   dbReadFailed: boolean;
-}): ContextLensPayload {
-  return buildContextLensPayload({
+}): ContextTallyPayload {
+  return buildContextTallyPayload({
     conversation: inputs.conversation,
     conversations: [],
     analysis: inputs.analysis,
@@ -254,7 +254,7 @@ function snapshotFromInputs(inputs: {
   });
 }
 
-async function buildSnapshot(conversationId?: string | null): Promise<ContextLensPayload> {
+async function buildSnapshot(conversationId?: string | null): Promise<ContextTallyPayload> {
   const {
     settings,
     conversation,
@@ -270,7 +270,7 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextLen
     limit: CONVERSATION_LIST_LIMIT,
   });
 
-  return buildContextLensPayload({
+  return buildContextTallyPayload({
     conversation,
     conversations,
     analysis,
@@ -320,12 +320,12 @@ async function currentRevision(
 }
 
 /** Short, redacted summary for `content[0].text` (the view uses structuredContent). */
-function summarize(payload: ContextLensPayload): string {
-  if (payload.status === "empty") return "Context Lens: no context yet";
+function summarize(payload: ContextTallyPayload): string {
+  if (payload.status === "empty") return "Context Tally: no context yet";
   if (payload.status === "post_compaction") {
-    return "Context Lens: post-compaction, updates on the next turn";
+    return "Context Tally: post-compaction, updates on the next turn";
   }
-  if (payload.totalPromptTokens === null) return `Context Lens: ${payload.status}`;
+  if (payload.totalPromptTokens === null) return `Context Tally: ${payload.status}`;
 
   const parts = [`${payload.totalPromptTokens} prompt tokens`];
   if (payload.usedFraction !== null) {
@@ -335,12 +335,12 @@ function summarize(payload: ContextLensPayload): string {
   if (payload.cache.activeWindowHitRate !== null) {
     parts.push(`cache ${Math.round(payload.cache.activeWindowHitRate * 100)}%`);
   }
-  return `Context Lens: ${parts.join(", ")}`;
+  return `Context Tally: ${parts.join(", ")}`;
 }
 
-function toolResult(payload: ContextLensPayload): {
+function toolResult(payload: ContextTallyPayload): {
   content: Array<{ type: "text"; text: string }>;
-  structuredContent: ContextLensPayload;
+  structuredContent: ContextTallyPayload;
 } {
   return {
     content: [{ type: "text", text: summarize(payload) }],
@@ -370,7 +370,7 @@ const server = new McpServer({ name: SERVER_NAME, version: APP_VERSION });
 
 registerAppResource(
   server,
-  "Context Lens View",
+  "Context Tally View",
   APP_RESOURCE_URI,
   {
     description: "Interactive context window breakdown and cache hit rate view.",
@@ -392,21 +392,21 @@ registerAppResource(
 function startupEntrypoints(): Array<{ type: string; title: string }> {
   const entrypoints: Array<{ type: string; title: string }> = [];
   if (startupSettings.surfaces.auxPane) {
-    entrypoints.push({ type: "aux_pane", title: "Context Lens" });
+    entrypoints.push({ type: "aux_pane", title: "Context Tally" });
   }
   if (startupSettings.surfaces.global) {
-    entrypoints.push({ type: "global", title: "Context Lens" });
+    entrypoints.push({ type: "global", title: "Context Tally" });
   }
   return entrypoints;
 }
 
 registerAppTool(
   server,
-  "show_context_lens",
+  "show_context_usage",
   {
-    title: "Context Lens",
+    title: "Context Tally",
     description:
-      "Open the Context Lens panel showing context window usage, category breakdown, and cache hit rates.",
+      "Open the Context Tally panel showing context window usage, category breakdown, and cache hit rates.",
     inputSchema: { conversationId: z.string().optional() },
     _meta: {
       ui: {
@@ -423,11 +423,11 @@ registerAppTool(
 
 registerAppTool(
   server,
-  "refresh_context_lens",
+  "refresh_context_usage",
   {
-    title: "Refresh Context Lens",
+    title: "Refresh Context Tally",
     description:
-      "Return a fresh Context Lens snapshot, or a lightweight unchanged marker when the revision matches.",
+      "Return a fresh Context Tally snapshot, or a lightweight unchanged marker when the revision matches.",
     inputSchema: {
       conversationId: z.string().optional(),
       lastRevision: z.string().optional(),
@@ -445,7 +445,7 @@ registerAppTool(
       if (current.revision === lastRevision) {
         return {
           content: [
-            { type: "text" as const, text: "Context Lens: unchanged" },
+            { type: "text" as const, text: "Context Tally: unchanged" },
           ],
           structuredContent: {
             schemaVersion: SCHEMA_VERSION,
@@ -504,7 +504,7 @@ registerAppTool(
       content: [
         {
           type: "text" as const,
-          text: `Context Lens handoff (${handoff.mode}): ~${handoff.estimatedTokens} tokens`,
+          text: `Context Tally handoff (${handoff.mode}): ~${handoff.estimatedTokens} tokens`,
         },
       ],
       structuredContent: handoff,
@@ -516,7 +516,7 @@ registerAppTool(
   server,
   "get_context_diagnostics",
   {
-    title: "Context Lens Diagnostics",
+    title: "Context Tally Diagnostics",
     description:
       "Return lazy data for the selected conversation: category drill-down, prompt-cache drops, the What-If savings catalog, or an anonymized environment dump.",
     inputSchema: {
@@ -545,7 +545,7 @@ registerAppTool(
         conversationId: inputs.conversation?.id ?? null,
       });
       return diagnosticsResult(
-        `Context Lens diagnostics: cache (${diagnostics.drops.length} drops)`,
+        `Context Tally diagnostics: cache (${diagnostics.drops.length} drops)`,
         diagnostics,
       );
     }
@@ -560,7 +560,7 @@ registerAppTool(
         conversationId: inputs.conversation?.id ?? null,
       });
       return diagnosticsResult(
-        `Context Lens diagnostics: what_if (${catalog.plugins.length} plugins, ${catalog.mcpServers.length} MCP servers)`,
+        `Context Tally diagnostics: what_if (${catalog.plugins.length} plugins, ${catalog.mcpServers.length} MCP servers)`,
         catalog,
       );
     }
@@ -583,7 +583,7 @@ registerAppTool(
         conversationCount: conversations.length,
       });
       return diagnosticsResult(
-        `Context Lens diagnostics: env (${info.status}, sqlite ${info.sqliteAvailable ? "available" : "unavailable"})`,
+        `Context Tally diagnostics: env (${info.status}, sqlite ${info.sqliteAvailable ? "available" : "unavailable"})`,
         info,
       );
     }
@@ -594,7 +594,7 @@ registerAppTool(
         content: [
           {
             type: "text" as const,
-            text: 'Context Lens diagnostics: categoryId is required when kind is "category"',
+            text: 'Context Tally diagnostics: categoryId is required when kind is "category"',
           },
         ],
       };
@@ -614,7 +614,7 @@ registerAppTool(
       conversationId: inputs.conversation?.id ?? null,
     });
     return diagnosticsResult(
-      `Context Lens diagnostics: ${categoryId} (${diagnostics.items.length} items)`,
+      `Context Tally diagnostics: ${categoryId} (${diagnostics.items.length} items)`,
       diagnostics,
     );
   },
@@ -622,11 +622,11 @@ registerAppTool(
 
 registerAppTool(
   server,
-  "save_lens_settings",
+  "save_view_settings",
   {
-    title: "Save Context Lens Settings",
+    title: "Save Context Tally Settings",
     description:
-      "Persist Context Lens settings (language, surfaces, overrides, eager MCP servers, pinned chat) and return a fresh snapshot.",
+      "Persist Context Tally settings (language, surfaces, overrides, eager MCP servers, pinned chat) and return a fresh snapshot.",
     inputSchema: {
       language: z.enum(["en", "ru"]).optional(),
       surfaces: z
@@ -668,7 +668,7 @@ registerAppTool(
   },
   async (args) => {
     const before = loadSettings(dataDir);
-    const patch: LensSettingsPatch = {
+    const patch: TallySettingsPatch = {
       language: args.language,
       surfaces: args.surfaces,
       windowLimitOverrides: args.windowLimitOverrides,
@@ -709,11 +709,11 @@ registerAppTool(
 if (startupSettings.surfaces.inline) {
   registerAppTool(
     server,
-    "show_context_lens_inline",
+    "show_context_inline",
     {
-      title: "Context Lens (inline)",
+      title: "Context Tally (inline)",
       description:
-        "Show a compact inline Context Lens card in the chat with context window usage, category breakdown, and cache hit rates.",
+        "Show a compact inline Context Tally card in the chat with context window usage, category breakdown, and cache hit rates.",
       inputSchema: { conversationId: z.string().optional() },
       _meta: {
         ui: {

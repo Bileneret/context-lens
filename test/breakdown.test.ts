@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   annotationRevisionKey,
-  buildContextLensPayload,
+  buildContextTallyPayload,
   computeRevision,
   type BreakdownInput,
 } from "../src/server/breakdown.ts";
@@ -17,19 +17,19 @@ import type { ConversationEntry } from "../src/server/discovery.ts";
 import type { TranscriptAnalysis } from "../src/server/transcript.ts";
 import {
   DEFAULT_ALERT_SETTINGS,
-  DEFAULT_LENS_SETTINGS,
+  DEFAULT_TALLY_SETTINGS,
   type AlertSettings,
   type BreakdownCategory,
-  type LensSettings,
+  type TallySettings,
   type TopHeavyStep,
 } from "../src/shared/types.ts";
 
 const BASE_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
 
-function makeSettings(overrides: Partial<LensSettings> = {}): LensSettings {
+function makeSettings(overrides: Partial<TallySettings> = {}): TallySettings {
   return {
-    language: DEFAULT_LENS_SETTINGS.language,
-    surfaces: { ...DEFAULT_LENS_SETTINGS.surfaces },
+    language: DEFAULT_TALLY_SETTINGS.language,
+    surfaces: { ...DEFAULT_TALLY_SETTINGS.surfaces },
     windowLimitOverrides: {},
     modelWindowOverrides: {},
     eagerMcpServers: [],
@@ -194,7 +194,7 @@ const SAMPLE_GROUPS: DbTokenGroup[] = [
 
 describe("exact_db breakdown", () => {
   it("maps TopLevelTokenGroup into five categories summing to 100%", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           activePlannerSteps: [step(9000, 1000)],
@@ -222,7 +222,7 @@ describe("exact_db breakdown", () => {
   });
 
   it("recovers Gen 1 data from the database when transcripts have no tokens", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           generation: "gen1",
@@ -243,7 +243,7 @@ describe("exact_db breakdown", () => {
   });
 
   it("warns when a known model still has no resolvable compaction limit", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           model: "experimental-unknown-model",
@@ -269,7 +269,7 @@ describe("exact_db breakdown", () => {
       { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 4000, children: [] },
       { type: TOKEN_GROUP.MCP_TOOLS, tokens: 500, children: [] },
     ];
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
         db: makeDb(groups),
@@ -297,7 +297,7 @@ describe("estimated breakdown", () => {
       metaContextChars: 400,
     });
 
-    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    const payload = buildContextTallyPayload(makeInput({ analysis, config }));
 
     assert.equal(payload.breakdownSource, "estimated");
     assert.equal(payload.totalPromptTokens, 2000);
@@ -332,7 +332,7 @@ describe("estimated breakdown", () => {
       metaContextChars: 400,
     });
 
-    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    const payload = buildContextTallyPayload(makeInput({ analysis, config }));
 
     const messages = categoryTokens(payload.categories, "messages");
     assert.ok(messages > 0 && messages < 10_000, `messages was ${messages}`);
@@ -356,7 +356,7 @@ describe("estimated breakdown", () => {
       mcpTokens: 518,
     });
 
-    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    const payload = buildContextTallyPayload(makeInput({ analysis, config }));
     assert.equal(categoryTokens(payload.categories, "mcp_tools"), 518);
   });
 
@@ -375,7 +375,7 @@ describe("estimated breakdown", () => {
       },
     });
 
-    const payload = buildContextLensPayload(makeInput({ analysis }));
+    const payload = buildContextTallyPayload(makeInput({ analysis }));
     assert.equal(categoryTokens(payload.categories, "messages"), 660);
     assert.equal(categoryTokens(payload.categories, "system_base"), 2340);
   });
@@ -400,7 +400,7 @@ describe("estimated breakdown", () => {
       maxConfigMtimeMs: BASE_TIME + 60_000,
     });
 
-    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    const payload = buildContextTallyPayload(makeInput({ analysis, config }));
     assert.equal(categoryTokens(payload.categories, "messages"), 100);
     assert.equal(categoryTokens(payload.categories, "system_base"), 1900);
     const tokens = payload.categories.reduce((acc, category) => acc + category.tokens, 0);
@@ -423,7 +423,7 @@ describe("estimated breakdown", () => {
     });
     const config = makeConfig({ maxConfigMtimeMs: BASE_TIME + 60_000 });
 
-    const payload = buildContextLensPayload(makeInput({ analysis, config }));
+    const payload = buildContextTallyPayload(makeInput({ analysis, config }));
     // Calibration cannot exceed the prompt total, so the remainder wins here.
     assert.equal(categoryTokens(payload.categories, "system_base"), 2000);
     assertSharesSumToOne(payload.categories);
@@ -432,7 +432,7 @@ describe("estimated breakdown", () => {
 
 describe("empty, post-compaction, Gen 1/2 and partial states", () => {
   it("renders an empty conversation as 0% without fabricated categories", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           generation: "unknown",
@@ -466,7 +466,7 @@ describe("empty, post-compaction, Gen 1/2 and partial states", () => {
       lastCompactionAfterTokens: null,
     });
 
-    const payload = buildContextLensPayload(makeInput({ analysis }));
+    const payload = buildContextTallyPayload(makeInput({ analysis }));
 
     assert.equal(payload.status, "post_compaction");
     assert.equal(payload.totalPromptTokens, null);
@@ -479,7 +479,7 @@ describe("empty, post-compaction, Gen 1/2 and partial states", () => {
   });
 
   it("reports Gen 1 as no_tokens without a database", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           generation: "gen1",
@@ -496,7 +496,7 @@ describe("empty, post-compaction, Gen 1/2 and partial states", () => {
   });
 
   it("reports Gen 2 with an unknown limit but exact token total", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           generation: "gen2",
@@ -515,7 +515,7 @@ describe("empty, post-compaction, Gen 1/2 and partial states", () => {
   });
 
   it("reports partial data for a >4 MiB log without a checkpoint", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           isPartial: true,
@@ -540,7 +540,7 @@ describe("empty, post-compaction, Gen 1/2 and partial states", () => {
   });
 
   it("uses the database breakdown for a partial transcript when available", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           isPartial: true,
@@ -568,7 +568,7 @@ describe("empty, post-compaction, Gen 1/2 and partial states", () => {
 
 describe("Dual Cap priorities", () => {
   it("lets a conversation override beat the database budget", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
         settings: makeSettings({ windowLimitOverrides: { "chat-1": 100_000 } }),
@@ -582,7 +582,7 @@ describe("Dual Cap priorities", () => {
   });
 
   it("uses the checkpointer limit when the request budget is missing", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
         db: makeDb([], { requestBudgetTokens: null, checkpointerLimitTokens: 480_000 }),
@@ -594,7 +594,7 @@ describe("Dual Cap priorities", () => {
   });
 
   it("falls back to the model override and then the built-in budget", () => {
-    const override = buildContextLensPayload(
+    const override = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
         settings: makeSettings({ modelWindowOverrides: { "gemini-4-neon": 300_000 } }),
@@ -604,7 +604,7 @@ describe("Dual Cap priorities", () => {
     assert.equal(override.effectiveLimitSource, "model_override");
     assert.equal(override.nativeWindowTokens, 1_048_576);
 
-    const builtin = buildContextLensPayload(
+    const builtin = buildContextTallyPayload(
       makeInput({ analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }) }),
     );
     assert.equal(builtin.effectiveLimitTokens, 512_000);
@@ -635,7 +635,7 @@ describe("compact payload", () => {
       windowLimitOverrides[`chat-${index}`] = 100_000 + index;
     }
 
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           activePlannerSteps: [step(1000, 0)],
@@ -664,7 +664,7 @@ describe("compact payload", () => {
 
   it("keeps the pinned conversation even when it is not in the newest list", () => {
     const pinned = makeEntry("old-pinned", { title: "Pinned chat" });
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         conversation: pinned,
         conversations: [makeEntry("newer-1"), makeEntry("newer-2")],
@@ -725,7 +725,7 @@ describe("active-window diagnostics", () => {
   ];
 
   it("derives delta, burn rate and session totals for a multi-step window", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           activePlannerSteps: ACTIVE_STEPS,
@@ -801,7 +801,7 @@ describe("active-window diagnostics", () => {
       step(10_000 + index * 300, 5_000 + index * 100, index + 1),
     );
 
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({ analysis: makeAnalysis({ activePlannerSteps: steps }) }),
     );
 
@@ -823,7 +823,7 @@ describe("active-window diagnostics", () => {
   });
 
   it("keeps session totals but drops delta and burn rate right after a compaction", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           hasCheckpoint: true,
@@ -864,7 +864,7 @@ describe("revision stability across analysis-derived sections", () => {
       settings: makeSettings(),
     };
 
-    const rich = buildContextLensPayload(
+    const rich = buildContextTallyPayload(
       makeInput({
         ...shared,
         analysis: makeAnalysis({
@@ -876,7 +876,7 @@ describe("revision stability across analysis-derived sections", () => {
         }),
       }),
     );
-    const sparse = buildContextLensPayload(
+    const sparse = buildContextTallyPayload(
       makeInput({
         ...shared,
         analysis: makeAnalysis({
@@ -918,7 +918,7 @@ describe("revision contract (F-01, F-08)", () => {
   it("fingerprints an explicit dbStat even when no snapshot was read", () => {
     const dbStat = { mtimeMs: 100, size: 200, walMtimeMs: null, walSize: null };
     const analysis = makeAnalysis({ activePlannerSteps: [step(1000, 0)] });
-    const payload = buildContextLensPayload(makeInput({ analysis, db: null, dbStat }));
+    const payload = buildContextTallyPayload(makeInput({ analysis, db: null, dbStat }));
 
     const expected = {
       conversationId: "chat-1",
@@ -938,11 +938,11 @@ describe("revision contract (F-01, F-08)", () => {
 
   it("fingerprints the active annotation and the conversation id list", () => {
     const analysis = makeAnalysis({ activePlannerSteps: [step(1000, 0)] });
-    const base = buildContextLensPayload(
+    const base = buildContextTallyPayload(
       makeInput({ analysis, conversations: [makeEntry("chat-2")] }),
     );
 
-    const renamed = buildContextLensPayload(
+    const renamed = buildContextTallyPayload(
       makeInput({
         analysis,
         conversations: [makeEntry("chat-2")],
@@ -952,7 +952,7 @@ describe("revision contract (F-01, F-08)", () => {
     assert.notEqual(renamed.revision, base.revision);
 
     // Fields of a non-active chat do not feed `activeAnnotationKey`.
-    const touched = buildContextLensPayload(
+    const touched = buildContextTallyPayload(
       makeInput({
         analysis,
         conversations: [
@@ -968,7 +968,7 @@ describe("revision contract (F-01, F-08)", () => {
     );
     assert.equal(touched.revision, renamed.revision);
 
-    const longerList = buildContextLensPayload(
+    const longerList = buildContextTallyPayload(
       makeInput({
         analysis,
         conversations: [makeEntry("chat-2"), makeEntry("chat-3")],
@@ -986,8 +986,8 @@ describe("revision contract (F-01, F-08)", () => {
 describe("degraded data signals (F-06, F-09, F-15)", () => {
   it("reports a transcript read failure as no_tokens instead of empty", () => {
     const analysis = makeAnalysis({ generation: "unknown", activePlannerSteps: [] });
-    const healthy = buildContextLensPayload(makeInput({ analysis }));
-    const failing = buildContextLensPayload(
+    const healthy = buildContextTallyPayload(makeInput({ analysis }));
+    const failing = buildContextTallyPayload(
       makeInput({ analysis, transcriptReadFailed: true }),
     );
 
@@ -1006,8 +1006,8 @@ describe("degraded data signals (F-06, F-09, F-15)", () => {
 
   it("flags a database read failure and changes the revision", () => {
     const analysis = makeAnalysis({ activePlannerSteps: [step(1000, 0)] });
-    const healthy = buildContextLensPayload(makeInput({ analysis }));
-    const failing = buildContextLensPayload(
+    const healthy = buildContextTallyPayload(makeInput({ analysis }));
+    const failing = buildContextTallyPayload(
       makeInput({ analysis, dbReadFailed: true }),
     );
 
@@ -1023,7 +1023,7 @@ describe("degraded data signals (F-06, F-09, F-15)", () => {
 
   it("refuses to fabricate exact categories from an unknown group schema", () => {
     const groups: DbTokenGroup[] = [{ type: 999, tokens: 5000, children: [] }];
-    const withoutTokens = buildContextLensPayload(
+    const withoutTokens = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({
           generation: "gen1",
@@ -1044,7 +1044,7 @@ describe("degraded data signals (F-06, F-09, F-15)", () => {
       ),
     );
 
-    const withTranscriptTokens = buildContextLensPayload(
+    const withTranscriptTokens = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
         db: makeDb(groups),
@@ -1067,7 +1067,7 @@ describe("degraded data signals (F-06, F-09, F-15)", () => {
   });
 
   it("omits warningCodes for a healthy snapshot", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
         db: makeDb(SAMPLE_GROUPS),
@@ -1111,7 +1111,7 @@ function makeAlertCrossingInput(
 
 describe("threshold alerts", () => {
   it("returns no alerts for a healthy snapshot", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeInput({
         // 50% cache hit, one step (no delta), 0.4% of the default budget.
         analysis: makeAnalysis({ activePlannerSteps: [step(1000, 1000)] }),
@@ -1124,7 +1124,7 @@ describe("threshold alerts", () => {
   });
 
   it("reports every crossed threshold in priority order", () => {
-    const payload = buildContextLensPayload(makeAlertCrossingInput());
+    const payload = buildContextTallyPayload(makeAlertCrossingInput());
 
     assert.equal(payload.status, "ok");
     assert.equal(payload.totalPromptTokens, 400_000);
@@ -1142,7 +1142,7 @@ describe("threshold alerts", () => {
   });
 
   it("returns no alerts when the master switch is off", () => {
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeAlertCrossingInput({
         settings: makeSettings({
           windowLimitOverrides: { "chat-1": ALERT_CROSSING_LIMIT },
@@ -1162,7 +1162,7 @@ describe("threshold alerts", () => {
     const settings = makeSettings({ alerts: makeAlerts() });
     const inputAlerts = settings.alerts;
 
-    const payload = buildContextLensPayload(makeInput({ settings }));
+    const payload = buildContextTallyPayload(makeInput({ settings }));
 
     assert.ok(inputAlerts);
     assert.ok(payload.settings.alerts);
@@ -1185,7 +1185,7 @@ describe("threshold alerts", () => {
       }),
     );
 
-    const payload = buildContextLensPayload(
+    const payload = buildContextTallyPayload(
       makeAlertCrossingInput({ conversations }),
     );
 

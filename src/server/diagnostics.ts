@@ -1,10 +1,10 @@
 /**
- * Diagnostics engine for Context Lens v0.2.0.
+ * Diagnostics engine for Context Tally v0.2.0.
  *
  * Everything here is pure: it derives small, redacted payloads from an already
  * parsed transcript, an optional database snapshot and a cached config scan.
  * The heavy lists (category drill-down, cache drops) are served on demand by
- * the app-only `get_context_diagnostics` tool, so `refresh_context_lens` keeps
+ * the app-only `get_context_diagnostics` tool, so `refresh_context_usage` keeps
  * its < 50 KB payload and its cheap fast path.
  *
  * Invariants:
@@ -30,11 +30,11 @@ import type {
   CategoryDrilldownPayload,
   CategoryId,
   ContextAlert,
-  ContextLensPayload,
-  ContextLensStatus,
+  ContextTallyPayload,
+  ContextTallyStatus,
   DiagnosticInfoPayload,
   DrilldownItem,
-  LensSettings,
+  TallySettings,
   SessionTotals,
   StepDelta,
   SurfaceSettings,
@@ -842,7 +842,7 @@ export const TIER_200K_TOKENS = 200_000;
 export const BROKEN_CACHE_MIN_STREAK = 2;
 
 /** Statuses that carry no usable measurement, so no alert can be honest. */
-const ALERT_SILENT_STATUSES: ReadonlySet<ContextLensStatus> = new Set([
+const ALERT_SILENT_STATUSES: ReadonlySet<ContextTallyStatus> = new Set([
   "empty",
   "post_compaction",
   "no_tokens",
@@ -850,13 +850,13 @@ const ALERT_SILENT_STATUSES: ReadonlySet<ContextLensStatus> = new Set([
 
 /** Inputs of {@link buildContextAlerts}. */
 export type ContextAlertsInput = {
-  status: ContextLensStatus;
+  status: ContextTallyStatus;
   totalPromptTokens: number | null;
   effectiveLimitTokens: number | null;
   usedFraction: number | null;
   delta: StepDelta | null;
   analysis: TranscriptAnalysis;
-  settings: LensSettings;
+  settings: TallySettings;
 };
 
 /**
@@ -1105,7 +1105,7 @@ export function buildWhatIfCatalog(
 export type DiagnosticInfoInput = {
   pluginVersion: string;
   /** Snapshot of the same conversation; only aggregate fields are read (never titles/ids/paths). */
-  payload: ContextLensPayload | null;
+  payload: ContextTallyPayload | null;
   dbInfo: DbInspection;
   config: ConfigScanResult;
   /** Number of conversations discovered on disk (payload.conversations is capped at 15). */
@@ -1142,7 +1142,7 @@ export function buildDiagnosticInfo(
   const platform = process.platform;
   const arch = process.arch;
 
-  const status: ContextLensStatus = payload?.status ?? "empty";
+  const status: ContextTallyStatus = payload?.status ?? "empty";
   const breakdownSource: BreakdownSource = payload?.breakdownSource ?? "none";
   const generation = payload?.generation ?? "unknown";
   const effectiveLimitSource = payload?.effectiveLimitSource ?? "unknown";
@@ -1174,7 +1174,7 @@ export function buildDiagnosticInfo(
   };
 
   const text = [
-    "### Context Lens diagnostic info",
+    "### Context Tally diagnostic info",
     "",
     `- Plugin: ${pluginVersion} (schema ${SCHEMA_VERSION})`,
     `- Node: ${nodeVersion} · ${platform} ${arch}`,

@@ -56,6 +56,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release/context-lens-v*.zip
+            release/context-tally-v*.zip
             release/SHA256SUMS.txt
           generate_release_notes: true

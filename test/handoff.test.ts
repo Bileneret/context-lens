@@ -25,7 +25,7 @@ import { REDACTED } from "../src/shared/redact.ts";
 const TEMP_DIRS: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "context-lens-handoff-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "context-tally-handoff-"));
   TEMP_DIRS.push(dir);
   return dir;
 }
@@ -1170,7 +1170,7 @@ describe("bounds and resilience", () => {
           "",
           "# User Requests",
           "The following were user requests from the truncated conversation in chronological order:",
-          "1. Release Context Lens v0.3.0 with handoff and What-If.",
+          "1. Release Context Tally v0.3.0 with handoff and What-If.",
         ].join("\n"),
       ),
       userInput(
@@ -1193,7 +1193,7 @@ describe("bounds and resilience", () => {
     ]);
     assert.equal(
       sectionBody(payload.markdown, "## Goal"),
-      "1. Release Context Lens v0.3.0 with handoff and What-If.",
+      "1. Release Context Tally v0.3.0 with handoff and What-If.",
     );
     assert.deepEqual(sectionLines(payload.markdown, "## Recent requests"), [
       "- Initial task description",

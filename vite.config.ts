@@ -17,7 +17,7 @@ const emitted = resolve(outDir, "index.html");
  */
 function emitAppHtml() {
   return {
-    name: "context-lens:emit-app-html",
+    name: "context-tally:emit-app-html",
     buildStart() {
       // A failed UI build must not leave a stale document behind, so the
       // previous artifacts are dropped before vite writes the new ones.
@@ -26,7 +26,7 @@ function emitAppHtml() {
     },
     closeBundle() {
       if (!existsSync(emitted)) {
-        throw new Error("context-lens: vite did not emit dist/index.html");
+        throw new Error("context-tally: vite did not emit dist/index.html");
       }
       renameSync(emitted, resolve(outDir, "app.html"));
 
@@ -44,7 +44,7 @@ function emitAppHtml() {
         );
         if (unexpected.length > 0) {
           console.warn(
-            `[context-lens] unexpected files in dist/: ${unexpected.join(", ")}`,
+            `[context-tally] unexpected files in dist/: ${unexpected.join(", ")}`,
           );
         }
       }

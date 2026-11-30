@@ -1,5 +1,5 @@
 /*
- * Context Lens view styles.
+ * Context Tally view styles.
  *
  * Theming: host CSS custom properties win whenever Antigravity provides them
  * (`--color-background-primary`, `--color-text-secondary`, …); the literal
@@ -109,7 +109,7 @@ body {
 /* Shell                                                                      */
 /* -------------------------------------------------------------------------- */
 
-.lens {
+.tally {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -118,37 +118,37 @@ body {
   margin: 0 auto;
 }
 
-.lens__masthead {
+.tally__masthead {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.lens__mark {
+.tally__mark {
   flex: 0 0 auto;
   width: 26px;
   height: 26px;
   color: var(--cl-accent);
 }
 
-.lens__brand {
+.tally__brand {
   min-width: 0;
 }
 
-.lens__heading {
+.tally__heading {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
   letter-spacing: 0.01em;
 }
 
-.lens__status {
+.tally__status {
   margin: 0;
   font-size: 12px;
   color: var(--cl-fg-muted);
 }
 
-.lens__banner {
+.tally__banner {
   margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--cl-border);
@@ -159,21 +159,21 @@ body {
   font-size: 12px;
 }
 
-.lens__footer {
+.tally__footer {
   margin: 0;
   font-size: 11px;
   color: var(--cl-fg-faint);
   min-height: 1em;
 }
 
-.lens__layout {
+.tally__layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 
-.lens__column {
+.tally__column {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -182,7 +182,7 @@ body {
 
 /* Wide global tab: balanced dashboard. */
 @media (min-width: 720px) {
-  .lens__layout {
+  .tally__layout {
     grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   }
 }
@@ -194,22 +194,22 @@ body {
     font-size: 13px;
   }
 
-  .lens {
+  .tally {
     padding: 10px;
     gap: 10px;
   }
 
-  .lens__layout,
-  .lens__column {
+  .tally__layout,
+  .tally__column {
     gap: 10px;
   }
 
-  .lens-card {
+  .tally-card {
     padding: 10px;
     gap: 8px;
   }
 
-  .lens-header__readout {
+  .tally-header__readout {
     font-size: 15px;
   }
 }
@@ -218,109 +218,109 @@ body {
    Antigravity auto-resizes inline frames up to 800 px wide, which used to trip the
    `min-width: 720px` dashboard rule; this block keeps one column with the same
    behaviour at any width and hides the interactive dashboard chrome. */
-:root[data-surface="inline"] .lens {
+:root[data-surface="inline"] .tally {
   max-width: 480px;
   margin: 0;
   padding: 6px 4px;
   gap: 8px;
 }
 
-:root[data-surface="inline"] .lens__layout {
+:root[data-surface="inline"] .tally__layout {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
-:root[data-surface="inline"] .lens__column {
+:root[data-surface="inline"] .tally__column {
   gap: 8px;
 }
 
-:root[data-surface="inline"] .lens__masthead {
+:root[data-surface="inline"] .tally__masthead {
   gap: 8px;
 }
 
-:root[data-surface="inline"] .lens__mark {
+:root[data-surface="inline"] .tally__mark {
   width: 20px;
   height: 20px;
 }
 
-:root[data-surface="inline"] .lens__heading {
+:root[data-surface="inline"] .tally__heading {
   font-size: 13.5px;
 }
 
-:root[data-surface="inline"] .lens__status {
+:root[data-surface="inline"] .tally__status {
   display: none;
 }
 
-:root[data-surface="inline"] .lens-heavy,
-:root[data-surface="inline"] .lens-controls,
-:root[data-surface="inline"] .lens-sparkline,
-:root[data-surface="inline"] .lens-drilldown,
-:root[data-surface="inline"] .lens-cache-diag,
-:root[data-surface="inline"] .lens-session-totals,
-:root[data-surface="inline"] .lens__footer,
-:root[data-surface="inline"] .lens-bar__head,
-:root[data-surface="inline"] .lens-header .lens-segmented,
-:root[data-surface="inline"] .lens-header__output {
+:root[data-surface="inline"] .tally-heavy,
+:root[data-surface="inline"] .tally-controls,
+:root[data-surface="inline"] .tally-sparkline,
+:root[data-surface="inline"] .tally-drilldown,
+:root[data-surface="inline"] .tally-cache-diag,
+:root[data-surface="inline"] .tally-session-totals,
+:root[data-surface="inline"] .tally__footer,
+:root[data-surface="inline"] .tally-bar__head,
+:root[data-surface="inline"] .tally-header .tally-segmented,
+:root[data-surface="inline"] .tally-header__output {
   display: none;
 }
 
-:root[data-surface="inline"] .lens-card {
+:root[data-surface="inline"] .tally-card {
   padding: 9px 10px;
   gap: 6px;
 }
 
-/* The cache card is a `.lens-card` too; keep its own tighter padding last. */
-:root[data-surface="inline"] .lens-cache {
+/* The cache card is a `.tally-card` too; keep its own tighter padding last. */
+:root[data-surface="inline"] .tally-cache {
   padding: 8px 10px;
   gap: 5px;
 }
 
-:root[data-surface="inline"] .lens-header__readout {
+:root[data-surface="inline"] .tally-header__readout {
   font-size: 16px;
 }
 
-:root[data-surface="inline"] .lens-bar__track {
+:root[data-surface="inline"] .tally-bar__track {
   height: 12px;
 }
 
-:root[data-surface="inline"] .lens-cat {
+:root[data-surface="inline"] .tally-cat {
   padding: 2px 4px;
   gap: 6px;
 }
 
 /* Inline cards are frozen snapshots: cache rows must not advertise a click. */
-:root[data-surface="inline"] .lens-cache__row--interactive {
+:root[data-surface="inline"] .tally-cache__row--interactive {
   cursor: default;
 }
 
-:root[data-surface="inline"] .lens-cache__row--interactive:hover,
-:root[data-surface="inline"] .lens-cache__row--interactive[aria-expanded="true"] {
+:root[data-surface="inline"] .tally-cache__row--interactive:hover,
+:root[data-surface="inline"] .tally-cache__row--interactive[aria-expanded="true"] {
   background: transparent;
 }
 
 /* Short inline-style container: summary card, no clutter. */
 @media (max-height: 380px) {
-  .lens {
+  .tally {
     padding: 8px;
     gap: 8px;
   }
 
-  .lens-heavy,
-  .lens-controls,
-  .lens-sparkline,
-  .lens-drilldown,
-  .lens-cache-diag,
-  .lens-session-totals,
-  .lens__footer {
+  .tally-heavy,
+  .tally-controls,
+  .tally-sparkline,
+  .tally-drilldown,
+  .tally-cache-diag,
+  .tally-session-totals,
+  .tally__footer {
     display: none;
   }
 
-  .lens-card {
+  .tally-card {
     padding: 8px;
     gap: 6px;
   }
 
-  .lens-bar__head {
+  .tally-bar__head {
     display: none;
   }
 }
@@ -329,7 +329,7 @@ body {
 /* Cards and shared atoms                                                     */
 /* -------------------------------------------------------------------------- */
 
-.lens-card {
+.tally-card {
   border: 1px solid var(--cl-border);
   border-radius: var(--cl-radius);
   background: var(--cl-bg-subtle);
@@ -340,7 +340,7 @@ body {
   min-width: 0;
 }
 
-.lens-card__title {
+.tally-card__title {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -349,13 +349,13 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-card__note {
+.tally-card__note {
   margin: 0;
   font-size: 12px;
   color: var(--cl-fg-muted);
 }
 
-.lens-badge {
+.tally-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -366,33 +366,33 @@ body {
   white-space: nowrap;
 }
 
-.lens-badge--neutral {
+.tally-badge--neutral {
   background: var(--cl-bg-raised);
   color: var(--cl-fg-muted);
 }
 
-.lens-badge--exact {
+.tally-badge--exact {
   background: var(--cl-ok-bg);
   color: var(--cl-ok-fg);
 }
 
-.lens-badge--estimated {
+.tally-badge--estimated {
   background: var(--cl-warn-bg);
   color: var(--cl-warn-fg);
 }
 
-.lens-badge--muted {
+.tally-badge--muted {
   background: var(--cl-bg-raised);
   color: var(--cl-fg-faint);
 }
 
-.lens-badge--kind {
+.tally-badge--kind {
   background: var(--cl-bg-raised);
   color: var(--cl-fg-muted);
   font-weight: 500;
 }
 
-.lens-pill {
+.tally-pill {
   display: inline-flex;
   align-items: center;
   padding: 1px 8px;
@@ -403,18 +403,18 @@ body {
   white-space: nowrap;
 }
 
-.lens-pill--quiet {
+.tally-pill--quiet {
   border-style: dashed;
 }
 
-.lens-pill--accent {
+.tally-pill--accent {
   border-color: var(--cl-border-strong);
   background: var(--cl-accent-soft);
   color: var(--cl-accent);
   font-weight: 600;
 }
 
-.lens-dot {
+.tally-dot {
   display: inline-block;
   width: 9px;
   height: 9px;
@@ -422,37 +422,37 @@ body {
   flex: 0 0 auto;
 }
 
-.lens-dot--messages,
-.lens-bar__slice--messages,
-.lens-grid__cell--messages {
+.tally-dot--messages,
+.tally-bar__slice--messages,
+.tally-grid__cell--messages {
   background: var(--cl-cat-messages);
 }
 
-.lens-dot--mcp_tools,
-.lens-bar__slice--mcp_tools,
-.lens-grid__cell--mcp_tools {
+.tally-dot--mcp_tools,
+.tally-bar__slice--mcp_tools,
+.tally-grid__cell--mcp_tools {
   background: var(--cl-cat-mcp_tools);
 }
 
-.lens-dot--skills,
-.lens-bar__slice--skills,
-.lens-grid__cell--skills {
+.tally-dot--skills,
+.tally-bar__slice--skills,
+.tally-grid__cell--skills {
   background: var(--cl-cat-skills);
 }
 
-.lens-dot--meta_context,
-.lens-bar__slice--meta_context,
-.lens-grid__cell--meta_context {
+.tally-dot--meta_context,
+.tally-bar__slice--meta_context,
+.tally-grid__cell--meta_context {
   background: var(--cl-cat-meta_context);
 }
 
-.lens-dot--system_base,
-.lens-bar__slice--system_base,
-.lens-grid__cell--system_base {
+.tally-dot--system_base,
+.tally-bar__slice--system_base,
+.tally-grid__cell--system_base {
   background: var(--cl-cat-system_base);
 }
 
-.lens-segmented {
+.tally-segmented {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -461,7 +461,7 @@ body {
   background: var(--cl-bg-raised);
 }
 
-.lens-segmented__button {
+.tally-segmented__button {
   border: 0;
   background: transparent;
   color: var(--cl-fg-muted);
@@ -473,13 +473,13 @@ body {
   white-space: nowrap;
 }
 
-.lens-segmented__button[aria-pressed="true"] {
+.tally-segmented__button[aria-pressed="true"] {
   background: var(--cl-accent-soft);
   color: var(--cl-accent);
   font-weight: 650;
 }
 
-.lens-segmented--compact .lens-segmented__button {
+.tally-segmented--compact .tally-segmented__button {
   padding: 2px 9px;
   font-size: 11px;
 }
@@ -488,7 +488,7 @@ body {
 /* Header                                                                     */
 /* -------------------------------------------------------------------------- */
 
-.lens-header__top {
+.tally-header__top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -496,19 +496,19 @@ body {
   flex-wrap: wrap;
 }
 
-.lens-header__identity {
+.tally-header__identity {
   min-width: 0;
   flex: 1 1 180px;
 }
 
-.lens-header__title {
+.tally-header__title {
   margin: 0;
   font-size: 14px;
   font-weight: 650;
   overflow-wrap: anywhere;
 }
 
-.lens-header__badges {
+.tally-header__badges {
   margin: 4px 0 0;
   display: flex;
   flex-wrap: wrap;
@@ -516,7 +516,7 @@ body {
   gap: 6px;
 }
 
-.lens-header__readout {
+.tally-header__readout {
   margin: 0;
   display: flex;
   align-items: baseline;
@@ -527,21 +527,21 @@ body {
   line-height: 1.2;
 }
 
-.lens-header__used {
+.tally-header__used {
   font-weight: 700;
 }
 
-.lens-header__limit {
+.tally-header__limit {
   color: var(--cl-fg-muted);
 }
 
-.lens-header__percent {
+.tally-header__percent {
   color: var(--cl-accent);
   font-weight: 650;
 }
 
 /* Step delta since the previous sample: warn when growing, ok when shrinking. */
-.lens-header__delta {
+.tally-header__delta {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -552,22 +552,22 @@ body {
   white-space: nowrap;
 }
 
-.lens-header__delta--up {
+.tally-header__delta--up {
   background: var(--cl-warn-bg);
   color: var(--cl-warn-fg);
 }
 
-.lens-header__delta--down {
+.tally-header__delta--down {
   background: var(--cl-ok-bg);
   color: var(--cl-ok-fg);
 }
 
-.lens-header__delta--flat {
+.tally-header__delta--flat {
   background: var(--cl-bg-raised);
   color: var(--cl-fg-muted);
 }
 
-.lens-header__secondary {
+.tally-header__secondary {
   margin: 0;
   display: flex;
   flex-wrap: wrap;
@@ -575,12 +575,12 @@ body {
   gap: 6px;
 }
 
-.lens-header__output {
+.tally-header__output {
   font-size: 11px;
   color: var(--cl-fg-faint);
 }
 
-.lens-header__note {
+.tally-header__note {
   margin: 0;
   font-size: 12px;
   color: var(--cl-fg-muted);
@@ -590,16 +590,16 @@ body {
 /* Sparkline                                                                  */
 /* -------------------------------------------------------------------------- */
 
-/* The section carries `.lens-card` for its frame; only the inner atoms are
+/* The section carries `.tally-card` for its frame; only the inner atoms are
    styled here. Colours come from the theme variables so both surfaces match. */
-.lens-sparkline__top {
+.tally-sparkline__top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
 
-.lens-sparkline__title {
+.tally-sparkline__title {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -608,33 +608,33 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-sparkline__range {
+.tally-sparkline__range {
   font-family: var(--cl-mono);
   font-size: 11px;
   color: var(--cl-fg-faint);
   white-space: nowrap;
 }
 
-.lens-sparkline__svg {
+.tally-sparkline__svg {
   width: 100%;
   height: 56px;
   display: block;
   overflow: visible;
 }
 
-.lens-sparkline__area {
+.tally-sparkline__area {
   fill: var(--cl-accent-soft);
   stroke: none;
 }
 
-.lens-sparkline__line {
+.tally-sparkline__line {
   fill: none;
   stroke: var(--cl-accent);
   stroke-width: 1.75;
   vector-effect: non-scaling-stroke;
 }
 
-.lens-sparkline__threshold {
+.tally-sparkline__threshold {
   stroke: var(--cl-fg-muted);
   stroke-width: 1;
   stroke-dasharray: 3 3;
@@ -642,19 +642,19 @@ body {
   opacity: 0.7;
 }
 
-.lens-sparkline__threshold--tier {
+.tally-sparkline__threshold--tier {
   stroke: var(--cl-warn-fg);
   stroke-dasharray: 2 3;
   opacity: 0.7;
 }
 
-.lens-sparkline__spike {
+.tally-sparkline__spike {
   fill: var(--cl-warn-fg);
   stroke: var(--cl-bg);
   stroke-width: 1;
 }
 
-.lens-sparkline__summary {
+.tally-sparkline__summary {
   margin: 0;
   font-size: 11.5px;
   color: var(--cl-fg-muted);
@@ -665,12 +665,12 @@ body {
 /* Bar / grid                                                                 */
 /* -------------------------------------------------------------------------- */
 
-.lens-bar__head {
+.tally-bar__head {
   display: flex;
   justify-content: flex-end;
 }
 
-.lens-bar__track {
+.tally-bar__track {
   position: relative;
   display: flex;
   height: 16px;
@@ -680,40 +680,40 @@ body {
   gap: 0;
 }
 
-.lens-bar__slice {
+.tally-bar__slice {
   height: 100%;
   transition: width 220ms ease, opacity 160ms ease;
 }
 
-.lens-bar__slice[data-empty="true"] {
+.tally-bar__slice[data-empty="true"] {
   background: transparent;
 }
 
-.lens-bar__track[data-highlight] .lens-bar__slice {
+.tally-bar__track[data-highlight] .tally-bar__slice {
   opacity: 0.25;
 }
 
-.lens-bar__track[data-highlight="messages"] .lens-bar__slice--messages,
-.lens-bar__track[data-highlight="mcp_tools"] .lens-bar__slice--mcp_tools,
-.lens-bar__track[data-highlight="skills"] .lens-bar__slice--skills,
-.lens-bar__track[data-highlight="meta_context"] .lens-bar__slice--meta_context,
-.lens-bar__track[data-highlight="system_base"] .lens-bar__slice--system_base {
+.tally-bar__track[data-highlight="messages"] .tally-bar__slice--messages,
+.tally-bar__track[data-highlight="mcp_tools"] .tally-bar__slice--mcp_tools,
+.tally-bar__track[data-highlight="skills"] .tally-bar__slice--skills,
+.tally-bar__track[data-highlight="meta_context"] .tally-bar__slice--meta_context,
+.tally-bar__track[data-highlight="system_base"] .tally-bar__slice--system_base {
   opacity: 1;
 }
 
-.lens-grid[data-highlight] .lens-grid__cell {
+.tally-grid[data-highlight] .tally-grid__cell {
   opacity: 0.25;
 }
 
-.lens-grid[data-highlight="messages"] .lens-grid__cell--messages,
-.lens-grid[data-highlight="mcp_tools"] .lens-grid__cell--mcp_tools,
-.lens-grid[data-highlight="skills"] .lens-grid__cell--skills,
-.lens-grid[data-highlight="meta_context"] .lens-grid__cell--meta_context,
-.lens-grid[data-highlight="system_base"] .lens-grid__cell--system_base {
+.tally-grid[data-highlight="messages"] .tally-grid__cell--messages,
+.tally-grid[data-highlight="mcp_tools"] .tally-grid__cell--mcp_tools,
+.tally-grid[data-highlight="skills"] .tally-grid__cell--skills,
+.tally-grid[data-highlight="meta_context"] .tally-grid__cell--meta_context,
+.tally-grid[data-highlight="system_base"] .tally-grid__cell--system_base {
   opacity: 1;
 }
 
-.lens-bar__marker {
+.tally-bar__marker {
   position: absolute;
   top: -1px;
   bottom: -1px;
@@ -724,7 +724,7 @@ body {
   pointer-events: none;
 }
 
-.lens-bar__marker--tier {
+.tally-bar__marker--tier {
   width: 1px;
   background: var(--cl-fg);
   opacity: 0.35;
@@ -732,7 +732,7 @@ body {
   bottom: 0;
 }
 
-.lens-grid {
+.tally-grid {
   display: grid;
   grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 3px;
@@ -744,24 +744,24 @@ body {
   margin-inline: auto;
 }
 
-.lens-grid__cell {
+.tally-grid__cell {
   aspect-ratio: 1 / 1;
   border-radius: 2px;
 }
 
-/* Category colours come from the shared `.lens-grid__cell--<id>` rules above;
+/* Category colours come from the shared `.tally-grid__cell--<id>` rules above;
    free cells are the only ones that need their own background. */
-.lens-grid__cell--free {
+.tally-grid__cell--free {
   background: var(--cl-track);
 }
 
 @media (max-width: 460px) {
-  .lens-grid {
+  .tally-grid {
     gap: 2px;
   }
 }
 
-.lens-bar__note {
+.tally-bar__note {
   margin: 0;
   font-size: 12px;
   color: var(--cl-fg-muted);
@@ -771,7 +771,7 @@ body {
 /* Categories and Top-5                                                       */
 /* -------------------------------------------------------------------------- */
 
-.lens-cats {
+.tally-cats {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -780,7 +780,7 @@ body {
   gap: 1px;
 }
 
-.lens-cat {
+.tally-cat {
   display: grid;
   grid-template-columns: 9px minmax(0, 1fr) auto auto auto;
   align-items: center;
@@ -796,27 +796,27 @@ body {
   cursor: pointer;
 }
 
-.lens-cat:hover {
+.tally-cat:hover {
   background: var(--cl-bg-raised);
 }
 
-.lens-cat[aria-pressed="true"] {
+.tally-cat[aria-pressed="true"] {
   background: var(--cl-accent-soft);
 }
 
-.lens-cat__label {
+.tally-cat__label {
   font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lens-cat__tokens {
+.tally-cat__tokens {
   font-family: var(--cl-mono);
   font-size: 12px;
 }
 
-.lens-cat__percent {
+.tally-cat__percent {
   font-family: var(--cl-mono);
   font-size: 11px;
   color: var(--cl-fg-muted);
@@ -826,7 +826,7 @@ body {
 
 /* Category drill-down: an indented drawer under the expanded row. The left
    border reuses the row rhythm so it reads as a child of the category lane. */
-.lens-drilldown {
+.tally-drilldown {
   margin: 4px 0 6px 15px;
   padding: 8px 10px;
   border-left: 2px solid var(--cl-border-strong);
@@ -837,7 +837,7 @@ body {
   gap: 6px;
 }
 
-.lens-drilldown__list {
+.tally-drilldown__list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -846,7 +846,7 @@ body {
   gap: 5px;
 }
 
-.lens-drilldown__item {
+.tally-drilldown__item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
@@ -854,21 +854,21 @@ body {
   font-size: 12px;
 }
 
-.lens-drilldown__main {
+.tally-drilldown__main {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 
-.lens-drilldown__label {
+.tally-drilldown__label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--cl-fg);
 }
 
-.lens-drilldown__meta {
+.tally-drilldown__meta {
   font-size: 11px;
   color: var(--cl-fg-faint);
   overflow: hidden;
@@ -876,14 +876,14 @@ body {
   white-space: nowrap;
 }
 
-.lens-drilldown__tokens {
+.tally-drilldown__tokens {
   font-family: var(--cl-mono);
   font-size: 11.5px;
   color: var(--cl-fg-muted);
   white-space: nowrap;
 }
 
-.lens-drilldown__open {
+.tally-drilldown__open {
   border: 1px solid var(--cl-border);
   border-radius: 999px;
   padding: 1px 7px;
@@ -895,28 +895,28 @@ body {
   white-space: nowrap;
 }
 
-.lens-drilldown__open:hover {
+.tally-drilldown__open:hover {
   background: var(--cl-accent-soft);
 }
 
-.lens-drilldown__note {
+.tally-drilldown__note {
   margin: 0;
   font-size: 11px;
   color: var(--cl-fg-faint);
   line-height: 1.35;
 }
 
-.lens-drilldown__status {
+.tally-drilldown__status {
   margin: 0;
   font-size: 11.5px;
   color: var(--cl-fg-muted);
 }
 
-.lens-drilldown__status--error {
+.tally-drilldown__status--error {
   color: var(--cl-danger-fg);
 }
 
-.lens-heavy__summary {
+.tally-heavy__summary {
   cursor: pointer;
   font-size: 12px;
   font-weight: 600;
@@ -925,7 +925,7 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-heavy__list {
+.tally-heavy__list {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
@@ -934,21 +934,21 @@ body {
   gap: 6px;
 }
 
-.lens-heavy__item {
+.tally-heavy__item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
 }
 
-.lens-heavy__label {
+.tally-heavy__label {
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lens-heavy__meta {
+.tally-heavy__meta {
   font-family: var(--cl-mono);
   font-size: 11px;
   color: var(--cl-fg-faint);
@@ -959,39 +959,39 @@ body {
 /* Cache and compaction                                                       */
 /* -------------------------------------------------------------------------- */
 
-.lens-cache__row {
+.tally-cache__row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 56px;
   align-items: center;
   gap: 8px;
 }
 
-.lens-cache__row--compaction {
+.tally-cache__row--compaction {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.lens-cache__label {
+.tally-cache__label {
   font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lens-cache__value {
+.tally-cache__value {
   font-family: var(--cl-mono);
   font-size: 12px;
   font-weight: 600;
 }
 
-.lens-cache__meta {
+.tally-cache__meta {
   grid-column: 1 / -1;
   font-size: 11px;
   color: var(--cl-fg-faint);
 }
 
 /* Rows that toggle a diagnostics drawer are real buttons; the base
-   `.lens-cache__row` keeps `display: grid`, so the cell layout survives. */
-.lens-cache__row--interactive {
+   `.tally-cache__row` keeps `display: grid`, so the cell layout survives. */
+.tally-cache__row--interactive {
   width: calc(100% + 12px);
   border: 0;
   padding: 3px 6px;
@@ -1004,16 +1004,16 @@ body {
   cursor: pointer;
 }
 
-.lens-cache__row--interactive:hover {
+.tally-cache__row--interactive:hover {
   background: var(--cl-bg-raised);
 }
 
-.lens-cache__row--interactive[aria-expanded="true"] {
+.tally-cache__row--interactive[aria-expanded="true"] {
   background: var(--cl-accent-soft);
 }
 
 /* Cache diagnostics: per-row explanation of how each figure was measured. */
-.lens-cache-diag {
+.tally-cache-diag {
   padding: 8px 10px;
   border: 1px solid var(--cl-border);
   border-radius: var(--cl-radius-sm);
@@ -1023,7 +1023,7 @@ body {
   gap: 6px;
 }
 
-.lens-cache-diag__title {
+.tally-cache-diag__title {
   margin: 0;
   font-size: 11px;
   font-weight: 600;
@@ -1032,7 +1032,7 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-cache-diag__list {
+.tally-cache-diag__list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1041,7 +1041,7 @@ body {
   gap: 6px;
 }
 
-.lens-cache-diag__item {
+.tally-cache-diag__item {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1049,43 +1049,43 @@ body {
   border-top: 1px solid var(--cl-border);
 }
 
-.lens-cache-diag__item:first-child {
+.tally-cache-diag__item:first-child {
   border-top: 0;
   padding-top: 0;
 }
 
-.lens-cache-diag__headline {
+.tally-cache-diag__headline {
   margin: 0;
   font-family: var(--cl-mono);
   font-size: 11.5px;
   color: var(--cl-fg);
 }
 
-.lens-cache-diag__reasons {
+.tally-cache-diag__reasons {
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 
-.lens-cache-diag__reason {
+.tally-cache-diag__reason {
   display: flex;
   align-items: baseline;
   gap: 6px;
   font-size: 11.5px;
 }
 
-.lens-cache-diag__status {
+.tally-cache-diag__status {
   margin: 0;
   font-size: 11.5px;
   color: var(--cl-fg-muted);
 }
 
-.lens-cache-diag__status--error {
+.tally-cache-diag__status--error {
   color: var(--cl-danger-fg);
 }
 
 /* Exact vs heuristic origin of a figure, paired with its free-form text. */
-.lens-reason-pill {
+.tally-reason-pill {
   display: inline-flex;
   padding: 0 6px;
   border-radius: 999px;
@@ -1095,30 +1095,30 @@ body {
   flex: 0 0 auto;
 }
 
-.lens-reason-pill--exact {
+.tally-reason-pill--exact {
   background: var(--cl-ok-bg);
   color: var(--cl-ok-fg);
 }
 
-.lens-reason-pill--heuristic {
+.tally-reason-pill--heuristic {
   background: var(--cl-warn-bg);
   color: var(--cl-warn-fg);
 }
 
-.lens-reason-text {
+.tally-reason-text {
   color: var(--cl-fg-muted);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 /* Session totals sit at the foot of the cache card as a quiet summary. */
-.lens-session-totals {
+.tally-session-totals {
   border-top: 1px solid var(--cl-border);
   padding-top: 6px;
   margin-top: 2px;
 }
 
-.lens-meter {
+.tally-meter {
   display: block;
   height: 6px;
   border-radius: 999px;
@@ -1126,7 +1126,7 @@ body {
   overflow: hidden;
 }
 
-.lens-meter__fill {
+.tally-meter__fill {
   display: block;
   height: 100%;
   width: 0%;
@@ -1139,18 +1139,18 @@ body {
 /* Controls and settings                                                      */
 /* -------------------------------------------------------------------------- */
 
-.lens-controls {
+.tally-controls {
   gap: 8px;
 }
 
-.lens-controls__row {
+.tally-controls__row {
   display: flex;
   align-items: flex-end;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.lens-controls__field {
+.tally-controls__field {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1158,24 +1158,24 @@ body {
   flex: 1 1 140px;
 }
 
-.lens-controls__label {
+.tally-controls__label {
   font-size: 11px;
   color: var(--cl-fg-muted);
 }
 
-.lens-controls__actions {
+.tally-controls__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.lens-controls__notice {
+.tally-controls__notice {
   margin: 0;
   font-size: 12px;
   color: var(--cl-accent);
 }
 
-.lens-controls__fallback {
+.tally-controls__fallback {
   width: 100%;
   min-height: 92px;
   padding: 8px;
@@ -1189,8 +1189,8 @@ body {
   resize: vertical;
 }
 
-.lens-select,
-.lens-input {
+.tally-select,
+.tally-input {
   width: 100%;
   min-width: 0;
   padding: 5px 8px;
@@ -1202,20 +1202,20 @@ body {
   font-size: 12px;
 }
 
-.lens-select:disabled,
-.lens-input:disabled {
+.tally-select:disabled,
+.tally-input:disabled {
   opacity: 0.55;
 }
 
-.lens-input[aria-invalid="true"] {
+.tally-input[aria-invalid="true"] {
   border-color: var(--cl-danger-fg);
 }
 
-.lens-input--wide {
+.tally-input--wide {
   flex: 1 1 160px;
 }
 
-.lens-button {
+.tally-button {
   border: 1px solid transparent;
   border-radius: 999px;
   padding: 4px 12px;
@@ -1228,30 +1228,30 @@ body {
   white-space: nowrap;
 }
 
-.lens-button--ghost {
+.tally-button--ghost {
   background: transparent;
   border-color: var(--cl-border);
   color: var(--cl-fg);
   font-weight: 500;
 }
 
-.lens-button[aria-pressed="true"] {
+.tally-button[aria-pressed="true"] {
   background: var(--cl-accent-soft);
   border-color: var(--cl-border-strong);
   color: var(--cl-accent);
 }
 
-.lens-button:disabled {
+.tally-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.lens-settings {
+.tally-settings {
   border-top: 1px solid var(--cl-border);
   padding-top: 8px;
 }
 
-.lens-settings__summary {
+.tally-settings__summary {
   cursor: pointer;
   font-size: 12px;
   font-weight: 600;
@@ -1260,14 +1260,14 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-settings__body {
+.tally-settings__body {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding-top: 10px;
 }
 
-.lens-settings__group {
+.tally-settings__group {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1279,24 +1279,24 @@ body {
 
 /* A fieldset stretches its children; keep EN | RU a compact pill instead of a
    full-width bar. */
-.lens-settings__group > .lens-segmented {
+.tally-settings__group > .tally-segmented {
   align-self: flex-start;
 }
 
-.lens-settings__legend {
+.tally-settings__legend {
   padding: 0;
   font-size: 11px;
   color: var(--cl-fg-muted);
 }
 
-.lens-settings__inline {
+.tally-settings__inline {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.lens-settings__warning {
+.tally-settings__warning {
   margin: 0;
   padding: 6px 8px;
   border-left: 3px solid var(--cl-warn-fg);
@@ -1306,19 +1306,19 @@ body {
   font-size: 11.5px;
 }
 
-.lens-settings__error {
+.tally-settings__error {
   margin: 0;
   font-size: 11px;
   color: var(--cl-danger-fg);
 }
 
-.lens-settings__hint {
+.tally-settings__hint {
   margin: 0;
   font-size: 11px;
   color: var(--cl-fg-faint);
 }
 
-.lens-check {
+.tally-check {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1326,11 +1326,11 @@ body {
   cursor: pointer;
 }
 
-.lens-check input {
+.tally-check input {
   accent-color: var(--cl-accent);
 }
 
-.lens-check__text {
+.tally-check__text {
   min-width: 0;
 }
 
@@ -1338,7 +1338,7 @@ body {
 /* Header alert pill                                                          */
 /* -------------------------------------------------------------------------- */
 
-.lens-header__alert {
+.tally-header__alert {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -1350,17 +1350,17 @@ body {
   color: var(--cl-accent);
 }
 
-.lens-header__alert--info {
+.tally-header__alert--info {
   background: var(--cl-accent-soft);
   color: var(--cl-accent);
 }
 
-.lens-header__alert--warn {
+.tally-header__alert--warn {
   background: var(--cl-warn-bg);
   color: var(--cl-warn-fg);
 }
 
-.lens-header__alert--danger {
+.tally-header__alert--danger {
   background: var(--cl-danger-bg);
   color: var(--cl-danger-fg);
 }
@@ -1369,20 +1369,20 @@ body {
 /* Alert strip                                                                */
 /* -------------------------------------------------------------------------- */
 
-.lens-alerts {
+.tally-alerts {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
 }
 
-.lens-alerts__list {
+.tally-alerts__list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.lens-alert {
+.tally-alert {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -1394,37 +1394,37 @@ body {
   background: var(--cl-bg-subtle);
 }
 
-.lens-alert--info {
+.tally-alert--info {
   border-left-color: var(--cl-accent);
   background: var(--cl-accent-soft);
 }
 
-.lens-alert--warn {
+.tally-alert--warn {
   border-left-color: var(--cl-warn-fg);
   background: var(--cl-warn-bg);
 }
 
-.lens-alert--danger {
+.tally-alert--danger {
   border-left-color: var(--cl-danger-fg);
   background: var(--cl-danger-bg);
 }
 
-.lens-alert__title {
+.tally-alert__title {
   grid-column: 1;
   font-size: 12.5px;
   font-weight: 650;
   color: var(--cl-fg);
 }
 
-.lens-alert--warn .lens-alert__title {
+.tally-alert--warn .tally-alert__title {
   color: var(--cl-warn-fg);
 }
 
-.lens-alert--danger .lens-alert__title {
+.tally-alert--danger .tally-alert__title {
   color: var(--cl-danger-fg);
 }
 
-.lens-alert__body {
+.tally-alert__body {
   grid-column: 1;
   font-size: 11.5px;
   color: var(--cl-fg-muted);
@@ -1432,7 +1432,7 @@ body {
   overflow-wrap: anywhere;
 }
 
-.lens-alert__action {
+.tally-alert__action {
   grid-column: 2;
   grid-row: 1 / span 2;
   align-self: center;
@@ -1447,12 +1447,12 @@ body {
   white-space: nowrap;
 }
 
-.lens-alert__action:hover {
+.tally-alert__action:hover {
   background: var(--cl-accent-soft);
 }
 
 @media (max-width: 460px) {
-  .lens-alert__action {
+  .tally-alert__action {
     grid-column: 1 / -1;
     grid-row: auto;
     justify-self: start;
@@ -1463,7 +1463,7 @@ body {
 /* Handoff panel                                                              */
 /* -------------------------------------------------------------------------- */
 
-.lens-handoff {
+.tally-handoff {
   border: 1px solid var(--cl-border);
   border-radius: var(--cl-radius);
   background: var(--cl-bg-subtle);
@@ -1474,21 +1474,21 @@ body {
   min-width: 0;
 }
 
-.lens-handoff__header {
+.tally-handoff__header {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.lens-handoff__title {
+.tally-handoff__title {
   margin: 0;
   flex: 1 1 auto;
   font-size: 13px;
   font-weight: 650;
 }
 
-.lens-handoff__modes {
+.tally-handoff__modes {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -1497,7 +1497,7 @@ body {
   background: var(--cl-bg-raised);
 }
 
-.lens-handoff__mode {
+.tally-handoff__mode {
   border: 0;
   background: transparent;
   color: var(--cl-fg-muted);
@@ -1509,35 +1509,35 @@ body {
   white-space: nowrap;
 }
 
-.lens-handoff__mode[aria-pressed="true"] {
+.tally-handoff__mode[aria-pressed="true"] {
   background: var(--cl-accent-soft);
   color: var(--cl-accent);
   font-weight: 650;
 }
 
-.lens-handoff__mode:disabled {
+.tally-handoff__mode:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.lens-handoff__mode:hover:not(:disabled) {
+.tally-handoff__mode:hover:not(:disabled) {
   background: var(--cl-bg-raised);
 }
 
-.lens-handoff__status {
+.tally-handoff__status {
   margin: 0;
   font-size: 11.5px;
   color: var(--cl-fg-muted);
 }
 
-.lens-handoff__badges {
+.tally-handoff__badges {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
 }
 
-.lens-handoff__badge {
+.tally-handoff__badge {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
@@ -1549,17 +1549,17 @@ body {
   white-space: nowrap;
 }
 
-.lens-handoff__badge--redacted {
+.tally-handoff__badge--redacted {
   background: var(--cl-warn-bg);
   color: var(--cl-warn-fg);
 }
 
-.lens-handoff__meta {
+.tally-handoff__meta {
   font-size: 11px;
   color: var(--cl-fg-faint);
 }
 
-.lens-handoff__preview {
+.tally-handoff__preview {
   width: 100%;
   min-height: 160px;
   padding: 8px;
@@ -1575,21 +1575,21 @@ body {
   overflow: auto;
 }
 
-.lens-handoff__actions {
+.tally-handoff__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
-.lens-handoff__hint {
+.tally-handoff__hint {
   margin: 0;
   flex: 1 1 100%;
   font-size: 11px;
   color: var(--cl-fg-muted);
 }
 
-.lens-handoff__hint--warn {
+.tally-handoff__hint--warn {
   color: var(--cl-danger-fg);
 }
 
@@ -1597,7 +1597,7 @@ body {
 /* What-If panel                                                              */
 /* -------------------------------------------------------------------------- */
 
-.lens-whatif {
+.tally-whatif {
   border: 1px solid var(--cl-border);
   border-radius: var(--cl-radius);
   background: var(--cl-bg-subtle);
@@ -1608,21 +1608,21 @@ body {
   min-width: 0;
 }
 
-.lens-whatif__header {
+.tally-whatif__header {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.lens-whatif__title {
+.tally-whatif__title {
   margin: 0;
   flex: 1 1 auto;
   font-size: 13px;
   font-weight: 650;
 }
 
-.lens-whatif__savings {
+.tally-whatif__savings {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -1633,59 +1633,59 @@ body {
   background: var(--cl-bg);
 }
 
-.lens-whatif__savings-value {
+.tally-whatif__savings-value {
   font-family: var(--cl-mono);
   font-size: 13px;
   font-weight: 700;
   color: var(--cl-fg);
 }
 
-.lens-whatif__savings-value--save {
+.tally-whatif__savings-value--save {
   color: var(--cl-ok-fg);
 }
 
-.lens-whatif__savings-value--cost {
+.tally-whatif__savings-value--cost {
   color: var(--cl-danger-fg);
 }
 
-.lens-whatif__projected,
-.lens-whatif__changes {
+.tally-whatif__projected,
+.tally-whatif__changes {
   font-family: var(--cl-mono);
   font-size: 11px;
   color: var(--cl-fg-muted);
 }
 
-.lens-whatif__disclaimer {
+.tally-whatif__disclaimer {
   margin: 0;
   font-size: 11px;
   color: var(--cl-fg-faint);
   font-style: italic;
 }
 
-.lens-whatif__status {
+.tally-whatif__status {
   margin: 0;
   font-size: 11.5px;
   color: var(--cl-fg-muted);
 }
 
-.lens-whatif__body {
+.tally-whatif__body {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.lens-whatif__section {
+.tally-whatif__section {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.lens-whatif__section + .lens-whatif__section {
+.tally-whatif__section + .tally-whatif__section {
   border-top: 1px solid var(--cl-border);
   padding-top: 8px;
 }
 
-.lens-whatif__section-title {
+.tally-whatif__section-title {
   margin: 0;
   font-size: 11px;
   font-weight: 600;
@@ -1694,13 +1694,13 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.lens-whatif__empty {
+.tally-whatif__empty {
   margin: 0;
   font-size: 11px;
   color: var(--cl-fg-faint);
 }
 
-.lens-whatif__row {
+.tally-whatif__row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto auto auto;
   align-items: center;
@@ -1709,11 +1709,11 @@ body {
   padding: 2px 0;
 }
 
-.lens-whatif__row--dimmed {
+.tally-whatif__row--dimmed {
   opacity: 0.6;
 }
 
-.lens-whatif__row > label {
+.tally-whatif__row > label {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1721,18 +1721,18 @@ body {
   cursor: pointer;
 }
 
-.lens-whatif__row--dimmed > label {
+.tally-whatif__row--dimmed > label {
   cursor: default;
 }
 
-.lens-whatif__name {
+.tally-whatif__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lens-whatif__meta {
+.tally-whatif__meta {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1741,14 +1741,14 @@ body {
   color: var(--cl-fg-faint);
 }
 
-.lens-whatif__tokens {
+.tally-whatif__tokens {
   font-family: var(--cl-mono);
   font-size: 11.5px;
   color: var(--cl-fg-muted);
   white-space: nowrap;
 }
 
-.lens-whatif__mode {
+.tally-whatif__mode {
   border: 1px solid var(--cl-border);
   border-radius: 999px;
   padding: 1px 7px;
@@ -1760,25 +1760,25 @@ body {
   white-space: nowrap;
 }
 
-.lens-whatif__mode[aria-pressed="true"] {
+.tally-whatif__mode[aria-pressed="true"] {
   background: var(--cl-accent-soft);
   color: var(--cl-accent);
   font-weight: 650;
 }
 
-.lens-whatif__mode:disabled {
+.tally-whatif__mode:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.lens-whatif__hint {
+.tally-whatif__hint {
   grid-column: 1 / -1;
   font-size: 10.5px;
   color: var(--cl-fg-faint);
 }
 
 @media (max-width: 460px) {
-  .lens-whatif__row {
+  .tally-whatif__row {
     grid-template-columns: minmax(0, 1fr) auto auto;
     row-gap: 4px;
   }
@@ -1788,31 +1788,31 @@ body {
 /* Alerts settings grid                                                       */
 /* -------------------------------------------------------------------------- */
 
-.lens-settings__alerts-grid {
+.tally-settings__alerts-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 6px 8px;
 }
 
-.lens-settings__alert-field {
+.tally-settings__alert-field {
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
 }
 
-.lens-settings__alert-label {
+.tally-settings__alert-label {
   font-size: 11px;
   color: var(--cl-fg-muted);
 }
 
-.lens-settings__alert-field .lens-input {
+.tally-settings__alert-field .tally-input {
   min-width: 0;
   width: 100%;
 }
 
 @media (max-width: 460px) {
-  .lens-settings__alerts-grid {
+  .tally-settings__alerts-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1821,7 +1821,7 @@ body {
 /* Footer                                                                     */
 /* -------------------------------------------------------------------------- */
 
-.lens__footer {
+.tally__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1829,12 +1829,12 @@ body {
   gap: 8px;
 }
 
-.lens-footer__text {
+.tally-footer__text {
   font-size: 11px;
   color: var(--cl-fg-faint);
 }
 
-.lens-footer__diag {
+.tally-footer__diag {
   border: 1px solid var(--cl-border);
   border-radius: 999px;
   padding: 0 8px;
@@ -1847,13 +1847,13 @@ body {
   line-height: 1.6;
 }
 
-.lens-footer__diag:hover {
+.tally-footer__diag:hover {
   color: var(--cl-accent);
   border-color: var(--cl-border-strong);
   background: var(--cl-accent-soft);
 }
 
-.lens-footer__diag:disabled {
+.tally-footer__diag:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -1862,20 +1862,20 @@ body {
 /* Freeze: inline / low height                                                */
 /* -------------------------------------------------------------------------- */
 
-:root[data-surface="inline"] .lens-alerts,
-:root[data-surface="inline"] .lens-handoff,
-:root[data-surface="inline"] .lens-whatif,
-:root[data-surface="inline"] .lens-header__alert,
-:root[data-surface="inline"] .lens-footer__diag {
+:root[data-surface="inline"] .tally-alerts,
+:root[data-surface="inline"] .tally-handoff,
+:root[data-surface="inline"] .tally-whatif,
+:root[data-surface="inline"] .tally-header__alert,
+:root[data-surface="inline"] .tally-footer__diag {
   display: none;
 }
 
 @media (max-height: 380px) {
-  .lens-alerts,
-  .lens-handoff,
-  .lens-whatif,
-  .lens-header__alert,
-  .lens-footer__diag {
+  .tally-alerts,
+  .tally-handoff,
+  .tally-whatif,
+  .tally-header__alert,
+  .tally-footer__diag {
     display: none;
   }
 }

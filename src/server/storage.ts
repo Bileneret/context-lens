@@ -2,7 +2,7 @@
  * Persistent settings in `${PLUGIN_DATA}/settings.json`.
  *
  * Reads are deliberately forgiving: a missing directory, a missing file, or
- * malformed JSON fall back to {@link DEFAULT_LENS_SETTINGS} instead of failing
+ * malformed JSON fall back to {@link DEFAULT_TALLY_SETTINGS} instead of failing
  * the MCP server. A syntactically valid file is salvaged field by field, so one
  * corrupt entry never discards the rest. Before overwriting a file that had to
  * be salvaged, `saveSettings` keeps a best-effort `settings.json.bak` copy of
@@ -14,11 +14,11 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import path from "node:path";
 import {
   DEFAULT_ALERT_SETTINGS,
-  DEFAULT_LENS_SETTINGS,
+  DEFAULT_TALLY_SETTINGS,
   type AlertSettings,
   type Language,
-  type LensSettings,
-  type LensSettingsPatch,
+  type TallySettings,
+  type TallySettingsPatch,
   type SurfaceSettings,
 } from "../shared/types.ts";
 
@@ -135,19 +135,19 @@ function cloneAlerts(alerts: AlertSettings): AlertSettings {
 }
 
 /** Independent copy of the defaults (never hand out the frozen singleton). */
-function cloneDefaults(): LensSettings {
+function cloneDefaults(): TallySettings {
   return {
-    language: DEFAULT_LENS_SETTINGS.language,
-    surfaces: { ...DEFAULT_LENS_SETTINGS.surfaces },
-    windowLimitOverrides: { ...DEFAULT_LENS_SETTINGS.windowLimitOverrides },
-    modelWindowOverrides: { ...DEFAULT_LENS_SETTINGS.modelWindowOverrides },
-    eagerMcpServers: [...DEFAULT_LENS_SETTINGS.eagerMcpServers],
-    pinnedConversationId: DEFAULT_LENS_SETTINGS.pinnedConversationId,
+    language: DEFAULT_TALLY_SETTINGS.language,
+    surfaces: { ...DEFAULT_TALLY_SETTINGS.surfaces },
+    windowLimitOverrides: { ...DEFAULT_TALLY_SETTINGS.windowLimitOverrides },
+    modelWindowOverrides: { ...DEFAULT_TALLY_SETTINGS.modelWindowOverrides },
+    eagerMcpServers: [...DEFAULT_TALLY_SETTINGS.eagerMcpServers],
+    pinnedConversationId: DEFAULT_TALLY_SETTINGS.pinnedConversationId,
     alerts: cloneAlerts(DEFAULT_ALERT_SETTINGS),
   };
 }
 
-function cloneSettings(settings: LensSettings): LensSettings {
+function cloneSettings(settings: TallySettings): TallySettings {
   return {
     language: settings.language,
     surfaces: { ...settings.surfaces },
@@ -160,7 +160,7 @@ function cloneSettings(settings: LensSettings): LensSettings {
 }
 
 type LoadedSettings = {
-  settings: LensSettings;
+  settings: TallySettings;
   /** Original file contents (BOM included), or `null` when nothing was read. */
   rawText: string | null;
   /** `true` when any field had to be repaired or the JSON was unreadable. */
@@ -215,9 +215,9 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
   }
 
   const surfaces: SurfaceSettings = {
-    auxPane: DEFAULT_LENS_SETTINGS.surfaces.auxPane,
-    global: DEFAULT_LENS_SETTINGS.surfaces.global,
-    inline: DEFAULT_LENS_SETTINGS.surfaces.inline,
+    auxPane: DEFAULT_TALLY_SETTINGS.surfaces.auxPane,
+    global: DEFAULT_TALLY_SETTINGS.surfaces.global,
+    inline: DEFAULT_TALLY_SETTINGS.surfaces.inline,
   };
   if (parsed.surfaces !== undefined) {
     if (isPlainObject(parsed.surfaces)) {
@@ -298,7 +298,7 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
  *
  * @param dataDir `${PLUGIN_DATA}` or `null` when the host did not pass it.
  */
-export function loadSettings(dataDir: string | null): LensSettings {
+export function loadSettings(dataDir: string | null): TallySettings {
   return loadSettingsWithStatus(dataDir).settings;
 }
 
@@ -371,7 +371,7 @@ function mergeAlerts(
   };
 }
 
-function mergeSettings(current: LensSettings, patch: LensSettingsPatch): LensSettings {
+function mergeSettings(current: TallySettings, patch: TallySettingsPatch): TallySettings {
   const language =
     patch.language === "en" || patch.language === "ru" ? patch.language : current.language;
 
@@ -419,7 +419,7 @@ function mergeSettings(current: LensSettings, patch: LensSettingsPatch): LensSet
 }
 
 /** Creates `dataDir` if needed and replaces `settings.json` atomically. */
-function writeSettings(dataDir: string, settings: LensSettings): void {
+function writeSettings(dataDir: string, settings: TallySettings): void {
   mkdirSync(dataDir, { recursive: true });
 
   const target = settingsPath(dataDir);
@@ -456,8 +456,8 @@ function writeSettings(dataDir: string, settings: LensSettings): void {
  */
 export function saveSettings(
   dataDir: string | null,
-  patch: LensSettingsPatch,
-): LensSettings {
+  patch: TallySettingsPatch,
+): TallySettings {
   const loaded = loadSettingsWithStatus(dataDir);
   const merged = mergeSettings(loaded.settings, patch);
   if (dataDir) {
@@ -477,6 +477,6 @@ export function saveSettings(
 }
 
 /** Deep copy helper for callers that want to hand settings across boundaries. */
-export function copySettings(settings: LensSettings): LensSettings {
+export function copySettings(settings: TallySettings): TallySettings {
   return cloneSettings(settings);
 }

@@ -76,7 +76,7 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
   /** Toggle button for the mode group. */
   function toggleButton(label: string, pressed: boolean): HTMLButtonElement {
     return el("button", {
-      className: "lens-handoff__mode",
+      className: "tally-handoff__mode",
       text: label,
       attrs: { type: "button", "aria-pressed": pressed ? "true" : "false" },
     });
@@ -85,7 +85,7 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
   /** Action button, hidden until its render branch enables it. */
   function actionButton(label: string): HTMLButtonElement {
     const button = el("button", {
-      className: "lens-button",
+      className: "tally-button",
       text: label,
       attrs: { type: "button" },
     });
@@ -94,45 +94,45 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
   }
 
   const title = el("h3", {
-    className: "lens-handoff__title",
+    className: "tally-handoff__title",
     text: t("en", "handoff.title"),
-    attrs: { id: "lens-handoff-title" },
+    attrs: { id: "tally-handoff-title" },
   });
   const standardButton = toggleButton(t("en", "handoff.mode.standard"), true);
   const structuralButton = toggleButton(t("en", "handoff.mode.structural"), false);
   const modes = el("div", {
-    className: "lens-handoff__modes",
+    className: "tally-handoff__modes",
     attrs: { role: "group", "aria-label": t("en", "handoff.modeLabel") },
     children: [standardButton, structuralButton],
   });
   const closeButton = el("button", {
-    className: "lens-button lens-button--ghost",
+    className: "tally-button tally-button--ghost",
     text: t("en", "handoff.close"),
     attrs: { type: "button" },
   });
   const header = el("div", {
-    className: "lens-handoff__header",
+    className: "tally-handoff__header",
     children: [title, modes, closeButton],
   });
 
   const status = el("p", {
-    className: "lens-handoff__status",
+    className: "tally-handoff__status",
     attrs: { role: "status", "aria-live": "polite" },
   });
   setHidden(status, true);
 
-  const tokensBadge = el("span", { className: "lens-handoff__badge" });
+  const tokensBadge = el("span", { className: "tally-handoff__badge" });
   const zeroLlmBadge = el("span", {
-    className: "lens-handoff__badge",
+    className: "tally-handoff__badge",
     text: t("en", "handoff.zeroLlmBadge"),
   });
   const redactedBadge = el("span", {
-    className: "lens-handoff__badge lens-handoff__badge--redacted",
+    className: "tally-handoff__badge tally-handoff__badge--redacted",
   });
   setHidden(redactedBadge, true);
-  const meta = el("span", { className: "lens-handoff__meta" });
+  const meta = el("span", { className: "tally-handoff__meta" });
   const badges = el("div", {
-    className: "lens-handoff__badges",
+    className: "tally-handoff__badges",
     children: [tokensBadge, zeroLlmBadge, redactedBadge, meta],
   });
   setHidden(badges, true);
@@ -140,7 +140,7 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
   // The preview survives every state change: recreating it would drop the
   // user's selection and scroll position inside a long handoff.
   const preview = el("textarea", {
-    className: "lens-handoff__preview",
+    className: "tally-handoff__preview",
     attrs: {
       readonly: true,
       rows: 12,
@@ -153,16 +153,16 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
   const copyButton = actionButton(t("en", "handoff.copy"));
   const newChatButton = actionButton(t("en", "handoff.startNewChat"));
   const askAiButton = actionButton(t("en", "handoff.askAiSummary"));
-  const hint = el("p", { className: "lens-handoff__hint" });
+  const hint = el("p", { className: "tally-handoff__hint" });
   setHidden(hint, true);
   const actions = el("div", {
-    className: "lens-handoff__actions",
+    className: "tally-handoff__actions",
     children: [copyButton, newChatButton, askAiButton, hint],
   });
 
   const element = el("section", {
-    className: "lens-handoff",
-    attrs: { "aria-labelledby": "lens-handoff-title" },
+    className: "tally-handoff",
+    attrs: { "aria-labelledby": "tally-handoff-title" },
     children: [header, status, badges, preview, actions],
   });
   setHidden(element, true);
@@ -272,18 +272,18 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
         hint,
         t(locale, "handoff.aiHintHighFill", { percent: formatPercent(fraction) }),
       );
-      hint.classList.add("lens-handoff__hint--warn");
+      hint.classList.add("tally-handoff__hint--warn");
       setHidden(hint, false);
     } else if (canSend && fraction !== null && fraction >= HINT_RECOMMENDED) {
       setText(
         hint,
         t(locale, "handoff.aiHintRecommended", { percent: formatPercent(fraction) }),
       );
-      hint.classList.remove("lens-handoff__hint--warn");
+      hint.classList.remove("tally-handoff__hint--warn");
       setHidden(hint, false);
     } else {
       setText(hint, "");
-      hint.classList.remove("lens-handoff__hint--warn");
+      hint.classList.remove("tally-handoff__hint--warn");
       setHidden(hint, true);
     }
   }

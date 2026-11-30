@@ -2,7 +2,7 @@
  * Controls: conversation selector, Pin, manual actions and the settings drawer.
  *
  * Everything here is a thin view over callback props — the polling loop, the
- * clipboard fallback and the `save_lens_settings` round-trips live in
+ * clipboard fallback and the `save_view_settings` round-trips live in
  * `main.ts`, so this module stays about markup, labels and input validation.
  *
  * The settings drawer persists on change (Antigravity never sends
@@ -13,9 +13,9 @@
 
 import {
   DEFAULT_ALERT_SETTINGS,
-  type ContextLensPayload,
+  type ContextTallyPayload,
   type Language,
-  type LensSettingsPatch,
+  type TallySettingsPatch,
   type SurfaceSettings,
 } from "../../shared/types.ts";
 import { DASH, t } from "../i18n.ts";
@@ -48,7 +48,7 @@ export type ControlsBarOptions = {
   onTogglePause: () => void;
   onCopy: () => void;
   onAttach: () => void;
-  onSaveSettings: (patch: LensSettingsPatch) => void;
+  onSaveSettings: (patch: TallySettingsPatch) => void;
   /** Toggles the Handoff panel. */
   onToggleHandoff?: () => void;
   /** Toggles the What-If optimizer panel. */
@@ -57,7 +57,7 @@ export type ControlsBarOptions = {
 
 export type ControlsBar = {
   element: HTMLElement;
-  update(payload: ContextLensPayload, locale: Language, view: ControlsBarView): void;
+  update(payload: ContextTallyPayload, locale: Language, view: ControlsBarView): void;
   /** Shows (or clears with `null`) the transient status line. */
   showNotice(text: string | null): void;
   /** Shows a readonly textarea with the report for manual copying. */
@@ -90,7 +90,7 @@ export function parseEagerServers(value: string): string[] {
 
 function createButton(label: string, extraClass = ""): HTMLButtonElement {
   return el("button", {
-    className: `lens-button${extraClass ? ` ${extraClass}` : ""}`,
+    className: `tally-button${extraClass ? ` ${extraClass}` : ""}`,
     text: label,
     attrs: { type: "button" },
   });
@@ -112,23 +112,23 @@ function readIntegerField(value: string): number | null {
 export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   /* ---------------------------------------------------------------- actions */
 
-  const select = el("select", { className: "lens-select" });
+  const select = el("select", { className: "tally-select" });
   select.addEventListener("change", () => {
     // "" is the explicit auto-follow option: `null` drops the manual pick so
     // the next poll follows the latest chat again.
     options.onSelectConversation(select.value.length > 0 ? select.value : null);
   });
 
-  const pinButton = createButton("", "lens-button--ghost");
+  const pinButton = createButton("", "tally-button--ghost");
   pinButton.addEventListener("click", () => options.onTogglePin());
 
   const refreshButton = createButton("");
   refreshButton.addEventListener("click", () => options.onRefresh());
 
-  const pauseButton = createButton("", "lens-button--ghost");
+  const pauseButton = createButton("", "tally-button--ghost");
   pauseButton.addEventListener("click", () => options.onTogglePause());
 
-  const copyButton = createButton("", "lens-button--ghost");
+  const copyButton = createButton("", "tally-button--ghost");
   copyButton.addEventListener("click", () => options.onCopy());
 
   const attachButton = createButton("");
@@ -137,31 +137,31 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   // Panel toggles are wired once here (not in `update()`) so a re-render never
   // stacks duplicate listeners; only their labels and pressed state move.
-  const handoffButton = createButton("", "lens-button--ghost");
+  const handoffButton = createButton("", "tally-button--ghost");
   handoffButton.addEventListener("click", () => options.onToggleHandoff?.());
 
-  const whatIfButton = createButton("", "lens-button--ghost");
+  const whatIfButton = createButton("", "tally-button--ghost");
   whatIfButton.addEventListener("click", () => options.onToggleWhatIf?.());
 
   const notice = el("p", {
-    className: "lens-controls__notice",
+    className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
   });
   setHidden(notice, true);
 
   const fallback = el("textarea", {
-    className: "lens-controls__fallback",
+    className: "tally-controls__fallback",
     attrs: { readonly: true, rows: 6, "aria-label": "Context report" },
   });
   setHidden(fallback, true);
 
-  const conversationLabel = el("span", { className: "lens-controls__label" });
+  const conversationLabel = el("span", { className: "tally-controls__label" });
   const controlsRow = el("div", {
-    className: "lens-controls__row",
+    className: "tally-controls__row",
     children: [
       // The span inside the `<label>` names the native select.
       el("label", {
-        className: "lens-controls__field",
+        className: "tally-controls__field",
         children: [conversationLabel, select],
       }),
       pinButton,
@@ -169,32 +169,32 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   });
 
   const actionsRow = el("div", {
-    className: "lens-controls__actions",
+    className: "tally-controls__actions",
     children: [refreshButton, pauseButton, copyButton, attachButton, handoffButton, whatIfButton],
   });
 
   /* --------------------------------------------------------------- settings */
 
   const languageEn = el("button", {
-    className: "lens-segmented__button",
+    className: "tally-segmented__button",
     text: "EN",
     attrs: { type: "button", "aria-pressed": "true" },
   });
   const languageRu = el("button", {
-    className: "lens-segmented__button",
+    className: "tally-segmented__button",
     text: "RU",
     attrs: { type: "button", "aria-pressed": "false" },
   });
   languageEn.addEventListener("click", () => options.onSaveSettings({ language: "en" }));
   languageRu.addEventListener("click", () => options.onSaveSettings({ language: "ru" }));
 
-  const languageLegend = el("legend", { className: "lens-settings__legend" });
+  const languageLegend = el("legend", { className: "tally-settings__legend" });
   const languageGroup = el("fieldset", {
-    className: "lens-settings__group",
+    className: "tally-settings__group",
     children: [
       languageLegend,
       el("div", {
-        className: "lens-segmented lens-segmented--compact",
+        className: "tally-segmented tally-segmented--compact",
         attrs: { role: "group" },
         children: [languageEn, languageRu],
       }),
@@ -212,21 +212,21 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     input.addEventListener("change", () => {
       options.onSaveSettings({ surfaces: { [key]: input.checked } });
     });
-    const text = el("span", { className: "lens-check__text" });
+    const text = el("span", { className: "tally-check__text" });
     surfaceInputs.set(key, input);
     surfaceLabels.set(key, text);
     surfaceItems.push(
-      el("label", { className: "lens-check", children: [input, text] }),
+      el("label", { className: "tally-check", children: [input, text] }),
     );
   }
 
-  const surfacesLegend = el("legend", { className: "lens-settings__legend" });
+  const surfacesLegend = el("legend", { className: "tally-settings__legend" });
   const surfacesGroup = el("fieldset", {
-    className: "lens-settings__group",
+    className: "tally-settings__group",
     children: [surfacesLegend, ...surfaceItems],
   });
 
-  const restartWarning = el("p", { className: "lens-settings__warning" });
+  const restartWarning = el("p", { className: "tally-settings__warning" });
   setHidden(restartWarning, true);
 
   /* Limit fields ---------------------------------------------------------- */
@@ -242,15 +242,15 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   function createLimitField(onValue: (value: number | null) => void): LimitField {
     const input = el("input", {
-      className: "lens-input",
+      className: "tally-input",
       attrs: { type: "number", min: "1", step: "1000", inputmode: "numeric" },
     });
     const apply = createButton("");
-    const clear = createButton("", "lens-button--ghost");
-    const error = el("p", { className: "lens-settings__error" });
+    const clear = createButton("", "tally-button--ghost");
+    const error = el("p", { className: "tally-settings__error" });
     setHidden(error, true);
 
-    const legend = el("legend", { className: "lens-settings__legend" });
+    const legend = el("legend", { className: "tally-settings__legend" });
 
     apply.addEventListener("click", () => {
       const value = readPositiveInteger(input.value);
@@ -271,11 +271,11 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     });
 
     const group = el("fieldset", {
-      className: "lens-settings__group",
+      className: "tally-settings__group",
       children: [
         legend,
         el("div", {
-          className: "lens-settings__inline",
+          className: "tally-settings__inline",
           children: [input, apply, clear],
         }),
         error,
@@ -302,7 +302,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   /* Eager servers --------------------------------------------------------- */
 
   const eagerInput = el("input", {
-    className: "lens-input lens-input--wide",
+    className: "tally-input tally-input--wide",
     attrs: { type: "text", spellcheck: "false", autocomplete: "off" },
   });
   const eagerApply = createButton("");
@@ -310,14 +310,14 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     options.onSaveSettings({ eagerMcpServers: parseEagerServers(eagerInput.value) });
   });
 
-  const eagerLegend = el("legend", { className: "lens-settings__legend" });
-  const eagerHint = el("p", { className: "lens-settings__hint" });
+  const eagerLegend = el("legend", { className: "tally-settings__legend" });
+  const eagerHint = el("p", { className: "tally-settings__hint" });
   const eagerGroup = el("fieldset", {
-    className: "lens-settings__group",
+    className: "tally-settings__group",
     children: [
       eagerLegend,
       el("div", {
-        className: "lens-settings__inline",
+        className: "tally-settings__inline",
         children: [eagerInput, eagerApply],
       }),
       eagerHint,
@@ -328,16 +328,16 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   // Every node is declared up front so `update()` can relabel it on a locale
   // switch without rebuilding the drawer (and losing focus or an open dropdown).
-  const alertsLegend = el("legend", { className: "lens-settings__legend" });
+  const alertsLegend = el("legend", { className: "tally-settings__legend" });
 
   const alertsEnabledInput = el("input", { attrs: { type: "checkbox" } });
-  const alertsEnabledText = el("span", { className: "lens-check__text" });
+  const alertsEnabledText = el("span", { className: "tally-check__text" });
   alertsEnabledInput.addEventListener("change", () => {
     options.onSaveSettings({ alerts: { enabled: alertsEnabledInput.checked } });
   });
 
   const alertsTier200kInput = el("input", { attrs: { type: "checkbox" } });
-  const alertsTier200kText = el("span", { className: "lens-check__text" });
+  const alertsTier200kText = el("span", { className: "tally-check__text" });
   alertsTier200kInput.addEventListener("change", () => {
     options.onSaveSettings({ alerts: { tier200kWarn: alertsTier200kInput.checked } });
   });
@@ -347,12 +347,12 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     attrs: Record<string, string>,
   ): { label: HTMLElement; input: HTMLInputElement; text: HTMLElement } {
     const input = el("input", {
-      className: "lens-input",
+      className: "tally-input",
       attrs: { type: "number", inputmode: "numeric", ...attrs },
     });
-    const text = el("span", { className: "lens-settings__alert-label" });
+    const text = el("span", { className: "tally-settings__alert-label" });
     const label = el("label", {
-      className: "lens-settings__alert-field",
+      className: "tally-settings__alert-field",
       children: [text, input],
     });
     return { label, input, text };
@@ -364,7 +364,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const alertsFields = [alertsCompaction, alertsHeavyStep, alertsBrokenCache];
 
   const alertsApply = createButton("");
-  const alertsError = el("p", { className: "lens-settings__error" });
+  const alertsError = el("p", { className: "tally-settings__error" });
   setHidden(alertsError, true);
 
   alertsApply.addEventListener("click", () => {
@@ -421,33 +421,33 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   });
 
   const alertsGroup = el("fieldset", {
-    className: "lens-settings__group",
+    className: "tally-settings__group",
     children: [
       alertsLegend,
       el("label", {
-        className: "lens-check",
+        className: "tally-check",
         children: [alertsEnabledInput, alertsEnabledText],
       }),
       el("label", {
-        className: "lens-check",
+        className: "tally-check",
         children: [alertsTier200kInput, alertsTier200kText],
       }),
       el("div", {
-        className: "lens-settings__alerts-grid",
+        className: "tally-settings__alerts-grid",
         children: alertsFields.map((field) => field.label),
       }),
-      el("div", { className: "lens-settings__inline", children: [alertsApply] }),
+      el("div", { className: "tally-settings__inline", children: [alertsApply] }),
       alertsError,
     ],
   });
 
-  const settingsSummary = el("summary", { className: "lens-settings__summary" });
+  const settingsSummary = el("summary", { className: "tally-settings__summary" });
   const settings = el("details", {
-    className: "lens-settings",
+    className: "tally-settings",
     children: [
       settingsSummary,
       el("div", {
-        className: "lens-settings__body",
+        className: "tally-settings__body",
         children: [
           languageGroup,
           surfacesGroup,
@@ -462,7 +462,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   });
 
   const element = el("section", {
-    className: "lens-card lens-controls",
+    className: "tally-card tally-controls",
     children: [controlsRow, actionsRow, notice, fallback, settings],
   });
 
@@ -479,7 +479,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   }
 
   function updateSelect(
-    payload: ContextLensPayload,
+    payload: ContextTallyPayload,
     locale: Language,
     autoFollow: boolean,
   ): void {
@@ -548,7 +548,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   }
 
   function update(
-    payload: ContextLensPayload,
+    payload: ContextTallyPayload,
     locale: Language,
     view: ControlsBarView,
   ): void {

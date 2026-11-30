@@ -45,7 +45,7 @@ type SavingsView = ReturnType<typeof computeWhatIfSavings>;
 type PluginItem = WhatIfCatalogPayload["plugins"][number];
 type SkillItem = WhatIfCatalogPayload["skills"][number];
 
-const TITLE_ID = "lens-whatif-title";
+const TITLE_ID = "tally-whatif-title";
 
 /** `true` when the catalog has nothing the user could toggle. */
 function isCatalogEmpty(catalog: WhatIfCatalogPayload): boolean {
@@ -62,43 +62,43 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
 
   function createButton(label: string, ghost: boolean): HTMLButtonElement {
     return el("button", {
-      className: ghost ? "lens-button lens-button--ghost" : "lens-button",
+      className: ghost ? "tally-button tally-button--ghost" : "tally-button",
       text: label,
       attrs: { type: "button" },
     });
   }
 
   const title = el("h3", {
-    className: "lens-whatif__title", text: t("en", "whatif.title"), attrs: { id: TITLE_ID },
+    className: "tally-whatif__title", text: t("en", "whatif.title"), attrs: { id: TITLE_ID },
   });
   const resetButton = createButton(t("en", "whatif.reset"), true);
   const closeButton = createButton(t("en", "whatif.close"), true);
   const header = el("div", {
-    className: "lens-whatif__header", children: [title, resetButton, closeButton],
+    className: "tally-whatif__header", children: [title, resetButton, closeButton],
   });
 
-  const savingsValue = el("strong", { className: "lens-whatif__savings-value" });
-  const projected = el("span", { className: "lens-whatif__projected" });
-  const changes = el("span", { className: "lens-whatif__changes" });
+  const savingsValue = el("strong", { className: "tally-whatif__savings-value" });
+  const projected = el("span", { className: "tally-whatif__projected" });
+  const changes = el("span", { className: "tally-whatif__changes" });
   const disclaimer = el("p", {
-    className: "lens-whatif__disclaimer", text: t("en", "whatif.disclaimer"),
+    className: "tally-whatif__disclaimer", text: t("en", "whatif.disclaimer"),
   });
   // The disclaimer stays outside the live region: it never changes, so
   // re-announcing it on every toggle would only add noise.
   const savingsBanner = el("div", {
-    className: "lens-whatif__savings",
+    className: "tally-whatif__savings",
     attrs: { role: "status", "aria-live": "polite" },
     children: [savingsValue, projected, changes],
   });
 
   const statusLine = el("p", {
-    className: "lens-whatif__status", attrs: { role: "status" },
+    className: "tally-whatif__status", attrs: { role: "status" },
   });
   setHidden(statusLine, true);
 
-  const body = el("div", { className: "lens-whatif__body" });
+  const body = el("div", { className: "tally-whatif__body" });
   const element = el("section", {
-    className: "lens-whatif",
+    className: "tally-whatif",
     attrs: { "aria-labelledby": TITLE_ID },
     children: [header, savingsBanner, disclaimer, statusLine, body],
   });
@@ -125,11 +125,11 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
   /** Appends a whole section, or its "nothing here" note when it has no rows. */
   function appendSection(titleText: string, rows: HTMLElement[]): void {
     const section = el("div", {
-      className: "lens-whatif__section",
-      children: [el("h4", { className: "lens-whatif__section-title", text: titleText })],
+      className: "tally-whatif__section",
+      children: [el("h4", { className: "tally-whatif__section-title", text: titleText })],
     });
     if (rows.length === 0) {
-      section.append(el("p", { className: "lens-whatif__empty", text: t(locale, "whatif.sectionEmpty") }));
+      section.append(el("p", { className: "tally-whatif__empty", text: t(locale, "whatif.sectionEmpty") }));
     } else {
       for (const row of rows) section.append(row);
     }
@@ -144,18 +144,18 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     input.checked = checked;
     input.disabled = disabled;
     input.addEventListener("change", () => onToggle(input.checked));
-    return el("label", { children: [input, el("span", { className: "lens-whatif__name", text: name })] });
+    return el("label", { children: [input, el("span", { className: "tally-whatif__name", text: name })] });
   }
 
   function tokenSpan(tokens: number): HTMLElement {
-    return el("span", { className: "lens-whatif__tokens", text: formatTokens(tokens) });
+    return el("span", { className: "tally-whatif__tokens", text: formatTokens(tokens) });
   }
 
   /* ------------------------------------------------------------------- rows */
 
   function createPluginRow(plugin: PluginItem): HTMLElement {
     return el("div", {
-      className: "lens-whatif__row",
+      className: "tally-whatif__row",
       children: [
         createNameField(plugin.name, !sim.disabledPlugins.has(plugin.name), false, (checked) => {
           if (checked) sim.disabledPlugins.delete(plugin.name);
@@ -163,7 +163,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
           render();
         }),
         el("span", {
-          className: "lens-whatif__meta",
+          className: "tally-whatif__meta",
           text: t(locale, "whatif.pluginSummary", {
             skills: plugin.skillNames.length, servers: plugin.mcpServerNames.length,
           }),
@@ -185,7 +185,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     const targetLabel = t(locale, target === "eager" ? "whatif.modeEager" : "whatif.modeLazy");
 
     const modeButton = el("button", {
-      className: "lens-whatif__mode",
+      className: "tally-whatif__mode",
       text: t(locale, mode === "eager" ? "whatif.modeEager" : "whatif.modeLazy"),
       attrs: {
         type: "button",
@@ -208,7 +208,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     });
 
     const row = el("div", {
-      className: parentDisabled ? "lens-whatif__row lens-whatif__row--dimmed" : "lens-whatif__row",
+      className: parentDisabled ? "tally-whatif__row tally-whatif__row--dimmed" : "tally-whatif__row",
       children: [
         createNameField(server.name, !off, parentDisabled, (checked) => {
           if (checked) sim.disabledMcpServers.delete(server.name);
@@ -223,7 +223,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     });
     if (parentDisabled) {
       row.append(el("span", {
-        className: "lens-whatif__hint",
+        className: "tally-whatif__hint",
         text: t(locale, "whatif.disabledByPlugin", { plugin: server.pluginName ?? "" }),
       }));
     }
@@ -238,7 +238,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     const parentDisabled = parent !== undefined && sim.disabledPlugins.has(parent.name);
     const off = savings.effectiveDisabledSkills.has(skill.name);
     const row = el("div", {
-      className: parentDisabled ? "lens-whatif__row lens-whatif__row--dimmed" : "lens-whatif__row",
+      className: parentDisabled ? "tally-whatif__row tally-whatif__row--dimmed" : "tally-whatif__row",
       children: [
         createNameField(skill.name, !off, parentDisabled, (checked) => {
           if (checked) sim.disabledSkills.delete(skill.name);
@@ -246,14 +246,14 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
           render();
         }),
         // The source is a plain data tag ("plugin", "workspace", …), not prose.
-        el("span", { className: "lens-whatif__meta", text: skill.source }),
+        el("span", { className: "tally-whatif__meta", text: skill.source }),
         tokenSpan(off ? 0 : skill.tokens),
         createOpenFileButton(skill.fileUri),
       ],
     });
     if (parentDisabled && parent !== undefined) {
       row.append(el("span", {
-        className: "lens-whatif__hint",
+        className: "tally-whatif__hint",
         text: t(locale, "whatif.disabledByPlugin", { plugin: parent.name }),
       }));
     }
@@ -263,7 +263,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
   function createMetaRow(file: WhatIfMetaFile): HTMLElement {
     const key = whatIfMetaKey(file);
     return el("div", {
-      className: "lens-whatif__row",
+      className: "tally-whatif__row",
       children: [
         createNameField(file.label, !sim.disabledMetaFiles.has(key), false, (checked) => {
           if (checked) sim.disabledMetaFiles.delete(key);
@@ -271,7 +271,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
           render();
         }),
         el("span", {
-          className: "lens-whatif__meta",
+          className: "tally-whatif__meta",
           text: t(locale, file.scope === "global" ? "whatif.scope.global" : "whatif.scope.workspace"),
         }),
         tokenSpan(file.tokens),
@@ -289,13 +289,13 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     const projectedFraction = savings?.projectedFraction ?? null;
 
     if (activeChangesCount === 0 || savedTokens === 0) {
-      savingsValue.className = "lens-whatif__savings-value";
+      savingsValue.className = "tally-whatif__savings-value";
       setText(savingsValue, t(locale, "whatif.savingsZero"));
     } else if (savedTokens > 0) {
-      savingsValue.className = "lens-whatif__savings-value lens-whatif__savings-value--save";
+      savingsValue.className = "tally-whatif__savings-value tally-whatif__savings-value--save";
       setText(savingsValue, t(locale, "whatif.savingsPositive", { tokens: formatTokens(savedTokens) }));
     } else {
-      savingsValue.className = "lens-whatif__savings-value lens-whatif__savings-value--cost";
+      savingsValue.className = "tally-whatif__savings-value tally-whatif__savings-value--cost";
       setText(savingsValue, t(locale, "whatif.savingsNegative", { tokens: formatTokens(Math.abs(savedTokens)) }));
     }
 

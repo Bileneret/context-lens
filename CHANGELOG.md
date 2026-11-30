@@ -7,6 +7,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-30
+
+### Changed
+
+- **Renamed to Context Tally.** Repository, package name, plugin manifest, resource URI
+  (`ui://context-tally/app.html`), install paths and documentation now use the new name.
+  Historical entries below keep the old name.
+- **Neutral MCP tool names:** `show_context_usage`, `refresh_context_usage`,
+  `save_view_settings`, `show_context_inline`. `get_context_diagnostics` and
+  `build_handoff_summary` are unchanged.
+- **Identifiers aligned with the brand:** internal types (`ContextTallyPayload`,
+  `TallySettings`, ...), CSS classes (`.tally-*`), env vars (`CONTEXT_TALLY_*`) and the
+  MCP server key in `mcp_config.json` (`context-tally`).
+
 ## [0.3.1] - 2026-11-29
 
 ### Fixed

@@ -7,6 +7,20 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 а версионирование следует [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.4.0] - 2026-11-30
+
+### Изменено
+
+- **Переименование в Context Tally.** Репозиторий, имя пакета, манифест плагина, URI
+  ресурса (`ui://context-tally/app.html`), пути установки и документация используют
+  новое имя. Исторические записи ниже сохраняют старое название.
+- **Нейтральные имена MCP-инструментов:** `show_context_usage`, `refresh_context_usage`,
+  `save_view_settings`, `show_context_inline`. `get_context_diagnostics` и
+  `build_handoff_summary` не менялись.
+- **Идентификаторы приведены к бренду:** внутренние типы (`ContextTallyPayload`,
+  `TallySettings`, ...), CSS-классы (`.tally-*`), env-переменные (`CONTEXT_TALLY_*`) и
+  ключ MCP-сервера в `mcp_config.json` (`context-tally`).
+
 ## [0.3.1] - 2026-11-29
 
 ### Исправлено

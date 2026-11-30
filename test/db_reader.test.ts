@@ -28,7 +28,7 @@ import {
 const temporaryDirectories: string[] = [];
 
 function makeTempDir(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-db-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "context-tally-db-"));
   temporaryDirectories.push(directory);
   return directory;
 }
@@ -590,7 +590,7 @@ describe("readConversationDbDetailed", () => {
 /* -------------------------------------------------------------------------- */
 
 function makeInspectTempDir(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), "context-lens-db-inspect-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "context-tally-db-inspect-"));
   temporaryDirectories.push(directory);
   return directory;
 }

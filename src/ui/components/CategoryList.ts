@@ -11,7 +11,7 @@ import type {
   BreakdownCategory,
   CategoryDrilldownPayload,
   CategoryId,
-  ContextLensPayload,
+  ContextTallyPayload,
   DrilldownItem,
   Language,
 } from "../../shared/types.ts";
@@ -38,7 +38,7 @@ export type CategoryList = {
   element: HTMLElement;
   /** The collapsible Top-5 heaviest steps card (empty list hides it). */
   heavyElement: HTMLElement;
-  update(payload: ContextLensPayload, locale: Language): void;
+  update(payload: ContextTallyPayload, locale: Language): void;
   /** Replaces the drawer contents of the pinned category (no-op when unpinned). */
   setDrilldownState(state: DrilldownState): void;
   /** Pins and expands one category, as if the user clicked its row. */
@@ -69,30 +69,30 @@ type Row = {
 };
 
 export function createCategoryList(options: CategoryListOptions): CategoryList {
-  const list = el("ul", { className: "lens-cats" });
-  const emptyNote = el("p", { className: "lens-card__note", text: DASH });
+  const list = el("ul", { className: "tally-cats" });
+  const emptyNote = el("p", { className: "tally-card__note", text: DASH });
   setHidden(emptyNote, true);
 
   const rows: Row[] = [];
   for (const id of CATEGORY_IDS) {
-    const label = el("span", { className: "lens-cat__label" });
-    const tokens = el("span", { className: "lens-cat__tokens", text: DASH });
-    const percent = el("span", { className: "lens-cat__percent", text: DASH });
-    const badge = el("span", { className: "lens-badge lens-badge--muted" });
+    const label = el("span", { className: "tally-cat__label" });
+    const tokens = el("span", { className: "tally-cat__tokens", text: DASH });
+    const percent = el("span", { className: "tally-cat__percent", text: DASH });
+    const badge = el("span", { className: "tally-badge tally-badge--muted" });
 
     // The whole row is one button: keyboard focus previews the slice and Enter
     // pins it, so the list replaces the old duplicated legend inside the bar.
     const button = el("button", {
-      className: "lens-cat",
+      className: "tally-cat",
       attrs: {
         type: "button",
         "aria-pressed": "false",
         "aria-expanded": "false",
-        "aria-controls": `lens-drilldown-${id}`,
+        "aria-controls": `tally-drilldown-${id}`,
       },
       children: [
         el("span", {
-          className: `lens-dot lens-dot--${id}`,
+          className: `tally-dot tally-dot--${id}`,
           attrs: { "aria-hidden": "true" },
         }),
         label,
@@ -105,12 +105,12 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     // The drawer is a sibling of the row button so its own buttons never
     // toggle the pin. It starts hidden and is filled on demand.
     const drawer = el("div", {
-      className: "lens-drilldown",
-      attrs: { id: `lens-drilldown-${id}` },
+      className: "tally-drilldown",
+      attrs: { id: `tally-drilldown-${id}` },
     });
     setHidden(drawer, true);
 
-    const item = el("li", { className: "lens-cat__row", children: [button, drawer] });
+    const item = el("li", { className: "tally-cat__row", children: [button, drawer] });
 
     rows.push({ item, button, drawer, label, tokens, percent, badge });
     list.append(item);
@@ -134,20 +134,20 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
   /** Builds one drilldown row in the order the CSS grid expects. */
   function drilldownItemNode(item: DrilldownItem, locale: Language): HTMLElement {
     const mainChildren: HTMLElement[] = [
-      el("span", { className: "lens-drilldown__label", text: item.label }),
+      el("span", { className: "tally-drilldown__label", text: item.label }),
     ];
     if (typeof item.meta === "string" && item.meta.length > 0) {
-      mainChildren.push(el("span", { className: "lens-drilldown__meta", text: item.meta }));
+      mainChildren.push(el("span", { className: "tally-drilldown__meta", text: item.meta }));
     }
 
     const children: HTMLElement[] = [
-      el("span", { className: "lens-drilldown__main", children: mainChildren }),
+      el("span", { className: "tally-drilldown__main", children: mainChildren }),
     ];
 
     const fileUri = item.fileUri;
     if (typeof fileUri === "string" && fileUri.length > 0) {
       const openButton = el("button", {
-        className: "lens-drilldown__open",
+        className: "tally-drilldown__open",
         text: t(locale, "drilldown.openFile"),
         attrs: { type: "button", title: fileUri },
       });
@@ -159,14 +159,14 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     }
 
     children.push(
-      el("span", { className: "lens-drilldown__tokens", text: formatTokens(item.tokens) }),
+      el("span", { className: "tally-drilldown__tokens", text: formatTokens(item.tokens) }),
       el("span", {
-        className: `lens-badge lens-badge--${item.estimated ? "estimated" : "exact"}`,
+        className: `tally-badge tally-badge--${item.estimated ? "estimated" : "exact"}`,
         text: item.estimated ? t(locale, "category.estimated") : t(locale, "category.exact"),
       }),
     );
 
-    return el("li", { className: "lens-drilldown__item", children });
+    return el("li", { className: "tally-drilldown__item", children });
   }
 
   /** Fills a drawer; the container itself is never recreated. */
@@ -181,7 +181,7 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
 
     if (state.status === "loading") {
       drawer.append(
-        el("p", { className: "lens-drilldown__status", text: t(locale, "drilldown.loading") }),
+        el("p", { className: "tally-drilldown__status", text: t(locale, "drilldown.loading") }),
       );
       return;
     }
@@ -189,7 +189,7 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     if (state.status === "error") {
       drawer.append(
         el("p", {
-          className: "lens-drilldown__status lens-drilldown__status--error",
+          className: "tally-drilldown__status tally-drilldown__status--error",
           text: t(locale, "drilldown.error"),
         }),
       );
@@ -199,17 +199,17 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     const { payload } = state;
     if (payload.items.length === 0) {
       drawer.append(
-        el("p", { className: "lens-drilldown__status", text: t(locale, "drilldown.empty") }),
+        el("p", { className: "tally-drilldown__status", text: t(locale, "drilldown.empty") }),
       );
     } else {
-      const listNode = el("ul", { className: "lens-drilldown__list" });
+      const listNode = el("ul", { className: "tally-drilldown__list" });
       for (const item of payload.items) listNode.append(drilldownItemNode(item, locale));
       drawer.append(listNode);
     }
 
     if (payload.hasEstimatedMismatchNote) {
       drawer.append(
-        el("p", { className: "lens-drilldown__note", text: t(locale, "drilldown.mismatchNote") }),
+        el("p", { className: "tally-drilldown__note", text: t(locale, "drilldown.mismatchNote") }),
       );
     }
   }
@@ -268,22 +268,22 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
   });
 
   const element = el("section", {
-    className: "lens-card lens-cats-card",
+    className: "tally-card tally-cats-card",
     children: [list, emptyNote],
   });
 
-  const heavyList = el("ol", { className: "lens-heavy__list" });
+  const heavyList = el("ol", { className: "tally-heavy__list" });
   const heavySummary = el("summary", {
-    className: "lens-heavy__summary",
+    className: "tally-heavy__summary",
     text: t("en", "heavy.title"),
   });
   const heavyDetails = el("details", {
-    className: "lens-card lens-heavy",
+    className: "tally-card tally-heavy",
     children: [heavySummary, heavyList],
   });
   setHidden(heavyDetails, true);
 
-  function update(payload: ContextLensPayload, locale: Language): void {
+  function update(payload: ContextTallyPayload, locale: Language): void {
     currentLocale = locale;
 
     const byId = new Map<BreakdownCategory["id"], BreakdownCategory>();
@@ -306,7 +306,7 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
         row.badge,
         category.estimated ? t(locale, "category.estimated") : t(locale, "category.exact"),
       );
-      row.badge.className = `lens-badge lens-badge--${category.estimated ? "estimated" : "exact"}`;
+      row.badge.className = `tally-badge tally-badge--${category.estimated ? "estimated" : "exact"}`;
     });
 
     const hasCategories = payload.categories.length > 0;
@@ -337,15 +337,15 @@ export function createCategoryList(options: CategoryListOptions): CategoryList {
     steps.forEach((step) => {
       heavyList.append(
         el("li", {
-          className: "lens-heavy__item",
+          className: "tally-heavy__item",
           children: [
             el("span", {
-              className: `lens-badge lens-badge--kind lens-badge--${step.kind}`,
+              className: `tally-badge tally-badge--kind tally-badge--${step.kind}`,
               text: stepKindLabel(locale, step.kind),
             }),
-            el("span", { className: "lens-heavy__label", text: step.label }),
+            el("span", { className: "tally-heavy__label", text: step.label }),
             el("span", {
-              className: "lens-heavy__meta",
+              className: "tally-heavy__meta",
               // Numbers and a step index only: no raw message text.
               text: `${t(locale, "heavy.step", { index: step.stepIndex })} · ${formatTokens(step.tokens)}`,
             }),

@@ -14,7 +14,7 @@
 
 import type {
   ContextAlertSeverity,
-  ContextLensPayload,
+  ContextTallyPayload,
   Language,
 } from "../../shared/types.ts";
 import {
@@ -40,7 +40,7 @@ export type ContextHeaderView = {
 
 export type ContextHeader = {
   element: HTMLElement;
-  update(payload: ContextLensPayload, locale: Language, view: ContextHeaderView): void;
+  update(payload: ContextTallyPayload, locale: Language, view: ContextHeaderView): void;
 };
 
 export type ContextHeaderOptions = {
@@ -48,7 +48,7 @@ export type ContextHeaderOptions = {
 };
 
 /** `true` when the two caps differ and a scale toggle is meaningful. */
-export function canSwitchScale(payload: ContextLensPayload): boolean {
+export function canSwitchScale(payload: ContextTallyPayload): boolean {
   return (
     payload.nativeWindowTokens !== null &&
     payload.effectiveLimitTokens !== null &&
@@ -73,36 +73,36 @@ function severityRank(severity: ContextAlertSeverity): number {
 }
 
 export function createContextHeader(options: ContextHeaderOptions): ContextHeader {
-  const title = el("h2", { className: "lens-header__title" });
-  const modelBadge = el("span", { className: "lens-badge lens-badge--neutral" });
-  const accuracy = el("span", { className: "lens-badge lens-badge--muted" });
+  const title = el("h2", { className: "tally-header__title" });
+  const modelBadge = el("span", { className: "tally-badge tally-badge--neutral" });
+  const accuracy = el("span", { className: "tally-badge tally-badge--muted" });
   // Aggregate hint kept next to the identity badges; hidden until the snapshot
   // carries at least one alert, so quiet sessions stay visually unchanged.
-  const alertPill = el("span", { className: "lens-header__alert" });
+  const alertPill = el("span", { className: "tally-header__alert" });
   setHidden(alertPill, true);
   const identity = el("div", {
-    className: "lens-header__identity",
+    className: "tally-header__identity",
     children: [
       title,
       el("p", {
-        className: "lens-header__badges",
+        className: "tally-header__badges",
         children: [modelBadge, accuracy, alertPill],
       }),
     ],
   });
 
   const compactionButton = el("button", {
-    className: "lens-segmented__button",
+    className: "tally-segmented__button",
     text: "",
     attrs: { type: "button", "aria-pressed": "true" },
   });
   const nativeButton = el("button", {
-    className: "lens-segmented__button",
+    className: "tally-segmented__button",
     text: "",
     attrs: { type: "button", "aria-pressed": "false" },
   });
   const scaleGroup = el("div", {
-    className: "lens-segmented",
+    className: "tally-segmented",
     attrs: { role: "group" },
     children: [compactionButton, nativeButton],
   });
@@ -110,36 +110,36 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
   compactionButton.addEventListener("click", () => options.onScaleChange("compaction"));
   nativeButton.addEventListener("click", () => options.onScaleChange("native"));
 
-  const usedText = el("span", { className: "lens-header__used", text: DASH });
-  const limitText = el("span", { className: "lens-header__limit", text: `/ ${DASH}` });
-  const percentText = el("span", { className: "lens-header__percent", text: `(${DASH})` });
+  const usedText = el("span", { className: "tally-header__used", text: DASH });
+  const limitText = el("span", { className: "tally-header__limit", text: `/ ${DASH}` });
+  const percentText = el("span", { className: "tally-header__percent", text: `(${DASH})` });
   // Compact badge for the growth of the newest active step. It is suppressed
   // for `empty` / `post_compaction` snapshots, where there is no previous
   // measurement worth comparing against.
-  const deltaBadge = el("span", { className: "lens-header__delta" });
+  const deltaBadge = el("span", { className: "tally-header__delta" });
   setHidden(deltaBadge, true);
   const readout = el("p", {
-    className: "lens-header__readout",
+    className: "tally-header__readout",
     children: [usedText, limitText, percentText, deltaBadge],
   });
 
-  const nativePill = el("span", { className: "lens-pill" });
-  const sourcePill = el("span", { className: "lens-pill lens-pill--quiet" });
-  const remainingPill = el("span", { className: "lens-pill lens-pill--accent" });
-  const outputText = el("span", { className: "lens-header__output" });
+  const nativePill = el("span", { className: "tally-pill" });
+  const sourcePill = el("span", { className: "tally-pill tally-pill--quiet" });
+  const remainingPill = el("span", { className: "tally-pill tally-pill--accent" });
+  const outputText = el("span", { className: "tally-header__output" });
   const secondary = el("p", {
-    className: "lens-header__secondary",
+    className: "tally-header__secondary",
     children: [remainingPill, nativePill, sourcePill, outputText],
   });
 
-  const note = el("p", { className: "lens-header__note" });
+  const note = el("p", { className: "tally-header__note" });
   setHidden(note, true);
 
   const element = el("section", {
-    className: "lens-card lens-header",
+    className: "tally-card tally-header",
     attrs: { "aria-live": "polite" },
     children: [
-      el("div", { className: "lens-header__top", children: [identity, scaleGroup] }),
+      el("div", { className: "tally-header__top", children: [identity, scaleGroup] }),
       readout,
       secondary,
       note,
@@ -147,7 +147,7 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
   });
 
   function update(
-    payload: ContextLensPayload,
+    payload: ContextTallyPayload,
     locale: Language,
     view: ContextHeaderView,
   ): void {
@@ -169,7 +169,7 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
 
     const badge = accuracyBadge(locale, payload);
     setText(accuracy, badge.label);
-    accuracy.className = `lens-badge lens-badge--${badge.tone}`;
+    accuracy.className = `tally-badge tally-badge--${badge.tone}`;
 
     const alerts = payload.alerts ?? [];
     if (alerts.length === 0) {
@@ -184,7 +184,7 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
       for (const alert of alerts) {
         if (severityRank(alert.severity) > severityRank(tone)) tone = alert.severity;
       }
-      alertPill.className = `lens-header__alert lens-header__alert--${tone}`;
+      alertPill.className = `tally-header__alert tally-header__alert--${tone}`;
       setText(alertPill, `! ${alerts.length}`);
       const tooltip = t(locale, "alerts.badgeTooltip", { count: alerts.length });
       alertPill.setAttribute("title", tooltip);
@@ -221,7 +221,7 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
       const tone = delta.tokens > 0 ? "up" : delta.tokens < 0 ? "down" : "flat";
       setHidden(deltaBadge, false);
       setText(deltaBadge, formatted);
-      deltaBadge.className = `lens-header__delta lens-header__delta--${tone}`;
+      deltaBadge.className = `tally-header__delta tally-header__delta--${tone}`;
       const tooltip = delta.driverLabel
         ? t(locale, "header.deltaDriver", { delta: formatted, driver: delta.driverLabel })
         : t(locale, "header.deltaTitle", { delta: formatted });

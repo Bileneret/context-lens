@@ -1,7 +1,7 @@
 /**
  * Shared token estimation helpers.
  *
- * Everything Context Lens derives from characters is deliberately labelled as
+ * Everything Context Tally derives from characters is deliberately labelled as
  * an estimate in the payload; the only exact numbers come from transcripts or
  * the conversation database.
  */

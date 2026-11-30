@@ -14,7 +14,7 @@
  * are set programmatically — no markup strings anywhere.
  */
 
-import type { ContextLensPayload, Language } from "../../shared/types.ts";
+import type { ContextTallyPayload, Language } from "../../shared/types.ts";
 import {
   computeSparklinePoints,
   formatDeltaTokens,
@@ -52,32 +52,32 @@ function svgEl<K extends keyof SVGElementTagNameMap>(
 
 export type SparklineCard = {
   element: HTMLElement;
-  update(payload: ContextLensPayload, locale: Language, scale: ScaleMode): void;
+  update(payload: ContextTallyPayload, locale: Language, scale: ScaleMode): void;
 };
 
 export function createSparklineCard(): SparklineCard {
-  const title = el("h3", { className: "lens-sparkline__title" });
-  const range = el("span", { className: "lens-sparkline__range" });
+  const title = el("h3", { className: "tally-sparkline__title" });
+  const range = el("span", { className: "tally-sparkline__range" });
   setHidden(range, true);
-  const top = el("div", { className: "lens-sparkline__top", children: [title, range] });
+  const top = el("div", { className: "tally-sparkline__top", children: [title, range] });
 
   const svg = svgEl("svg", {
-    class: "lens-sparkline__svg",
+    class: "tally-sparkline__svg",
     viewBox: `0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`,
     preserveAspectRatio: "none",
     role: "img",
   });
 
-  const summary = el("p", { className: "lens-sparkline__summary" });
+  const summary = el("p", { className: "tally-sparkline__summary" });
   setHidden(summary, true);
 
   const element = el("section", {
-    className: "lens-card lens-sparkline",
+    className: "tally-card tally-sparkline",
     children: [top, svg, summary],
   });
   setHidden(element, true);
 
-  function update(payload: ContextLensPayload, locale: Language, scale: ScaleMode): void {
+  function update(payload: ContextTallyPayload, locale: Language, scale: ScaleMode): void {
     const burn = payload.burnRate ?? null;
     if (
       burn === null ||
@@ -121,7 +121,7 @@ export function createSparklineCard(): SparklineCard {
       const compY = sparklineThresholdY(compactionLimit, geometry.maxYTokens, VIEW_HEIGHT);
       if (compY !== null) {
         const lineNode = svgEl("line", {
-          class: "lens-sparkline__threshold lens-sparkline__threshold--compaction",
+          class: "tally-sparkline__threshold tally-sparkline__threshold--compaction",
           x1: PAD_X,
           x2: VIEW_WIDTH - PAD_X,
           y1: compY.toFixed(1),
@@ -140,7 +140,7 @@ export function createSparklineCard(): SparklineCard {
       const tierY = sparklineThresholdY(TIER_200K, geometry.maxYTokens, VIEW_HEIGHT);
       if (tierY !== null) {
         const lineNode = svgEl("line", {
-          class: "lens-sparkline__threshold lens-sparkline__threshold--tier",
+          class: "tally-sparkline__threshold tally-sparkline__threshold--tier",
           x1: PAD_X,
           x2: VIEW_WIDTH - PAD_X,
           y1: tierY.toFixed(1),
@@ -166,13 +166,13 @@ export function createSparklineCard(): SparklineCard {
 
     svg.append(
       svgEl("polygon", {
-        class: "lens-sparkline__area",
+        class: "tally-sparkline__area",
         points: geometry.areaPolygon,
       }),
     );
     svg.append(
       svgEl("polyline", {
-        class: "lens-sparkline__line",
+        class: "tally-sparkline__line",
         points: geometry.polyline,
       }),
     );
@@ -180,7 +180,7 @@ export function createSparklineCard(): SparklineCard {
     for (const point of geometry.points) {
       if (!point.isSpike) continue;
       const circle = svgEl("circle", {
-        class: "lens-sparkline__spike",
+        class: "tally-sparkline__spike",
         cx: point.x.toFixed(1),
         cy: point.y.toFixed(1),
         r: "2.5",

@@ -1,11 +1,11 @@
 /**
- * Shared contracts between the MCP server and the Context Lens view.
+ * Shared contracts between the MCP server and the Context Tally view.
  *
  * The payload is the only data crossing the iframe boundary, so it is kept
  * small, versioned, and free of raw conversation text (see `schemaVersion`).
  */
 
-/** Bumped on any breaking change to {@link ContextLensPayload}. */
+/** Bumped on any breaking change to {@link ContextTallyPayload}. */
 export const SCHEMA_VERSION = 1 as const;
 
 /** UI language codes supported by the view. */
@@ -22,7 +22,7 @@ export type SurfaceSettings = {
 };
 
 /** Persistent, user-editable plugin settings. */
-export type LensSettings = {
+export type TallySettings = {
   language: Language;
   surfaces: SurfaceSettings;
   /** Per-conversation window size overrides, in tokens. */
@@ -48,7 +48,7 @@ export type LensSettings = {
  * `null` (or `0`) in a limit override map deletes that entry, which is the only
  * way to remove an override saved by an earlier session.
  */
-export type LensSettingsPatch = {
+export type TallySettingsPatch = {
   language?: Language;
   surfaces?: Partial<SurfaceSettings>;
   windowLimitOverrides?: Record<string, number | null>;
@@ -95,7 +95,7 @@ export const DEFAULT_ALERT_SETTINGS: DeepReadonly<AlertSettings> = Object.freeze
  * The value is frozen: callers must deep-copy it instead of mutating it (see
  * `loadSettings` in `src/server/storage.ts`).
  */
-export const DEFAULT_LENS_SETTINGS: DeepReadonly<LensSettings> = Object.freeze({
+export const DEFAULT_TALLY_SETTINGS: DeepReadonly<TallySettings> = Object.freeze({
   language: "en",
   surfaces: Object.freeze({ auxPane: true, global: true, inline: false }),
   windowLimitOverrides: Object.freeze({}),
@@ -161,7 +161,7 @@ export type ConversationSummary = {
   isSubagent: boolean;
 };
 
-/** Machine-readable cause of a degraded snapshot (see `ContextLensPayload.warningCodes`). */
+/** Machine-readable cause of a degraded snapshot (see `ContextTallyPayload.warningCodes`). */
 export type WarningCode =
   | "db_read_failed"
   | "transcript_read_failed"
@@ -169,7 +169,7 @@ export type WarningCode =
   | "db_groups_unreadable";
 
 /** Overall state of the payload. */
-export type ContextLensStatus =
+export type ContextTallyStatus =
   | "ok"
   | "no_tokens"
   | "partial"
@@ -452,7 +452,7 @@ export type DiagnosticInfoPayload = {
   nodeVersion: string;
   platform: string;
   arch: string;
-  status: ContextLensStatus;
+  status: ContextTallyStatus;
   breakdownSource: BreakdownSource;
   generation: TranscriptGeneration;
   effectiveLimitSource: EffectiveLimitSource;
@@ -477,7 +477,7 @@ export type DiagnosticInfoPayload = {
   generatedAt: string;
 };
 
-/** Diagnostics payload opened from a lens card (drilldown, cache, what-if, env). */
+/** Diagnostics payload opened from a tally card (drilldown, cache, what-if, env). */
 export type ContextDiagnosticsPayload =
   | CategoryDrilldownPayload
   | CacheDiagnosticsPayload
@@ -485,9 +485,9 @@ export type ContextDiagnosticsPayload =
   | DiagnosticInfoPayload;
 
 /** Everything the view needs to render a single snapshot. */
-export type ContextLensPayload = {
+export type ContextTallyPayload = {
   schemaVersion: typeof SCHEMA_VERSION;
-  status: ContextLensStatus;
+  status: ContextTallyStatus;
   /** ISO-8601 creation time of this snapshot. */
   generatedAt: string;
   conversation: ConversationSummary | null;
@@ -517,8 +517,8 @@ export type ContextLensPayload = {
   topHeavySteps: TopHeavyStep[];
   /** Up to 15 newest conversations for the selector. */
   conversations: ConversationSummary[];
-  settings: LensSettings;
-  /** Stable fingerprint used by `refresh_context_lens` to skip recomputation. */
+  settings: TallySettings;
+  /** Stable fingerprint used by `refresh_context_usage` to skip recomputation. */
   revision: string;
   /** Growth of the newest active step over the previous one, or `null`. */
   delta?: StepDelta | null;
@@ -528,7 +528,7 @@ export type ContextLensPayload = {
   sessionTotals?: SessionTotals | null;
   /** Threshold alerts active for this snapshot (empty when alerts are off). */
   alerts?: ContextAlert[];
-  /** Set to `"inline"` by `show_context_lens_inline` so the view renders a compact chat card. */
+  /** Set to `"inline"` by `show_context_inline` so the view renders a compact chat card. */
   surface?: PayloadSurface;
   /** Present only on the lightweight "nothing changed" response. */
   unchanged?: boolean;
@@ -540,7 +540,7 @@ export type ContextLensPayload = {
 };
 
 /** Lightweight reply when `lastRevision` still matches. */
-export type ContextLensUnchanged = {
+export type ContextTallyUnchanged = {
   schemaVersion: typeof SCHEMA_VERSION;
   unchanged: true;
   revision: string;
@@ -548,7 +548,7 @@ export type ContextLensUnchanged = {
 };
 
 /** The single MCP App resource that backs every surface. */
-export const APP_RESOURCE_URI = "ui://context-lens/app.html";
+export const APP_RESOURCE_URI = "ui://context-tally/app.html";
 
 /** MIME type required by MCP Apps hosts. */
 export const APP_RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";

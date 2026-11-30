@@ -27,7 +27,7 @@ import {
 const temporaryDirectories: string[] = [];
 
 function makePaths(): { root: string; paths: GeminiPaths } {
-  const root = mkdtempSync(path.join(tmpdir(), "context-lens-discovery-"));
+  const root = mkdtempSync(path.join(tmpdir(), "context-tally-discovery-"));
   temporaryDirectories.push(root);
   return { root, paths: resolveGeminiPaths(root) };
 }

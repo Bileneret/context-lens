@@ -17,7 +17,7 @@ import { APP_VERSION } from "../src/shared/version.ts";
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverPath = path.join(projectRoot, "dist", "server.mjs");
 const PROTOCOL_VERSION = "2025-06-18";
-const APP_URI = "ui://context-lens/app.html";
+const APP_URI = "ui://context-tally/app.html";
 const APP_MIME = "text/html;profile=mcp-app";
 const MAX_HTML_BYTES = 10 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES = 50 * 1024;
@@ -176,10 +176,10 @@ async function connectClient(options: ClientOptions = {}): Promise<StdioClient> 
   }>("initialize", {
     protocolVersion: PROTOCOL_VERSION,
     capabilities: {},
-    clientInfo: { name: "context-lens-smoke", version: "0.0.0" },
+    clientInfo: { name: "context-tally-smoke", version: "0.0.0" },
   });
 
-  assert.equal(init.serverInfo?.name, "context-lens", "unexpected server name");
+  assert.equal(init.serverInfo?.name, "context-tally", "unexpected server name");
   assert.equal(init.serverInfo?.version, APP_VERSION, "unexpected server version");
 
   client.notify("notifications/initialized");
@@ -223,7 +223,7 @@ type Fixture = {
 };
 
 function createFixture(): Fixture {
-  const root = makeTempDir("context-lens-smoke-");
+  const root = makeTempDir("context-tally-smoke-");
   const geminiDir = path.join(root, "gemini");
   const dataDir = path.join(root, "data");
   const conversationId = "smoke-chat-1";
@@ -296,7 +296,7 @@ function createFixture(): Fixture {
 function clientOptions(fixture: Fixture, env: NodeJS.ProcessEnv = {}): ClientOptions {
   return {
     args: [`--data-dir=${fixture.dataDir}`],
-    env: { CONTEXT_LENS_GEMINI_DIR: fixture.geminiDir, ...env },
+    env: { CONTEXT_TALLY_GEMINI_DIR: fixture.geminiDir, ...env },
   };
 }
 
@@ -347,7 +347,7 @@ async function loadSqliteExecCtor(): Promise<SqliteExecCtor | null> {
 
 /** Multi-step chat (user turn plus two token-bearing planner steps). */
 function createDiagnosticsFixture(): Fixture {
-  const root = makeTempDir("context-lens-diag-");
+  const root = makeTempDir("context-tally-diag-");
   const geminiDir = path.join(root, "gemini");
   const dataDir = path.join(root, "data");
   const conversationId = "diag-chat-1";
@@ -409,7 +409,7 @@ type WorkspaceFixture = Fixture & { workspaceDir: string; geminiMdPath: string }
  * root marked by `GEMINI.md`, so `detectWorkspaceDir` has something to find.
  */
 function createWorkspaceFixture(): WorkspaceFixture {
-  const root = makeTempDir("context-lens-workspace-");
+  const root = makeTempDir("context-tally-workspace-");
   const workspaceDir = path.join(root, "workspace");
   const sourceDir = path.join(workspaceDir, "src");
   mkdirSync(sourceDir, { recursive: true });
@@ -422,7 +422,7 @@ function createWorkspaceFixture(): WorkspaceFixture {
   );
   writeFileSync(
     path.join(workspaceDir, "package.json"),
-    '{"name":"context-lens-workspace-fixture","private":true}\n',
+    '{"name":"context-tally-workspace-fixture","private":true}\n',
     "utf8",
   );
   const sourceFile = path.join(sourceDir, "app.ts");
@@ -492,7 +492,7 @@ function writeFixtureFile(file: string, content: string): void {
  * Layout: `<root>/gemini/antigravity/brain/<id>/{task.md,implementation_plan.md,scratch/,transcript}`.
  */
 function createHandoffFixture(): HandoffFixture {
-  const root = makeTempDir("context-lens-handoff-");
+  const root = makeTempDir("context-tally-handoff-");
   const geminiDir = path.join(root, "gemini");
   const dataDir = path.join(root, "data");
   const conversationId = "handoff-chat-1";
@@ -696,36 +696,36 @@ describe("dist/server.mjs", () => {
     const fixture = createFixture();
     const client = await connectClient(
       clientOptions(fixture, {
-        CONTEXT_LENS_SMOKE_SECRET: "value-that-must-never-be-logged",
+        CONTEXT_TALLY_SMOKE_SECRET: "value-that-must-never-be-logged",
       }),
     );
 
     try {
       const tools = await client.request<ToolListResult>("tools/list");
-      const show = findTool(tools, "show_context_lens");
-      assert.ok(show, "show_context_lens is not registered");
+      const show = findTool(tools, "show_context_usage");
+      assert.ok(show, "show_context_usage is not registered");
 
       const showMeta = metaOf(show);
       const showUi = showMeta.ui as Record<string, unknown> | undefined;
-      assert.ok(showUi, "show_context_lens is missing _meta.ui");
+      assert.ok(showUi, "show_context_usage is missing _meta.ui");
       assert.equal(showUi.resourceUri, APP_URI);
       assert.deepEqual(showUi.visibility, ["app"]);
 
       const antigravity = showMeta["com.google.antigravity/ui"] as
         | { entrypoints?: Array<{ type?: string; title?: string }> }
         | undefined;
-      assert.ok(antigravity, "show_context_lens is missing antigravity entrypoints");
+      assert.ok(antigravity, "show_context_usage is missing antigravity entrypoints");
       assert.deepEqual(antigravity.entrypoints, [
-        { type: "aux_pane", title: "Context Lens" },
-        { type: "global", title: "Context Lens" },
+        { type: "aux_pane", title: "Context Tally" },
+        { type: "global", title: "Context Tally" },
       ]);
       assert.deepEqual(
         Object.keys(show.inputSchema?.properties ?? {}),
         ["conversationId"],
       );
 
-      const refresh = findTool(tools, "refresh_context_lens");
-      assert.ok(refresh, "refresh_context_lens is not registered");
+      const refresh = findTool(tools, "refresh_context_usage");
+      assert.ok(refresh, "refresh_context_usage is not registered");
       assert.deepEqual((metaOf(refresh).ui as { visibility?: string[] }).visibility, ["app"]);
       assert.equal(metaOf(refresh)["com.google.antigravity/ui"], undefined);
       assert.deepEqual(
@@ -733,8 +733,8 @@ describe("dist/server.mjs", () => {
         ["conversationId", "lastRevision"],
       );
 
-      const save = findTool(tools, "save_lens_settings");
-      assert.ok(save, "save_lens_settings is not registered");
+      const save = findTool(tools, "save_view_settings");
+      assert.ok(save, "save_view_settings is not registered");
       assert.deepEqual((metaOf(save).ui as { visibility?: string[] }).visibility, ["app"]);
       assert.equal(metaOf(save)["com.google.antigravity/ui"], undefined);
       assert.deepEqual(
@@ -751,7 +751,7 @@ describe("dist/server.mjs", () => {
         ],
       );
 
-      assert.equal(findTool(tools, "show_context_lens_inline"), undefined);
+      assert.equal(findTool(tools, "show_context_inline"), undefined);
 
       const resources = await client.request<ResourceListResult>("resources/list");
       const resource = resources.resources?.find((entry) => entry.uri === APP_URI);
@@ -779,7 +779,7 @@ describe("dist/server.mjs", () => {
       );
 
       const call = await client.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens",
+        name: "show_context_usage",
         arguments: {},
       });
       const payload = call.structuredContent ?? {};
@@ -817,15 +817,15 @@ describe("dist/server.mjs", () => {
       assert.match(call.content?.[0]?.text ?? "", /1500 prompt tokens/);
 
       const unchanged = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: { lastRevision: payload.revision },
       });
       assert.equal(unchanged.structuredContent?.unchanged, true);
       assert.equal(unchanged.structuredContent?.revision, payload.revision);
-      assert.equal(unchanged.content?.[0]?.text, "Context Lens: unchanged");
+      assert.equal(unchanged.content?.[0]?.text, "Context Tally: unchanged");
 
       const refreshed = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: {},
       });
       assert.equal(refreshed.structuredContent?.status, "ok");
@@ -833,7 +833,7 @@ describe("dist/server.mjs", () => {
 
       // A settings save must not move the view away from a selected chat.
       const preserved = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { conversationId: "smoke-chat-2" },
       });
       assert.equal(
@@ -843,7 +843,7 @@ describe("dist/server.mjs", () => {
 
       // Without an explicit id the annotated chat is still auto-followed.
       const autoFollowed = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: {},
       });
       assert.equal(
@@ -853,7 +853,7 @@ describe("dist/server.mjs", () => {
 
       // Language-only changes do not require a restart.
       const languageOnly = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { language: "ru" },
       });
       assert.equal(languageOnly.structuredContent?.restartRequired, false);
@@ -865,7 +865,7 @@ describe("dist/server.mjs", () => {
 
       // Enabling inline requires a restart because the host caches tools/list.
       const inlineSaved = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { surfaces: { inline: true } },
       });
       assert.equal(inlineSaved.structuredContent?.restartRequired, true);
@@ -876,7 +876,7 @@ describe("dist/server.mjs", () => {
       );
 
       const overridden = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: {
           windowLimitOverrides: { [fixture.conversationId]: 100_000 },
         },
@@ -886,7 +886,7 @@ describe("dist/server.mjs", () => {
       assert.equal(overridden.structuredContent?.usedFraction, 1500 / 100_000);
 
       const cleared = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: {
           windowLimitOverrides: { [fixture.conversationId]: null },
         },
@@ -905,11 +905,11 @@ describe("dist/server.mjs", () => {
       );
       const stderr = client.stderr;
       assert.ok(
-        stderr.includes(`[context-lens] v${APP_VERSION} started on Node v`),
+        stderr.includes(`[context-tally] v${APP_VERSION} started on Node v`),
         "startup log should name the running version",
       );
       assert.ok(
-        stderr.includes("CONTEXT_LENS_SMOKE_SECRET"),
+        stderr.includes("CONTEXT_TALLY_SMOKE_SECRET"),
         "env variable names should be reported",
       );
       assert.ok(
@@ -926,24 +926,24 @@ describe("dist/server.mjs", () => {
     const restarted = await connectClient(clientOptions(fixture));
     try {
       const tools = await restarted.request<ToolListResult>("tools/list");
-      const inline = findTool(tools, "show_context_lens_inline");
-      assert.ok(inline, "show_context_lens_inline was not registered after restart");
+      const inline = findTool(tools, "show_context_inline");
+      assert.ok(inline, "show_context_inline was not registered after restart");
       const inlineMeta = metaOf(inline);
       assert.deepEqual((inlineMeta.ui as { visibility?: string[] }).visibility, ["model"]);
       assert.equal(inlineMeta["com.google.antigravity/ui"], undefined);
 
-      const show = findTool(tools, "show_context_lens");
+      const show = findTool(tools, "show_context_usage");
       assert.ok(show);
       assert.deepEqual(
         (metaOf(show)["com.google.antigravity/ui"] as { entrypoints: unknown }).entrypoints,
         [
-          { type: "aux_pane", title: "Context Lens" },
-          { type: "global", title: "Context Lens" },
+          { type: "aux_pane", title: "Context Tally" },
+          { type: "global", title: "Context Tally" },
         ],
       );
 
       const inlineCall = await restarted.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens_inline",
+        name: "show_context_inline",
         arguments: {},
       });
       assert.equal(inlineCall.structuredContent?.schemaVersion, 1);
@@ -954,8 +954,8 @@ describe("dist/server.mjs", () => {
     }
   });
 
-  it("honours CONTEXT_LENS_APP_HTML for local UI iteration", async () => {
-    const directory = makeTempDir("context-lens-");
+  it("honours CONTEXT_TALLY_APP_HTML for local UI iteration", async () => {
+    const directory = makeTempDir("context-tally-");
     const emptyGemini = path.join(directory, "gemini");
     mkdirSync(emptyGemini, { recursive: true });
 
@@ -968,8 +968,8 @@ describe("dist/server.mjs", () => {
 
     const client = await connectClient({
       env: {
-        CONTEXT_LENS_APP_HTML: overridePath,
-        CONTEXT_LENS_GEMINI_DIR: emptyGemini,
+        CONTEXT_TALLY_APP_HTML: overridePath,
+        CONTEXT_TALLY_GEMINI_DIR: emptyGemini,
       },
     });
     try {
@@ -981,7 +981,7 @@ describe("dist/server.mjs", () => {
       assert.equal(html?.mimeType, APP_MIME);
       assert.ok(
         (html?.text ?? "").includes("overridden-by-env"),
-        "CONTEXT_LENS_APP_HTML override was not served",
+        "CONTEXT_TALLY_APP_HTML override was not served",
       );
     } finally {
       await client.close();
@@ -1090,7 +1090,7 @@ describe("dist/server.mjs", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const shown = await client.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens",
+        name: "show_context_usage",
         arguments: { conversationId: fixture.conversationId },
       });
       const payload = diagnosticsPayloadOf(shown);
@@ -1100,7 +1100,7 @@ describe("dist/server.mjs", () => {
       // Workspace files are informational: detecting them must not move the
       // revision, otherwise every refresh would be a full snapshot again.
       const unchanged = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: {
           conversationId: fixture.conversationId,
           lastRevision: payload.revision,
@@ -1166,7 +1166,7 @@ describe("dist/server.mjs", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const shown = await client.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens",
+        name: "show_context_usage",
         arguments: {},
       });
       const payload = diagnosticsPayloadOf(shown);
@@ -1176,7 +1176,7 @@ describe("dist/server.mjs", () => {
       assert.equal(payload.warningCodes, undefined);
 
       const unchanged = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: { lastRevision: payload.revision },
       });
       assert.equal(unchanged.structuredContent?.unchanged, true);
@@ -1200,7 +1200,7 @@ describe("dist/server.mjs", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const shown = await client.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens",
+        name: "show_context_usage",
         arguments: {},
       });
       const payload = diagnosticsPayloadOf(shown);
@@ -1216,7 +1216,7 @@ describe("dist/server.mjs", () => {
 
       // ...but its error marker must not match the error-free fast path.
       const refreshed = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: { lastRevision: payload.revision as string },
       });
       assert.notEqual(refreshed.structuredContent?.unchanged, true);
@@ -1232,7 +1232,7 @@ describe("dist/server.mjs", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const shown = await client.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens",
+        name: "show_context_usage",
         arguments: {},
       });
       const payload = diagnosticsPayloadOf(shown);
@@ -1254,7 +1254,7 @@ describe("dist/server.mjs", () => {
       );
 
       const refreshed = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: { lastRevision: payload.revision as string },
       });
       assert.notEqual(refreshed.structuredContent?.unchanged, true);
@@ -1272,7 +1272,7 @@ describe("dist/server.mjs", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const shown = await client.request<ToolCallResult>("tools/call", {
-        name: "show_context_lens",
+        name: "show_context_usage",
         arguments: {},
       });
       const payload = diagnosticsPayloadOf(shown);
@@ -1284,7 +1284,7 @@ describe("dist/server.mjs", () => {
       ]);
 
       const refreshed = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: { lastRevision: payload.revision as string },
       });
       assert.notEqual(refreshed.structuredContent?.unchanged, true);
@@ -1348,14 +1348,14 @@ describe("dist/server.mjs", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const languageOnly = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { language: "ru" },
       });
       assert.notEqual(languageOnly.isError, true, "language save reported an error");
       assert.equal(languageOnly.structuredContent?.restartRequired, false);
 
       const surfaceChanged = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { surfaces: { inline: true } },
       });
       assert.notEqual(surfaceChanged.isError, true, "surface save reported an error");
@@ -1383,7 +1383,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
       // App-only: no host entrypoints key, so the model never sees this tool.
       assert.equal(metadata["com.google.antigravity/ui"], undefined);
       // Default settings register no model-facing inline card (0 prompt tokens).
-      assert.equal(findTool(tools, "show_context_lens_inline"), undefined);
+      assert.equal(findTool(tools, "show_context_inline"), undefined);
 
       assert.deepEqual(
         Object.keys(handoff.inputSchema?.properties ?? {}).sort(),
@@ -1648,7 +1648,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
     const client = await connectClient(clientOptions(fixture));
     try {
       const saved = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { alerts: { compactionWarnPercent: 90, heavyStepTokens: 1000 } },
       });
       const alerts = alertsOf(saved);
@@ -1661,7 +1661,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
       assert.equal(alerts.tier200kWarn, true);
 
       const refreshed = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: {},
       });
       const refreshedAlerts = alertsOf(refreshed);
@@ -1682,7 +1682,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
       assert.equal(onDisk.alerts.heavyStepTokens, 1000);
 
       const disabled = await client.request<ToolCallResult>("tools/call", {
-        name: "save_lens_settings",
+        name: "save_view_settings",
         arguments: { alerts: { enabled: false } },
       });
       const disabledAlerts = alertsOf(disabled);
@@ -1691,7 +1691,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
       assert.deepEqual(disabled.structuredContent?.alerts, []);
 
       const afterDisable = await client.request<ToolCallResult>("tools/call", {
-        name: "refresh_context_lens",
+        name: "refresh_context_usage",
         arguments: {},
       });
       assert.deepEqual(afterDisable.structuredContent?.alerts, []);

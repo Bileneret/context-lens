@@ -107,10 +107,10 @@ function actionLabel(locale: Language, action: ContextAlertAction): string {
 }
 
 export function createAlertStrip(callbacks: AlertStripCallbacks): AlertStripView {
-  const list = el("div", { className: "lens-alerts__list" });
+  const list = el("div", { className: "tally-alerts__list" });
 
   const root = el("section", {
-    className: "lens-alerts",
+    className: "tally-alerts",
     attrs: { role: "region" },
     children: [list],
   });
@@ -130,7 +130,7 @@ export function createAlertStrip(callbacks: AlertStripCallbacks): AlertStripView
       const copy = copyFor(alert, locale);
 
       const action = el("button", {
-        className: "lens-alert__action",
+        className: "tally-alert__action",
         text: actionLabel(locale, alert.action),
         attrs: { type: "button" },
       });
@@ -138,10 +138,10 @@ export function createAlertStrip(callbacks: AlertStripCallbacks): AlertStripView
 
       list.append(
         el("div", {
-          className: `lens-alert lens-alert--${alert.severity}`,
+          className: `tally-alert tally-alert--${alert.severity}`,
           children: [
-            el("span", { className: "lens-alert__title", text: copy.title }),
-            el("span", { className: "lens-alert__body", text: copy.body }),
+            el("span", { className: "tally-alert__title", text: copy.title }),
+            el("span", { className: "tally-alert__body", text: copy.body }),
             action,
           ],
         }),

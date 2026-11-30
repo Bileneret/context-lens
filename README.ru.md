@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="assets/banner-ru.svg" width="100%" alt="Баннер Context Lens" />
+<img src="assets/banner-ru.svg" width="100%" alt="Баннер Context Tally" />
 
 <br />
 
-[![CI](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Bileneret/context-lens)](https://github.com/Bileneret/context-lens/releases/latest)
+[![CI](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Bileneret/context-tally)](https://github.com/Bileneret/context-tally/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stand With Ukraine](https://raw.githubusercontent.com/vshymanskyy/StandWithUkraine/main/badges/StandWithUkraine.svg)](https://vshymanskyy.github.io/StandWithUkraine/)
 
@@ -15,7 +15,7 @@
 
 **Официальное MCP App (`ui://`) для мониторинга контекстного окна и prompt-кэша — Zero-RPC, Zero-OAuth, Zero-CDP, Zero-Python.**
 
-Context Lens — локальный read-only плагин MCP App для Antigravity App. Он показывает,
+Context Tally — локальный read-only плагин MCP App для Antigravity App. Он показывает,
 насколько реально заполнено контекстное окно, на что уходят токены промпта и как
 работает кэш промптов — без sidecar-сервера, автоматизации браузера, OAuth-прокси
 и зависимости от Python.
@@ -23,18 +23,18 @@ Context Lens — локальный read-only плагин MCP App для Antigr
 Плагин поставляется как один MCP-сервер (stdio) и один HTML-бандл:
 
 ```text
-ui://context-lens/app.html   →  dist/app.html   (единый файл со встроенными CSS/JS)
-tools: show_context_lens, refresh_context_lens, save_lens_settings
+ui://context-tally/app.html   →  dist/app.html   (единый файл со встроенными CSS/JS)
+tools: show_context_usage, refresh_context_usage, save_view_settings
        get_context_diagnostics   (app-only: category | cache | what_if | env)
        build_handoff_summary     (app-only, по запросу, 0 токенов промпта)
 ```
 
-Все пять инструментов — `show_context_lens`, `refresh_context_lens`, `save_lens_settings`,
+Все пять инструментов — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
 `get_context_diagnostics` и `build_handoff_summary` — работают в режиме **app-only**
 (`visibility: ["app"]`): модель их не видит, поэтому монитор тратит **0 токенов
 промпта**. `build_handoff_summary` вызывается строго по запросу, по явному клику
 пользователя, и никогда не работает в фоне. Prompt-токены добавляет только опциональная
-карточка `inline` (`show_context_lens_inline`, выключена по умолчанию).
+карточка `inline` (`show_context_inline`, выключена по умолчанию).
 
 ## Скриншоты
 
@@ -44,18 +44,18 @@ tools: show_context_lens, refresh_context_lens, save_lens_settings
 
 | Light — сетка 10×10 | Dark — сегментированная полоса |
 | :---: | :---: |
-| ![Боковая панель Context Lens, светлая тема, сетка](assets/preview-light.png) | ![Боковая панель Context Lens, тёмная тема, полоса](assets/preview-dark.png) |
+| ![Боковая панель Context Tally, светлая тема, сетка](assets/preview-light.png) | ![Боковая панель Context Tally, тёмная тема, полоса](assets/preview-dark.png) |
 
 Глобальный дашборд (Dark, двухколоночная раскладка):
 
-![Глобальный дашборд Context Lens, тёмная тема](assets/preview-global-dark.png)
+![Глобальный дашборд Context Tally, тёмная тема](assets/preview-global-dark.png)
 
 ---
 
 ## Возможности
 
 ### Двойной лимит (Dual Cap)
-В Antigravity действуют два разных порога, и Context Lens показывает оба:
+В Antigravity действуют два разных порога, и Context Tally показывает оба:
 
 - **Бюджет компакции (Compaction budget)** — фактический лимит `request_budget_tokens` /
   чекпоинтера, при достижении которого история сжимается (`CHECKPOINT`).
@@ -72,7 +72,7 @@ tools: show_context_lens, refresh_context_lens, save_lens_settings
   Нативная разбивка `TopLevelTokenGroup`, `request_budget_tokens`, лимит чекпоинтера,
   счётчики использования и имя модели берутся напрямую из базы.
 - **Откат на транскрипт (Transcript fallback)** — если `node:sqlite` недоступен, файл БД
-  отсутствует или схема изменилась, Context Lens автоматически переключается на
+  отсутствует или схема изменилась, Context Tally автоматически переключается на
   `transcript.jsonl` с поддержкой всех трёх поколений формата (Gen 1 без токенов,
   Gen 2 без поля модели, Gen 3 с токенами и моделью).
 - Корректно обрабатывает `CHECKPOINT` со встроенными токенами и без них, экономию от
@@ -150,7 +150,7 @@ tools: show_context_lens, refresh_context_lens, save_lens_settings
 | :--- | :--- | :--- | :--- |
 | `aux_pane` (боковая панель по кнопке `+`) | вкл | **0** | Поддерживает **Attach context summary** |
 | `global` (вкладка Plugins) | вкл | **0** | Полноширинный дашборд; без действий в чат |
-| `inline` (карточка в ленте чата, opt-in) | выкл | добавляет описание одного инструмента | Включается в настройках; нужен перезапуск MCP-сервера и новый чат. Компактная карточка-снимок **не** прикрепляется к каждому ответу: она выводится **по запросу** в чате (например, *«покажи контекст»* → `show_context_lens_inline`) |
+| `inline` (карточка в ленте чата, opt-in) | выкл | добавляет описание одного инструмента | Включается в настройках; нужен перезапуск MCP-сервера и новый чат. Компактная карточка-снимок **не** прикрепляется к каждому ответу: она выводится **по запросу** в чате (например, *«покажи контекст»* → `show_context_inline`) |
 
 В поверхности `inline` все интерактивные панели — `Handoff`, `What-If`, полоса
 предупреждений и кнопка диагностики в футере — скрыты, а поллинг остаётся отключённым.
@@ -183,7 +183,7 @@ tools: show_context_lens, refresh_context_lens, save_lens_settings
 В таблице обобщена типичная архитектура публично документированных мониторов.
 Конкретные проекты могут отличаться; формулировки носят фактический характер.
 
-| | **Context Lens** (MCP App `ui://`) | **Sidecar + LS RPC мониторы** | **CDP / OAuth / proxy мониторы** |
+| | **Context Tally** (MCP App `ui://`) | **Sidecar + LS RPC мониторы** | **CDP / OAuth / proxy мониторы** |
 | :--- | :--- | :--- | :--- |
 | Стандарт интеграции | Документированный ресурс MCP App + app-only инструменты | Внутренний недокументированный RPC Language Server | Browser DevTools Protocol / инъекция скриптов |
 | Локальный HTTP-порт | **Нет** (MCP через stdio) | Обычно локальный HTTP-сервер | Обычно локальный прокси |
@@ -210,9 +210,9 @@ tools: show_context_lens, refresh_context_lens, save_lens_settings
 
 ### 1. Скачивание
 
-Скачайте оба файла со страницы [Releases](https://github.com/Bileneret/context-lens/releases/latest) этого репозитория:
+Скачайте оба файла со страницы [Releases](https://github.com/Bileneret/context-tally/releases/latest) этого репозитория:
 
-- `context-lens-vX.Y.Z.zip`
+- `context-tally-vX.Y.Z.zip`
 - `SHA256SUMS.txt`
 
 ### 2. Проверка контрольной суммы
@@ -229,7 +229,7 @@ Windows PowerShell:
 
 ```powershell
 $expected = (Get-Content .\SHA256SUMS.txt).Split(" ")[0]
-$actual   = (Get-FileHash .\context-lens-vX.Y.Z.zip -Algorithm SHA256).Hash.ToLower()
+$actual   = (Get-FileHash .\context-tally-vX.Y.Z.zip -Algorithm SHA256).Hash.ToLower()
 if ($actual -eq $expected) { "checksum OK" } else { "CHECKSUM MISMATCH" }
 ```
 
@@ -238,7 +238,7 @@ if ($actual -eq $expected) { "checksum OK" } else { "CHECKSUM MISMATCH" }
 `agy plugin validate --strict` проверяет манифест и бандл без установки и выполнения кода:
 
 ```bash
-agy plugin validate --strict ./context-lens-vX.Y.Z.zip
+agy plugin validate --strict ./context-tally-vX.Y.Z.zip
 ```
 
 В Windows CLI обычно находится по пути `%USERPROFILE%\.gemini\bin\agy.exe`.
@@ -249,25 +249,25 @@ agy plugin validate --strict ./context-lens-vX.Y.Z.zip
 
 | Платформа | Путь |
 | :--- | :--- |
-| macOS / Linux | `~/.gemini/config/plugins/context-lens/` |
-| Windows | `%USERPROFILE%\.gemini\config\plugins\context-lens\` |
+| macOS / Linux | `~/.gemini/config/plugins/context-tally/` |
+| Windows | `%USERPROFILE%\.gemini\config\plugins\context-tally\` |
 
 Либо установите распакованную папку через CLI:
 
 ```bash
-agy plugin install ./context-lens
+agy plugin install ./context-tally
 ```
 
 ### 5. Включение и запуск
 
-1. Откройте **Customizations → Installed**, найдите **Context Lens** и включите его.
+1. Откройте **Customizations → Installed**, найдите **Context Tally** и включите его.
 2. Откройте боковую панель через `+` (`aux_pane`) или вкладку **Plugins** (`global`).
    Обе поверхности работают с пустым вводом `{}`.
 3. Чтобы использовать карточку `inline`, включите её в настройках внутри виджета, затем
-   перезапустите MCP-сервер (**Customizations → Installed → Context Lens → MCP →
+   перезапустите MCP-сервер (**Customizations → Installed → Context Tally → MCP →
    Restart**) и начните новый чат. Карточка не прикрепляется к каждому ответу
    автоматически: попросите агента показать контекст (например, *«покажи контекст»*) —
-   он вызовет `show_context_lens_inline` и выведет компактную карточку-снимок в этом
+   он вызовет `show_context_inline` и выведет компактную карточку-снимок в этом
    месте чата.
 
 ### Сборка из исходников
@@ -275,7 +275,7 @@ agy plugin install ./context-lens
 ```bash
 npm ci
 npm run build     # dist/server.mjs + dist/app.html
-npm run package   # release/context-lens-vX.Y.Z.zip + release/SHA256SUMS.txt
+npm run package   # release/context-tally-vX.Y.Z.zip + release/SHA256SUMS.txt
 npm test
 ```
 
@@ -286,7 +286,7 @@ npm test
 
 ## Приватность и дисклеймер
 
-Context Lens читает только те файлы, которые уже хранятся локально на вашем компьютере,
+Context Tally читает только те файлы, которые уже хранятся локально на вашем компьютере,
 исключительно в режиме чтения (read-only):
 
 - `~/.gemini/antigravity/brain/**` — `transcript.jsonl` и `transcript_full.jsonl`;

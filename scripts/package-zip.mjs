@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Builds `release/context-lens-v<version>.zip` without any third-party tooling.
+ * Builds `release/context-tally-v<version>.zip` without any third-party tooling.
  *
  * The archive is written by hand (local headers + central directory + EOCD) so
  * packaging behaves identically on Windows, macOS and Linux: `deflateRawSync`
@@ -278,7 +278,7 @@ verifyZip(
 const releaseDir = path.resolve(projectRoot, "release");
 mkdirSync(releaseDir, { recursive: true });
 
-const zipName = `context-lens-v${manifest.version}.zip`;
+const zipName = `context-tally-v${manifest.version}.zip`;
 const target = path.join(releaseDir, zipName);
 const checksum = createHash("sha256").update(archive).digest("hex");
 writeFileSync(target, archive);

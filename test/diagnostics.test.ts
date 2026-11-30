@@ -38,9 +38,9 @@ import type {
   CacheDropEvent,
   CategoryDrilldownPayload,
   CategoryId,
-  ContextLensPayload,
+  ContextTallyPayload,
   DrilldownItem,
-  LensSettings,
+  TallySettings,
   SessionTotals,
   StepDelta,
   WhatIfCatalogPayload,
@@ -48,7 +48,7 @@ import type {
 
 const BASE_TIME = Date.UTC(2026, 0, 1, 0, 0, 0);
 const GENERATED_AT = new Date(BASE_TIME).toISOString();
-const TEMP_DIR = path.join(tmpdir(), "context-lens-diag-fixture");
+const TEMP_DIR = path.join(tmpdir(), "context-tally-diag-fixture");
 
 function isoAt(offsetMs: number): string {
   return new Date(BASE_TIME + offsetMs).toISOString();
@@ -1419,7 +1419,7 @@ describe("buildCacheDiagnostics", () => {
 /* -------------------------------------------------------------------------- */
 
 /** Settings with every alert threshold overridable, defaults otherwise. */
-function makeSettings(overrides: Partial<AlertSettings> = {}): LensSettings {
+function makeSettings(overrides: Partial<AlertSettings> = {}): TallySettings {
   return {
     language: "en",
     surfaces: { auxPane: true, global: true, inline: false },
@@ -1450,7 +1450,7 @@ function makeTokenStep(
 }
 
 /** Quiet settings for the alert rules that a test does not exercise. */
-function compactionSettings(overrides: Partial<AlertSettings> = {}): LensSettings {
+function compactionSettings(overrides: Partial<AlertSettings> = {}): TallySettings {
   return makeSettings({
     tier200kWarn: false,
     heavyStepTokens: 0,
@@ -1460,7 +1460,7 @@ function compactionSettings(overrides: Partial<AlertSettings> = {}): LensSetting
 }
 
 /** Quiet settings with the broken-cache rule left on its defaults. */
-function brokenCacheSettings(overrides: Partial<AlertSettings> = {}): LensSettings {
+function brokenCacheSettings(overrides: Partial<AlertSettings> = {}): TallySettings {
   return makeSettings({
     tier200kWarn: false,
     heavyStepTokens: 0,
@@ -1517,8 +1517,8 @@ function makeDbInfo(overrides: Partial<DbInspection> = {}): DbInspection {
   };
 }
 
-/** Complete `ContextLensPayload` literal with sensible defaults. */
-function makePayload(overrides: Partial<ContextLensPayload> = {}): ContextLensPayload {
+/** Complete `ContextTallyPayload` literal with sensible defaults. */
+function makePayload(overrides: Partial<ContextTallyPayload> = {}): ContextTallyPayload {
   return {
     schemaVersion: SCHEMA_VERSION,
     status: "ok",
@@ -1601,7 +1601,7 @@ describe("buildContextAlerts – gates", () => {
 
   it("treats a partial alerts object cast as AlertSettings as disabled", () => {
     const input = allThresholdsCrossed();
-    const settings: LensSettings = {
+    const settings: TallySettings = {
       ...makeSettings(),
       alerts: { enabled: false } as AlertSettings,
     };
@@ -1650,7 +1650,7 @@ describe("buildContextAlerts – compaction_near", () => {
   function compactionInput(
     usedFraction: number | null,
     effectiveLimitTokens: number | null,
-    settings: LensSettings = compactionSettings(),
+    settings: TallySettings = compactionSettings(),
   ): ContextAlertsInput {
     return makeAlertsInput({
       usedFraction,
@@ -1712,7 +1712,7 @@ describe("buildContextAlerts – compaction_near", () => {
 describe("buildContextAlerts – broken_cache", () => {
   function brokenInput(
     steps: PlannerStepInfo[],
-    settings: LensSettings = brokenCacheSettings(),
+    settings: TallySettings = brokenCacheSettings(),
   ): ContextAlertsInput {
     return makeAlertsInput({
       analysis: makeAnalysis({ activePlannerSteps: steps }),
@@ -1838,7 +1838,7 @@ describe("buildContextAlerts – broken_cache", () => {
 describe("buildContextAlerts – tier_200k", () => {
   function tierInput(
     totalPromptTokens: number | null,
-    settings: LensSettings = makeSettings({ heavyStepTokens: 0, brokenCacheHitPercent: 0 }),
+    settings: TallySettings = makeSettings({ heavyStepTokens: 0, brokenCacheHitPercent: 0 }),
   ): ContextAlertsInput {
     return makeAlertsInput({ totalPromptTokens, settings });
   }
@@ -1877,7 +1877,7 @@ describe("buildContextAlerts – tier_200k", () => {
 /* -------------------------------------------------------------------------- */
 
 describe("buildContextAlerts – heavy_step", () => {
-  function heavySettings(overrides: Partial<AlertSettings> = {}): LensSettings {
+  function heavySettings(overrides: Partial<AlertSettings> = {}): TallySettings {
     return makeSettings({
       tier200kWarn: false,
       brokenCacheHitPercent: 0,
@@ -2314,7 +2314,7 @@ describe("buildDiagnosticInfo", () => {
     });
 
     const fragments = [
-      "### Context Lens diagnostic info",
+      "### Context Tally diagnostic info",
       "0.3.0",
       process.version,
       process.platform,

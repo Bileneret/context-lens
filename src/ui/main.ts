@@ -1,5 +1,5 @@
 /**
- * Context Lens view bootstrap.
+ * Context Tally view bootstrap.
  *
  * Responsibilities split cleanly:
  *
@@ -28,10 +28,10 @@ import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   SCHEMA_VERSION,
   type CategoryId,
-  type ContextLensPayload,
+  type ContextTallyPayload,
   type HandoffMode,
   type Language,
-  type LensSettingsPatch,
+  type TallySettingsPatch,
 } from "../shared/types.ts";
 import { APP_VERSION } from "../shared/version.ts";
 import { createAlertStrip } from "./components/AlertStrip.ts";
@@ -62,7 +62,7 @@ const POLL_START_MS = 3_000;
 const POLL_MAX_MS = 15_000;
 
 type ViewState = {
-  payload: ContextLensPayload | null;
+  payload: ContextTallyPayload | null;
   locale: Language;
   scale: ScaleMode;
   view: BarView;
@@ -92,7 +92,7 @@ let whatIfLocale: Language = "en";
 
 function requireElement(id: string): HTMLElement {
   const node = document.getElementById(id);
-  if (node === null) throw new Error(`Context Lens view is missing #${id}`);
+  if (node === null) throw new Error(`Context Tally view is missing #${id}`);
   return node;
 }
 
@@ -108,9 +108,9 @@ const secondaryColumn = requireElement("secondary-column");
  * They are built once and only re-labelled, because `updateFooter()` runs on
  * every poll and replacing the button would drop focus and any click in flight.
  */
-const footerText = el("span", { className: "lens-footer__text" });
+const footerText = el("span", { className: "tally-footer__text" });
 const diagButton = el("button", {
-  className: "lens-footer__diag",
+  className: "tally-footer__diag",
   attrs: { type: "button" },
 });
 setHidden(diagButton, true);
@@ -550,7 +550,7 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
     if (!options.force && currentRevision !== null) args.lastRevision = currentRevision;
 
     const result = await app.callServerTool({
-      name: "refresh_context_lens",
+      name: "refresh_context_usage",
       arguments: args,
     });
 
@@ -621,7 +621,7 @@ function togglePin(): void {
   void saveSettings({ pinnedConversationId: isPinned ? null : currentId });
 }
 
-async function saveSettings(patch: LensSettingsPatch): Promise<void> {
+async function saveSettings(patch: TallySettingsPatch): Promise<void> {
   if (!canRefresh) {
     controls.showNotice(t(state.locale, "status.disconnected"));
     return;
@@ -632,7 +632,7 @@ async function saveSettings(patch: LensSettingsPatch): Promise<void> {
     if (selectedConversationId !== null) args.conversationId = selectedConversationId;
 
     const result = await app.callServerTool({
-      name: "save_lens_settings",
+      name: "save_view_settings",
       arguments: args,
     });
 
@@ -1196,7 +1196,7 @@ async function openLocalFile(fileUri: string): Promise<void> {
 /* Host wiring                                                                */
 /* -------------------------------------------------------------------------- */
 
-const app = new App({ name: "context-lens", version: APP_VERSION }, {});
+const app = new App({ name: "context-tally", version: APP_VERSION }, {});
 
 /**
  * Set as soon as any tool result arrives, so the post-`connect()` bootstrap can

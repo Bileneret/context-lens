@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="assets/banner-en.svg" width="100%" alt="Context Lens Banner" />
+<img src="assets/banner-en.svg" width="100%" alt="Context Tally Banner" />
 
 <br />
 
-[![CI](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-lens/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Bileneret/context-lens)](https://github.com/Bileneret/context-lens/releases/latest)
+[![CI](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Bileneret/context-tally)](https://github.com/Bileneret/context-tally/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stand With Ukraine](https://raw.githubusercontent.com/vshymanskyy/StandWithUkraine/main/badges/StandWithUkraine.svg)](https://vshymanskyy.github.io/StandWithUkraine/)
 
@@ -15,7 +15,7 @@
 
 **Official MCP App (`ui://`) context window & prompt-cache monitor — Zero-RPC, Zero-OAuth, Zero-CDP, Zero-Python.**
 
-Context Lens is a local, read-only MCP App for the Antigravity App. It shows how full
+Context Tally is a local, read-only MCP App for the Antigravity App. It shows how full
 your context window really is, where the prompt tokens go, and how well the prompt
 cache is working — without a sidecar server, browser automation, OAuth proxying, or
 any Python dependency.
@@ -23,18 +23,18 @@ any Python dependency.
 It ships as one MCP server (stdio) plus one HTML bundle:
 
 ```text
-ui://context-lens/app.html   →  dist/app.html   (single file, inlined CSS/JS)
-tools: show_context_lens, refresh_context_lens, save_lens_settings
+ui://context-tally/app.html   →  dist/app.html   (single file, inlined CSS/JS)
+tools: show_context_usage, refresh_context_usage, save_view_settings
        get_context_diagnostics (app-only: category | cache | what_if | env)
        build_handoff_summary   (app-only, on-demand, 0 prompt tokens)
 ```
 
-All five tools — `show_context_lens`, `refresh_context_lens`, `save_lens_settings`,
+All five tools — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
 `get_context_diagnostics` and `build_handoff_summary` — are **app-only**
 (`visibility: ["app"]`): the model never sees them, so the monitor costs **0 prompt
 tokens**. `build_handoff_summary` is invoked strictly on demand by an explicit user
 click and never in the background. Prompt tokens are only added by the opt-in `inline`
-card (`show_context_lens_inline`, off by default).
+card (`show_context_inline`, off by default).
 
 ## Screenshots
 
@@ -44,18 +44,18 @@ dashboard.
 
 | Light — 10×10 grid | Dark — stacked bar |
 | :---: | :---: |
-| ![Context Lens side pane, light theme, grid view](assets/preview-light.png) | ![Context Lens side pane, dark theme, bar view](assets/preview-dark.png) |
+| ![Context Tally side pane, light theme, grid view](assets/preview-light.png) | ![Context Tally side pane, dark theme, bar view](assets/preview-dark.png) |
 
 Global dashboard (Dark, two-column layout):
 
-![Context Lens global dashboard, dark theme](assets/preview-global-dark.png)
+![Context Tally global dashboard, dark theme](assets/preview-global-dark.png)
 
 ---
 
 ## Features
 
 ### Dual Cap readout
-Antigravity enforces two different limits, and Context Lens shows both:
+Antigravity enforces two different limits, and Context Tally shows both:
 
 - **Compaction budget** — the effective `request_budget_tokens` / checkpointer limit at
   which history is compacted (`CHECKPOINT`).
@@ -72,7 +72,7 @@ compaction begins.
   `TopLevelTokenGroup` breakdown, `request_budget_tokens`, checkpointer limit, usage
   counters and the model name come straight from the database.
 - **Transcript fallback** — if `node:sqlite` is unavailable, the file is missing, or the
-  schema changes, Context Lens falls back to `transcript.jsonl`, supporting all three
+  schema changes, Context Tally falls back to `transcript.jsonl`, supporting all three
   known generations (Gen 1 without tokens, Gen 2 without a model field, Gen 3 with
   tokens + model).
 - Handles `CHECKPOINT` with and without embedded tokens, compaction savings
@@ -145,7 +145,7 @@ disabled.
 | :--- | :--- | :--- | :--- |
 | `aux_pane` (side pane, opened from `+`) | on | **0** | Supports **Attach context summary** |
 | `global` (Plugins tab) | on | **0** | Full-width dashboard; no chat actions |
-| `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat. The compact snapshot card is **not** attached to every reply: it renders **on request** in the chat (e.g. *"show context"* → `show_context_lens_inline`) |
+| `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat. The compact snapshot card is **not** attached to every reply: it renders **on request** in the chat (e.g. *"show context"* → `show_context_inline`) |
 
 In the `inline` surface every interactive panel — `Handoff`, `What-If`, the alert strip
 and the footer diagnostic button — stays hidden, and polling stays disabled.
@@ -178,7 +178,7 @@ The table describes the common architecture of publicly documented monitor tools
 Individual projects differ; the wording is factual and not a recommendation against any
 particular tool.
 
-| | **Context Lens** (MCP App `ui://`) | **Sidecar + LS RPC monitors** | **CDP / OAuth / proxy monitors** |
+| | **Context Tally** (MCP App `ui://`) | **Sidecar + LS RPC monitors** | **CDP / OAuth / proxy monitors** |
 | :--- | :--- | :--- | :--- |
 | Integration standard | Documented MCP App resource + app-only tools | Internal, undocumented Language Server RPC | Browser DevTools Protocol / injected scripts |
 | Local HTTP port | **None** (MCP over stdio) | Usually a localhost HTTP endpoint | Usually a localhost proxy |
@@ -205,9 +205,9 @@ particular tool.
 
 ### 1. Download
 
-Grab both files from the [Releases](https://github.com/Bileneret/context-lens/releases/latest) page of this repository:
+Grab both files from the [Releases](https://github.com/Bileneret/context-tally/releases/latest) page of this repository:
 
-- `context-lens-vX.Y.Z.zip`
+- `context-tally-vX.Y.Z.zip`
 - `SHA256SUMS.txt`
 
 ### 2. Verify the checksum
@@ -224,7 +224,7 @@ Windows PowerShell:
 
 ```powershell
 $expected = (Get-Content .\SHA256SUMS.txt).Split(" ")[0]
-$actual   = (Get-FileHash .\context-lens-vX.Y.Z.zip -Algorithm SHA256).Hash.ToLower()
+$actual   = (Get-FileHash .\context-tally-vX.Y.Z.zip -Algorithm SHA256).Hash.ToLower()
 if ($actual -eq $expected) { "checksum OK" } else { "CHECKSUM MISMATCH" }
 ```
 
@@ -234,7 +234,7 @@ if ($actual -eq $expected) { "checksum OK" } else { "CHECKSUM MISMATCH" }
 running code:
 
 ```bash
-agy plugin validate --strict ./context-lens-vX.Y.Z.zip
+agy plugin validate --strict ./context-tally-vX.Y.Z.zip
 ```
 
 On Windows the CLI usually lives at `%USERPROFILE%\.gemini\bin\agy.exe`.
@@ -245,25 +245,25 @@ Extract the archive into the plugins directory:
 
 | Platform | Path |
 | :--- | :--- |
-| macOS / Linux | `~/.gemini/config/plugins/context-lens/` |
-| Windows | `%USERPROFILE%\.gemini\config\plugins\context-lens\` |
+| macOS / Linux | `~/.gemini/config/plugins/context-tally/` |
+| Windows | `%USERPROFILE%\.gemini\config\plugins\context-tally\` |
 
 Or let the CLI install the extracted folder:
 
 ```bash
-agy plugin install ./context-lens
+agy plugin install ./context-tally
 ```
 
 ### 5. Enable and open
 
-1. Open **Customizations → Installed**, find **Context Lens** and enable it.
+1. Open **Customizations → Installed**, find **Context Tally** and enable it.
 2. Open the side pane from `+` (the `aux_pane` surface) or the **Plugins** tab
    (`global`). Both work with an empty `{}` tool input.
 3. To use the `inline` surface, enable it in the settings drawer inside the widget,
-   then restart the MCP server (**Customizations → Installed → Context Lens → MCP →
+   then restart the MCP server (**Customizations → Installed → Context Tally → MCP →
    Restart**) and start a new chat. The card is not attached to every reply
    automatically: ask the agent to show the context (for example *"show context"*),
-   which calls `show_context_lens_inline` and renders a compact snapshot card at that
+   which calls `show_context_inline` and renders a compact snapshot card at that
    point in the chat.
 
 ### Build from source
@@ -271,7 +271,7 @@ agy plugin install ./context-lens
 ```bash
 npm ci
 npm run build     # dist/server.mjs + dist/app.html
-npm run package   # release/context-lens-vX.Y.Z.zip + release/SHA256SUMS.txt
+npm run package   # release/context-tally-vX.Y.Z.zip + release/SHA256SUMS.txt
 npm test
 ```
 
@@ -282,7 +282,7 @@ npm test
 
 ## Privacy and disclaimer
 
-Context Lens reads only what is already stored on your machine, in read-only mode:
+Context Tally reads only what is already stored on your machine, in read-only mode:
 
 - `~/.gemini/antigravity/brain/**` — `transcript.jsonl` and `transcript_full.jsonl`;
 - `~/.gemini/antigravity/annotations/*.pbtxt` — conversation titles and

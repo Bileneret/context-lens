@@ -1,7 +1,7 @@
 /**
  * Secret redaction for anything that leaves the local machine / process.
  *
- * Titles and notes are the only free-form strings Context Lens displays, so
+ * Titles and notes are the only free-form strings Context Tally displays, so
  * they are scrubbed before they reach the MCP payload, stderr, or disk.
  */
 

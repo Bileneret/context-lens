@@ -1,7 +1,7 @@
 /**
  * Breakdown engine: turns a transcript analysis, an optional SQLite snapshot,
  * a configuration scan and the user settings into one compact
- * {@link ContextLensPayload}.
+ * {@link ContextTallyPayload}.
  *
  * Two category modes are supported (see IMPLEMENTATION_PLAN.md, section 4):
  *
@@ -18,9 +18,9 @@ import type {
   BreakdownSource,
   CacheMetrics,
   CompactionStats,
-  ContextLensPayload,
+  ContextTallyPayload,
   ConversationSummary,
-  LensSettings,
+  TallySettings,
   TopHeavyStep,
   WarningCode,
 } from "../shared/types.ts";
@@ -46,7 +46,7 @@ import { estimateTokensFromChars } from "./tokens.ts";
 /** One file identity used in the revision fingerprint. */
 export type TranscriptStat = { mtimeMs: number; size: number };
 
-/** Inputs of {@link buildContextLensPayload}. */
+/** Inputs of {@link buildContextTallyPayload}. */
 export type BreakdownInput = {
   conversation: ConversationEntry | null;
   /** Up to 15 newest conversations, already sorted by discovery. */
@@ -54,7 +54,7 @@ export type BreakdownInput = {
   analysis: TranscriptAnalysis;
   db: DbConversationSnapshot | null;
   config: ConfigScanResult;
-  settings: LensSettings;
+  settings: TallySettings;
   transcriptStat: TranscriptStat | null;
   /** Explicit database file identity; overrides `db.stat` when set. */
   dbStat?: DbStat | null;
@@ -71,7 +71,7 @@ export type RevisionInput = {
   transcriptStat: TranscriptStat | null;
   dbStat: DbStat | null;
   configFingerprint: string;
-  settings: LensSettings;
+  settings: TallySettings;
   activeAnnotationKey?: string | null;
   conversationIds?: readonly string[];
   transcriptReadFailed?: boolean;
@@ -107,7 +107,7 @@ function sortedLimitKey(record: Record<string, number>): string {
     .join(",");
 }
 
-function settingsKey(settings: LensSettings): string {
+function settingsKey(settings: TallySettings): string {
   const alerts = settings.alerts ?? DEFAULT_ALERT_SETTINGS;
   return [
     settings.language,
@@ -516,7 +516,7 @@ function buildConversationList(
   return summaries.slice(0, 15);
 }
 
-function copySettings(settings: LensSettings): LensSettings {
+function copySettings(settings: TallySettings): TallySettings {
   return {
     language: settings.language,
     surfaces: { ...settings.surfaces },
@@ -539,9 +539,9 @@ function dbUsageTotal(db: DbConversationSnapshot | null): number | null {
  * Builds one immutable snapshot for the view.
  *
  * Keep this function deterministic: the same inputs must produce the same
- * `revision`, otherwise `refresh_context_lens` loses its fast path.
+ * `revision`, otherwise `refresh_context_usage` loses its fast path.
  */
-export function buildContextLensPayload(input: BreakdownInput): ContextLensPayload {
+export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPayload {
   const { analysis, db, config, settings, conversation } = input;
   const generatedAt = input.generatedAt ?? new Date().toISOString();
 
@@ -581,7 +581,7 @@ export function buildContextLensPayload(input: BreakdownInput): ContextLensPaylo
 
   const warnings: string[] = [];
 
-  let status: ContextLensPayload["status"];
+  let status: ContextTallyPayload["status"];
   if (conversation === null) {
     status = "empty";
   } else if (isPostCompaction) {
