@@ -442,6 +442,7 @@ export function decodeConversationMetadata(
   if (
     model === null &&
     requestBudgetTokens === null &&
+    contextUsedTokens === null &&
     checkpointerLimitTokens === null &&
     groups.length === 0 &&
     usage === null

@@ -104,6 +104,7 @@ type GenSpec = {
   responseModel?: string;
   displayModel?: string;
   budget?: number;
+  contextUsed?: number;
   groups?: GroupSpec[];
   usage?: { input?: number; cache?: number; output?: number };
 };
@@ -116,6 +117,7 @@ function encodeGenMetadata(spec: GenSpec): Buffer {
   }
 
   const contextWindow = Buffer.concat([
+    ...(spec.contextUsed === undefined ? [] : [fieldVarint(1, spec.contextUsed)]),
     ...(spec.budget === undefined ? [] : [fieldVarint(4, spec.budget)]),
     ...(spec.groups === undefined ? [] : [fieldBytes(3, encodeBreakdown(spec.groups))]),
   ]);
@@ -215,6 +217,42 @@ describe("decodeConversationMetadata", () => {
       null,
     );
     assert.equal(display?.model, "Gemini 4 Neon (High)");
+  });
+
+  it("prefers the response model over the planner config model", () => {
+    const decoded = decodeConversationMetadata(
+      encodeGenMetadata({
+        model: "gemini-4-neon",
+        responseModel: "claude-sonnet-4-6",
+        groups: SAMPLE_GROUPS,
+      }),
+      null,
+    );
+    assert.equal(decoded?.model, "claude-sonnet-4-6");
+    assert.equal(decoded?.modelSource, "db_response");
+  });
+
+  it("records where the model name came from", () => {
+    const planner = decodeConversationMetadata(
+      encodeGenMetadata({ model: "gemini-4-neon", groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(planner?.modelSource, "db_planner");
+
+    const display = decodeConversationMetadata(
+      encodeGenMetadata({ displayModel: "Gemini 4 Neon", groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(display?.modelSource, "db_display");
+  });
+
+  it("decodes the context window used/limit pair", () => {
+    const decoded = decodeConversationMetadata(
+      encodeGenMetadata({ contextUsed: 93_970, budget: 160_000, groups: SAMPLE_GROUPS }),
+      null,
+    );
+    assert.equal(decoded?.contextUsedTokens, 93_970);
+    assert.equal(decoded?.requestBudgetTokens, 160_000);
   });
 
   it("redacts secrets that end up in the model field", () => {

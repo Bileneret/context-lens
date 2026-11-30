@@ -334,6 +334,61 @@ describe("exact_db breakdown", () => {
   });
 });
 
+describe("model and context window source", () => {
+  it("prefers the database response model over the transcript", () => {
+    const payload = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ model: "gemini-4-neon", activePlannerSteps: [step(1000, 0)] }),
+        db: makeDb(SAMPLE_GROUPS, {
+          model: "claude-sonnet-4-6",
+          modelSource: "db_response",
+        }),
+      }),
+    );
+
+    assert.equal(payload.conversation?.model, "claude-sonnet-4-6");
+    assert.equal(payload.modelSource, "db_response");
+  });
+
+  it("falls back to the transcript and reports it", () => {
+    const payload = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ model: "gemini-4-neon", activePlannerSteps: [step(1000, 0)] }),
+        db: null,
+      }),
+    );
+    assert.equal(payload.modelSource, "transcript");
+    assert.equal(payload.usageLimit?.basis, "unavailable");
+  });
+
+  it("exposes the inferred used/limit pair without treating it as a quota", () => {
+    const inferred = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
+        db: makeDb(SAMPLE_GROUPS, { contextUsedTokens: 4500, requestBudgetTokens: 160_000 }),
+      }),
+    );
+    assert.deepEqual(inferred.usageLimit, {
+      used: 4500,
+      limit: 160_000,
+      basis: "inferred",
+    });
+
+    // A database without f10.1 still carries the field, marked unavailable.
+    const unavailable = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(1000, 0)] }),
+        db: makeDb(SAMPLE_GROUPS, { contextUsedTokens: undefined }),
+      }),
+    );
+    assert.deepEqual(unavailable.usageLimit, {
+      used: null,
+      limit: 512_000,
+      basis: "unavailable",
+    });
+  });
+});
+
 describe("estimated breakdown", () => {
   it("sums to exactly the prompt total and 100%", () => {
     const analysis = makeAnalysis({

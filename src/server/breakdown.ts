@@ -22,8 +22,10 @@ import type {
   ConversationSummary,
   DataMode,
   DbStatus,
+  ModelSource,
   TallySettings,
   TopHeavyStep,
+  UsageLimit,
   WarningCode,
 } from "../shared/types.ts";
 import {
@@ -672,7 +674,13 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
   const { analysis, db, config, settings, conversation } = input;
   const generatedAt = input.generatedAt ?? new Date().toISOString();
 
-  const model = analysis.model ?? db?.model ?? null;
+  const model = db?.model ?? analysis.model ?? null;
+  const modelSource: ModelSource =
+    db?.model !== null && db?.model !== undefined
+      ? (db.modelSource ?? "db_planner")
+      : analysis.model !== null
+        ? "transcript"
+        : "none";
   const conversationOverride =
     conversation !== null
       ? settings.windowLimitOverrides[conversation.id] ?? null
@@ -790,6 +798,14 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     input.dbRows !== null && input.dbRows !== undefined && !schemaChanged
       ? buildLatencyMetrics(input.dbRows)
       : null;
+
+  // `f9.f10.1` / `f9.f10.4` describe the context window, not a plan quota; the
+  // semantic is inferred from the field pair, never labelled exact.
+  const usageLimit: UsageLimit = {
+    used: db?.contextUsedTokens ?? null,
+    limit: db?.requestBudgetTokens ?? null,
+    basis: (db?.contextUsedTokens ?? null) !== null ? "inferred" : "unavailable",
+  };
 
   if (conversation === null) {
     warnings.push("No conversation found");
@@ -910,6 +926,8 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     generation: analysis.generation,
     dataMode,
     dbStatus,
+    modelSource,
+    usageLimit,
     categories,
     ...(!schemaChanged && exactMapping.unattributed !== null
       ? { unattributed: { ...exactMapping.unattributed } }
