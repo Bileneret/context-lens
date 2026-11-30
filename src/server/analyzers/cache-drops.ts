@@ -120,9 +120,11 @@ export function buildCacheDiagnostics(
     const timed = Number.isFinite(prevMs) && Number.isFinite(currMs);
 
     if (timed && currMs - prevMs >= CACHE_TTL_PAUSE_MS) {
+      // S2 is not closed: the 5-minute provider TTL is a documented heuristic,
+      // not a measured fact, so the reason must not claim `exact` (F-0.5.0.10).
       reasons.push({
         kind: "ttl_pause",
-        confidence: "exact",
+        confidence: "heuristic",
         detail: `${Math.round((currMs - prevMs) / 60_000)}m`,
       });
     }

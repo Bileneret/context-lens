@@ -416,6 +416,12 @@ describe("models", () => {
     assert.equal(builtin.effectiveLimitTokens, 512_000);
     assert.equal(builtin.effectiveLimitSource, "builtin");
     assert.equal(builtin.nativeWindowTokens, 1_048_576);
+    // The native window is a product-table value, never a host measurement.
+    assert.equal(builtin.nativeWindowBasis, "assumption");
+    assert.equal(
+      resolveDualCapLimits("unknown-model").nativeWindowBasis,
+      "unavailable",
+    );
 
     const requestBudget = resolveDualCapLimits("gemini-4-neon", {
       dbRequestBudgetTokens: 400_000,

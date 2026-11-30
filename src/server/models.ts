@@ -129,6 +129,11 @@ export type DualCapResolution = {
   effectiveLimitSource: EffectiveLimitSource;
   /** Model's native context window. */
   nativeWindowTokens: number | null;
+  /**
+   * How {@link nativeWindowTokens} must be labelled. The value comes from a
+   * product table, not from the host, so it is an assumption (F-0.5.0.10).
+   */
+  nativeWindowBasis: "assumption" | "unavailable";
   /** Normalized registry key that matched, when there was one. */
   matchedKey: string | null;
 };
@@ -315,6 +320,7 @@ export function resolveDualCapLimits(
         effectiveLimitTokens: candidate.value,
         effectiveLimitSource: candidate.source,
         nativeWindowTokens,
+        nativeWindowBasis: nativeWindowTokens === null ? "unavailable" : "assumption",
         matchedKey: overrideMatch?.key ?? builtinMatch?.key ?? null,
       };
     }
@@ -324,6 +330,7 @@ export function resolveDualCapLimits(
     effectiveLimitTokens: null,
     effectiveLimitSource: "unknown",
     nativeWindowTokens,
+    nativeWindowBasis: nativeWindowTokens === null ? "unavailable" : "assumption",
     matchedKey: builtinMatch?.key ?? null,
   };
 }

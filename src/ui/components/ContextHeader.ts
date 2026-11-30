@@ -244,19 +244,36 @@ export function createContextHeader(options: ContextHeaderOptions): ContextHeade
 
     if (payload.nativeWindowTokens === null) {
       setHidden(nativePill, true);
+      nativePill.removeAttribute("title");
+      nativePill.removeAttribute("aria-label");
     } else {
       setHidden(nativePill, false);
       setText(
         nativePill,
         `${t(locale, "header.nativeWindow")}: ${formatTokens(payload.nativeWindowTokens)}`,
       );
+      // The window comes from a product table, not from the host: label it as
+      // an assumption instead of presenting it as measured (F-0.5.0.10).
+      const assumption = t(locale, "header.nativeWindowAssumption");
+      nativePill.setAttribute("title", assumption);
+      nativePill.setAttribute("aria-label", assumption);
     }
 
     if (payload.effectiveLimitSource === "unknown") {
       setHidden(sourcePill, true);
+      sourcePill.removeAttribute("title");
+      sourcePill.removeAttribute("aria-label");
     } else {
       setHidden(sourcePill, false);
       setText(sourcePill, limitSourceLabel(locale, payload.effectiveLimitSource));
+      if (payload.effectiveLimitSource === "builtin") {
+        const assumption = t(locale, "header.builtinAssumption");
+        sourcePill.setAttribute("title", assumption);
+        sourcePill.setAttribute("aria-label", assumption);
+      } else {
+        sourcePill.removeAttribute("title");
+        sourcePill.removeAttribute("aria-label");
+      }
     }
 
     if (payload.outputTokens === null) {

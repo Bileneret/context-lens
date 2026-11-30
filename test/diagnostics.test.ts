@@ -1137,7 +1137,7 @@ describe("buildCacheDiagnostics", () => {
     ]);
   });
 
-  it("adds an exact ttl_pause reason for a five-minute gap", () => {
+  it("marks a five-minute ttl_pause as heuristic", () => {
     const analysis = makeAnalysis({
       activePlannerSteps: [
         makeStep({ stepIndex: 1, inputTokens: 100, cacheReadTokens: 900, createdAt: isoAt(0) }),
@@ -1151,7 +1151,7 @@ describe("buildCacheDiagnostics", () => {
     });
 
     assert.deepEqual(firstDrop(buildCache(analysis)).reasons, [
-      { kind: "ttl_pause", confidence: "exact", detail: "5m" },
+      { kind: "ttl_pause", confidence: "heuristic", detail: "5m" },
     ]);
   });
 
@@ -1300,7 +1300,7 @@ describe("buildCacheDiagnostics", () => {
     );
     assert.deepEqual(
       drop.reasons.map((reason) => reason.confidence),
-      ["exact", "exact", "exact", "heuristic", "heuristic"],
+      ["exact", "exact", "heuristic", "heuristic", "heuristic"],
     );
     assert.equal(drop.reasons[0]?.kind, "checkpoint");
     assert.equal(
