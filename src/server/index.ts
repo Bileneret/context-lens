@@ -49,6 +49,7 @@ import {
   type GeminiPaths,
 } from "./paths.ts";
 import { loadSettings, saveSettings } from "./storage.ts";
+import { buildSubagentTree } from "./subagents.ts";
 import {
   conversationSummariesPath,
   readConversationSummaries,
@@ -315,6 +316,15 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
         }
       : null;
 
+  // Depth-1 tree only: the active root plus its direct children (≤ 25).
+  const subagents = await buildSubagentTree({
+    activeId: conversation?.id ?? null,
+    summaries: summaries.status === "ok" ? summaries.rows : [],
+    paths,
+    readChildTokens: dbStatus === "ok",
+    dbOptions,
+  });
+
   return buildContextTallyPayload({
     conversation,
     conversations,
@@ -328,6 +338,7 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
     dbStatus,
     summaries: summaries.status === "ok" ? summaries.rows : null,
     dbRows,
+    subagents,
     transcriptReadFailed,
   });
 }

@@ -23,6 +23,7 @@ import type {
   DataMode,
   DbStatus,
   ModelSource,
+  SubagentSummary,
   TallySettings,
   TopHeavyStep,
   UsageLimit,
@@ -76,6 +77,8 @@ export type BreakdownInput = {
     genMetadata: readonly Buffer[];
     stepMetadata: readonly Buffer[];
   } | null;
+  /** Depth-1 subagent tree of the active conversation. */
+  subagents?: SubagentSummary | null;
   /** The conversation transcript could not be read at all. */
   transcriptReadFailed?: boolean;
   generatedAt?: string;
@@ -934,6 +937,9 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
       : {}),
     ...(categoriesCoverage !== null ? { categoriesCoverage } : {}),
     ...(latencyStats !== null ? { latency: latencyStats.latency } : {}),
+    ...(input.subagents !== null && input.subagents !== undefined
+      ? { subagents: input.subagents }
+      : {}),
     cache: buildCacheMetrics(analysis, isPostCompaction),
     warnings,
     ...(warningCodes.length > 0 ? { warningCodes } : {}),
