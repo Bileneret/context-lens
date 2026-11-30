@@ -41,6 +41,7 @@ import {
   buildStepDelta,
 } from "./diagnostics.ts";
 import type { ConversationEntry } from "./discovery.ts";
+import { buildLatencyMetrics } from "./latency.ts";
 import { resolveDualCapLimits } from "./models.ts";
 import { isSchemaChanged, KNOWN_GROUP_TYPES as SCHEMA_GROUP_TYPES } from "./schema.ts";
 import type { SummaryRow } from "./summaries.ts";
@@ -68,6 +69,11 @@ export type BreakdownInput = {
   dbStatus?: DbStatus | null;
   /** Rows from `conversation_summaries.db`; `null`/empty falls back to discovery. */
   summaries?: readonly SummaryRow[] | null;
+  /** Full-row read of the active database (ordinal pairs, latency). */
+  dbRows?: {
+    genMetadata: readonly Buffer[];
+    stepMetadata: readonly Buffer[];
+  } | null;
   /** The conversation transcript could not be read at all. */
   transcriptReadFailed?: boolean;
   generatedAt?: string;
@@ -779,6 +785,12 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     input.dbStatus ??
     (input.dbReadFailed === true ? "read_failed" : db !== null ? "ok" : "absent");
 
+  // Latency needs every row, so it is only computed when the caller read them.
+  const latencyStats =
+    input.dbRows !== null && input.dbRows !== undefined && !schemaChanged
+      ? buildLatencyMetrics(input.dbRows)
+      : null;
+
   if (conversation === null) {
     warnings.push("No conversation found");
   } else if (status === "post_compaction") {
@@ -903,6 +915,7 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
       ? { unattributed: { ...exactMapping.unattributed } }
       : {}),
     ...(categoriesCoverage !== null ? { categoriesCoverage } : {}),
+    ...(latencyStats !== null ? { latency: latencyStats.latency } : {}),
     cache: buildCacheMetrics(analysis, isPostCompaction),
     warnings,
     ...(warningCodes.length > 0 ? { warningCodes } : {}),

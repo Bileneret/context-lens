@@ -25,6 +25,7 @@ import { scanConfig, type ConfigScanResult } from "./config_reader.ts";
 import {
   inspectConversationDb,
   readConversationDbDetailed,
+  readConversationRows,
   statConversationDb,
   type DbConversationSnapshot,
   type DbStat,
@@ -300,6 +301,20 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
     dbOptions,
   );
 
+  // Full rows are only read for the active conversation (never the corpus) and
+  // only when the latest-row read already succeeded.
+  const rowsResult =
+    conversation === null
+      ? null
+      : await readConversationRows(conversationDbPath(paths, conversation.id), dbOptions);
+  const dbRows =
+    rowsResult?.status === "ok" && rowsResult.rows !== null
+      ? {
+          genMetadata: rowsResult.rows.genMetadata,
+          stepMetadata: rowsResult.rows.stepMetadata,
+        }
+      : null;
+
   return buildContextTallyPayload({
     conversation,
     conversations,
@@ -312,6 +327,7 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
     dbReadFailed,
     dbStatus,
     summaries: summaries.status === "ok" ? summaries.rows : null,
+    dbRows,
     transcriptReadFailed,
   });
 }
