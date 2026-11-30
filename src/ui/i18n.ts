@@ -65,6 +65,11 @@ export const EN_MESSAGES = {
   "accuracy.postCompaction": "Post-compaction",
   "accuracy.empty": "Empty 0%",
   "accuracy.none": "No breakdown",
+  "accuracy.dbReadFailed": "DB read failed",
+  "accuracy.transcriptNode": "Transcript (Node)",
+  "accuracy.transcriptNoDb": "Transcript (no DB)",
+  "accuracy.dbEmpty": "DB empty",
+  "accuracy.dbGroupsMissing": "DB groups missing",
 
   "source.conversation_override": "Override",
   "source.db_request_budget": "DB budget",
@@ -368,6 +373,11 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "accuracy.postCompaction": "После компакции",
   "accuracy.empty": "Пусто 0%",
   "accuracy.none": "Нет разбивки",
+  "accuracy.dbReadFailed": "Ошибка чтения БД",
+  "accuracy.transcriptNode": "Лог (Node)",
+  "accuracy.transcriptNoDb": "Лог (без БД)",
+  "accuracy.dbEmpty": "БД пуста",
+  "accuracy.dbGroupsMissing": "Групп БД нет",
 
   "source.conversation_override": "Переопределение",
   "source.db_request_budget": "Бюджет из БД",
@@ -1027,14 +1037,19 @@ export function stepKindLabel(
  * Accuracy badge for the current payload.
  *
  * Order matters: the empty/post-compaction states describe the whole snapshot,
- * the source badge only describes the numbers.
+ * the source badge only describes the numbers. `dataMode`/`dbStatus` are the
+ * v0.5.0 contract (five database states plus the exact path); payloads written
+ * before v0.5.0 fall back to the `breakdownSource` rules.
  */
 export function accuracyBadge(
   locale: Language | string | null | undefined,
   payload: Pick<
     ContextTallyPayload,
     "status" | "breakdownSource" | "generation" | "totalPromptTokens"
-  >,
+  > & {
+    dataMode?: ContextTallyPayload["dataMode"];
+    dbStatus?: ContextTallyPayload["dbStatus"];
+  },
 ): { label: string; tone: "exact" | "estimated" | "muted" } {
   switch (payload.status) {
     case "empty":
@@ -1047,6 +1062,25 @@ export function accuracyBadge(
       return { label: t(locale, "accuracy.legacy"), tone: "muted" };
     default:
       break;
+  }
+
+  if (payload.dataMode === "exact_db") {
+    return { label: t(locale, "accuracy.exact"), tone: "exact" };
+  }
+  if (payload.dataMode === "transcript_fallback") {
+    switch (payload.dbStatus) {
+      case "read_failed":
+        return { label: t(locale, "accuracy.dbReadFailed"), tone: "muted" };
+      case "sqlite_unavailable":
+        return { label: t(locale, "accuracy.transcriptNode"), tone: "estimated" };
+      case "absent":
+        return { label: t(locale, "accuracy.transcriptNoDb"), tone: "estimated" };
+      case "empty":
+        return { label: t(locale, "accuracy.dbEmpty"), tone: "estimated" };
+      case "ok":
+      default:
+        return { label: t(locale, "accuracy.dbGroupsMissing"), tone: "estimated" };
+    }
   }
 
   if (payload.breakdownSource === "exact_db") {

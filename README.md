@@ -195,9 +195,10 @@ particular tool.
 ## Requirements
 
 - Antigravity App with MCP Apps support (`v2.34.0+`).
-- Node.js `^20.19.0 || >=22.12.0` for building. At runtime, any Node the app can launch
-  works: `node:sqlite` is used when available (Node ≥ 22.5) and the transcript fallback
-  otherwise.
+- Node.js `^20.19.0 || >=22.13.0` for building. Exact database numbers require
+  **Node ≥ 22.13.0**: on 22.12.0 `node:sqlite` is still hidden behind
+  `--experimental-sqlite`. Node 20.19 runs the transcript fallback and shows a
+  `Transcript (Node)` badge instead of exact database rows.
 - No Python. No browser automation. No network access.
 
 ---

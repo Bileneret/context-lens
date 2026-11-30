@@ -49,6 +49,11 @@ import {
 } from "./paths.ts";
 import { loadSettings, saveSettings } from "./storage.ts";
 import {
+  conversationSummariesPath,
+  readConversationSummaries,
+  type SummaryRow,
+} from "./summaries.ts";
+import {
   emptyTranscriptAnalysis,
   TranscriptCache,
   type TranscriptAnalysis,
@@ -130,7 +135,22 @@ const paths: GeminiPaths = resolveGeminiPaths();
 const startupSettings = loadSettings(dataDir);
 const transcripts = new TranscriptCache();
 
+/**
+ * `CONTEXT_TALLY_DISABLE_SQLITE=1` reproduces the Node 20 path on a modern
+ * runtime (tests and manual diagnosis); it never affects the data on disk.
+ */
+const disableSqlite = process.env.CONTEXT_TALLY_DISABLE_SQLITE === "1";
+const dbOptions = disableSqlite ? { disableSqlite: true } : {};
+
 logStartup(startupSettings);
+
+/** Emits the transcript-fallback warning at most once per process. */
+let loggedFallback = false;
+function noteDataFallback(mode: string): void {
+  if (loggedFallback) return;
+  loggedFallback = true;
+  logEvent("db_read", { mode, code: "fallback" });
+}
 
 /* -------------------------------------------------------------------------- */
 /* Snapshot assembly                                                          */
@@ -192,6 +212,7 @@ async function loadSnapshotInputs(conversationId?: string | null): Promise<{
   transcriptReadFailed: boolean;
   dbStat: DbStat | null;
   dbReadFailed: boolean;
+  dbStatus: ContextTallyPayload["dbStatus"] | null;
 }> {
   const settings = loadSettings(dataDir);
   const conversation = resolveConversation(conversationId, settings);
@@ -200,7 +221,13 @@ async function loadSnapshotInputs(conversationId?: string | null): Promise<{
   const dbResult =
     conversation === null
       ? null
-      : await readConversationDbDetailed(conversationDbPath(paths, conversation.id));
+      : await readConversationDbDetailed(
+          conversationDbPath(paths, conversation.id),
+          dbOptions,
+        );
+  if (dbResult?.status === "sqlite_unavailable") {
+    noteDataFallback("transcript_fallback");
+  }
   // Workspace files add breakdown rows but never change `configFingerprint`,
   // so the panel and its drill-downs scan config with the detected workspace.
   const config = scanConfig(paths, settings, analysis.detectedWorkspaceDir);
@@ -215,6 +242,7 @@ async function loadSnapshotInputs(conversationId?: string | null): Promise<{
     transcriptReadFailed: readFailed,
     dbStat: dbResult?.stat ?? null,
     dbReadFailed: dbResult?.status === "read_failed",
+    dbStatus: dbResult?.status ?? (conversation === null ? "absent" : null),
   };
 }
 
@@ -229,6 +257,8 @@ function snapshotFromInputs(inputs: {
   transcriptReadFailed: boolean;
   dbStat: DbStat | null;
   dbReadFailed: boolean;
+  dbStatus: ContextTallyPayload["dbStatus"] | null;
+  summaries?: readonly SummaryRow[] | null;
 }): ContextTallyPayload {
   return buildContextTallyPayload({
     conversation: inputs.conversation,
@@ -240,6 +270,8 @@ function snapshotFromInputs(inputs: {
     transcriptStat: inputs.stat,
     dbStat: inputs.dbStat,
     dbReadFailed: inputs.dbReadFailed,
+    dbStatus: inputs.dbStatus,
+    summaries: inputs.summaries ?? null,
     transcriptReadFailed: inputs.transcriptReadFailed,
   });
 }
@@ -255,10 +287,18 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
     transcriptReadFailed,
     dbStat,
     dbReadFailed,
+    dbStatus,
   } = await loadSnapshotInputs(conversationId);
   const conversations = discoverConversations(paths, {
     limit: CONVERSATION_LIST_LIMIT,
   });
+
+  // The summaries database is the list source on Node >= 22.13.0; on Node 20
+  // (or a missing file) `summaries` stays empty and discovery wins.
+  const summaries = await readConversationSummaries(
+    conversationSummariesPath(paths.antigravityDir),
+    dbOptions,
+  );
 
   return buildContextTallyPayload({
     conversation,
@@ -270,6 +310,8 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
     transcriptStat: stat,
     dbStat,
     dbReadFailed,
+    dbStatus,
+    summaries: summaries.status === "ok" ? summaries.rows : null,
     transcriptReadFailed,
   });
 }

@@ -20,6 +20,8 @@ import type {
   CompactionStats,
   ContextTallyPayload,
   ConversationSummary,
+  DataMode,
+  DbStatus,
   TallySettings,
   TopHeavyStep,
   WarningCode,
@@ -41,6 +43,7 @@ import {
 import type { ConversationEntry } from "./discovery.ts";
 import { resolveDualCapLimits } from "./models.ts";
 import { isSchemaChanged, KNOWN_GROUP_TYPES as SCHEMA_GROUP_TYPES } from "./schema.ts";
+import type { SummaryRow } from "./summaries.ts";
 import type { TranscriptAnalysis } from "./transcript.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
 
@@ -61,6 +64,10 @@ export type BreakdownInput = {
   dbStat?: DbStat | null;
   /** The conversation database could not be read at all. */
   dbReadFailed?: boolean;
+  /** Outcome of the database read (`dbStatus` of the payload). */
+  dbStatus?: DbStatus | null;
+  /** Rows from `conversation_summaries.db`; `null`/empty falls back to discovery. */
+  summaries?: readonly SummaryRow[] | null;
   /** The conversation transcript could not be read at all. */
   transcriptReadFailed?: boolean;
   generatedAt?: string;
@@ -557,13 +564,64 @@ function toSummary(
   };
 }
 
+/** Locale-independent id comparison for equal timestamps. */
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+/** Placeholder title for a summary row whose title is empty. */
+function fallbackTitle(id: string): string {
+  return `Conversation ${id.slice(0, 8)}`;
+}
+
+/**
+ * Builds the selector list.
+ *
+ * On Node >= 22.13.0 the summaries database is the source of truth for titles,
+ * activity time and step counts; discovery only fills the annotation flags. On
+ * Node 20 (or a missing summaries database) the older discovery list is used.
+ */
 function buildConversationList(
   input: BreakdownInput,
   activeModel: string | null,
 ): ConversationSummary[] {
-  const summaries = input.conversations.map((entry) =>
-    toSummary(entry, "unknown", null),
-  );
+  const summaryRows = input.summaries ?? [];
+  const at = new Date(0).toISOString();
+  let summaries: ConversationSummary[];
+
+  if (summaryRows.length > 0) {
+    const discovered = new Map(input.conversations.map((entry) => [entry.id, entry]));
+    const ordered = [...summaryRows].sort((left, right) => {
+      const leftTime = left.lastModifiedMs ?? 0;
+      const rightTime = right.lastModifiedMs ?? 0;
+      if (rightTime !== leftTime) return rightTime - leftTime;
+      return compareIds(left.id, right.id);
+    });
+
+    summaries = ordered.slice(0, 15).map((row) => {
+      const entry = discovered.get(row.id);
+      return {
+        id: row.id,
+        title:
+          row.title.length > 0
+            ? row.title
+            : (entry?.title ?? fallbackTitle(row.id)),
+        updatedAt:
+          row.lastModifiedMs !== null
+            ? new Date(row.lastModifiedMs).toISOString()
+            : (entry?.updatedAt ?? at),
+        generation: "unknown" as const,
+        model: null,
+        hasAnnotation: entry?.hasAnnotation ?? false,
+        isSubagent: entry?.isSubagent ?? ((row.nestingDepth ?? 0) > 0),
+        stepCount: row.stepCount,
+      };
+    });
+  } else {
+    summaries = input.conversations.map((entry) => toSummary(entry, "unknown", null));
+  }
 
   if (input.conversation !== null) {
     const active = toSummary(
@@ -572,7 +630,7 @@ function buildConversationList(
       activeModel,
     );
     const index = summaries.findIndex((entry) => entry.id === input.conversation?.id);
-    if (index >= 0) summaries[index] = active;
+    if (index >= 0) summaries[index] = { ...summaries[index], ...active };
     else summaries.unshift(active);
   }
 
@@ -713,6 +771,14 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
       ? Math.min(1, Math.max(0, exactMapping.mappedTokens / totalPromptTokens))
       : null;
 
+  // `exact_db` is only claimed when the five rows really came from typed,
+  // schema-checked database groups; everything else is the transcript path.
+  const dataMode: DataMode =
+    breakdownSource === "exact_db" ? "exact_db" : "transcript_fallback";
+  const dbStatus: DbStatus =
+    input.dbStatus ??
+    (input.dbReadFailed === true ? "read_failed" : db !== null ? "ok" : "absent");
+
   if (conversation === null) {
     warnings.push("No conversation found");
   } else if (status === "post_compaction") {
@@ -830,6 +896,8 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     contextWindowTokens: effectiveLimitTokens ?? limits.nativeWindowTokens,
     usedFraction,
     generation: analysis.generation,
+    dataMode,
+    dbStatus,
     categories,
     ...(!schemaChanged && exactMapping.unattributed !== null
       ? { unattributed: { ...exactMapping.unattributed } }
