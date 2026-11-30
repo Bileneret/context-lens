@@ -24,6 +24,11 @@
 import { statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { sanitizeTitle } from "../shared/redact.ts";
+import {
+  checkSchema,
+  KNOWN_GROUP_TYPES,
+  type DbSchemaReport,
+} from "./schema.ts";
 
 /** `TopLevelTokenGroup` type ids stored by Antigravity. */
 export const TOKEN_GROUP = Object.freeze({
@@ -71,14 +76,26 @@ export type DbStat = {
 /** Everything read from one conversation database. */
 export type DbConversationSnapshot = {
   model: string | null;
+  /** Where {@link model} came from; `null` when the database did not name one. */
+  modelSource?: DbModelSource | null;
   /** `chat_start.context_window_metadata` field 4. */
   requestBudgetTokens: number | null;
+  /** `chat_start.context_window_metadata` field 1 (`usageLimit.used`). */
+  contextUsedTokens?: number | null;
   /** `executor_metadata → field 10 → field 2 → field 5`. */
   checkpointerLimitTokens: number | null;
   groups: DbTokenGroup[];
   usage: DbUsage | null;
   stat: DbStat;
+  /** Drift-guard verdict for the database this snapshot came from. */
+  schema?: DbSchemaReport;
 };
+
+/** Which protobuf field supplied the model name. */
+export type DbModelSource =
+  | "db_response"
+  | "db_planner"
+  | "db_display";
 
 /** Outcome of one database read attempt. */
 export type DbReadStatus =
@@ -96,6 +113,8 @@ export type DbReadResult = {
   status: DbReadStatus;
   snapshot: DbConversationSnapshot | null;
   stat: DbStat | null;
+  /** Drift-guard report, when the database could be introspected. */
+  schema?: DbSchemaReport | null;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -129,35 +148,53 @@ export function readVarint(buffer: Buffer, start: number): VarintResult | null {
   return null;
 }
 
-/**
- * Walks one protobuf message and returns its top-level fields.
- *
- * Stops at the first malformed tag instead of throwing, so a schema change
- * degrades to "fields decoded so far" rather than failing the whole refresh.
- */
-export function decodeWireFields(buffer: Buffer, limit = 20_000): WireField[] {
+/** Result of a checked protobuf walk. */
+export type WireDecodeResult = {
+  fields: WireField[];
+  /**
+   * `true` when the walker consumed the whole buffer without hitting a
+   * malformed tag, an out-of-range length or the field limit. A `false` value
+   * is a drift signal: the field numbers after that point cannot be trusted.
+   */
+  ok: boolean;
+};
+
+function walkWireFields(buffer: Buffer, limit: number): WireDecodeResult {
   const fields: WireField[] = [];
   let position = 0;
+  let ok = true;
 
   while (position < buffer.length && fields.length < limit) {
     const tag = readVarint(buffer, position);
-    if (tag === null) break;
+    if (tag === null) {
+      ok = false;
+      break;
+    }
     position = tag.pos;
 
     const fieldNumber = Number(tag.value >> 3n);
     const wireType = Number(tag.value & 7n);
-    if (fieldNumber <= 0 || fieldNumber > 536_870_911) break;
+    if (fieldNumber <= 0 || fieldNumber > 536_870_911) {
+      ok = false;
+      break;
+    }
 
     if (wireType === 0) {
       const value = readVarint(buffer, position);
-      if (value === null) break;
+      if (value === null) {
+        ok = false;
+        break;
+      }
       position = value.pos;
       fields.push({ field: fieldNumber, wire: 0, varint: value.value, bytes: null });
       continue;
     }
 
     if (wireType === 1) {
-      if (position + 8 > buffer.length) break;
+      if (position + 8 > buffer.length) {
+        ok = false;
+        break;
+      }
       fields.push({
         field: fieldNumber,
         wire: 1,
@@ -170,9 +207,15 @@ export function decodeWireFields(buffer: Buffer, limit = 20_000): WireField[] {
 
     if (wireType === 2) {
       const length = readVarint(buffer, position);
-      if (length === null) break;
+      if (length === null) {
+        ok = false;
+        break;
+      }
       position = length.pos;
-      if (length.value > BigInt(buffer.length - position)) break;
+      if (length.value > BigInt(buffer.length - position)) {
+        ok = false;
+        break;
+      }
       const size = Number(length.value);
       fields.push({
         field: fieldNumber,
@@ -185,7 +228,10 @@ export function decodeWireFields(buffer: Buffer, limit = 20_000): WireField[] {
     }
 
     if (wireType === 5) {
-      if (position + 4 > buffer.length) break;
+      if (position + 4 > buffer.length) {
+        ok = false;
+        break;
+      }
       fields.push({
         field: fieldNumber,
         wire: 5,
@@ -197,10 +243,35 @@ export function decodeWireFields(buffer: Buffer, limit = 20_000): WireField[] {
     }
 
     // Wire types 3/4 (deprecated groups) and 6/7 are not used here.
+    ok = false;
     break;
   }
 
-  return fields;
+  // Hitting the field limit with bytes left is also an incomplete decode.
+  if (fields.length >= limit && position < buffer.length) ok = false;
+
+  return { fields, ok };
+}
+
+/**
+ * Walks one protobuf message and returns its top-level fields.
+ *
+ * Stops at the first malformed tag instead of throwing, so a schema change
+ * degrades to "fields decoded so far" rather than failing the whole refresh.
+ */
+export function decodeWireFields(buffer: Buffer, limit = 20_000): WireField[] {
+  return walkWireFields(buffer, limit).fields;
+}
+
+/**
+ * Checked variant of {@link decodeWireFields}: also reports whether the walk
+ * reached the end of the buffer (drift guard, F-0.5.0.3).
+ */
+export function decodeWireFieldsChecked(
+  buffer: Buffer,
+  limit = 20_000,
+): WireDecodeResult {
+  return walkWireFields(buffer, limit);
 }
 
 function firstField(fields: readonly WireField[], number: number): WireField | undefined {
@@ -317,26 +388,39 @@ export function decodeConversationMetadata(
 ): Omit<DbConversationSnapshot, "stat"> | null {
   const genFields = decodeWireFields(genMetadata);
 
-  const plannerConfig = bytesField(genFields, 3);
-  let model = plannerConfig
-    ? sanitizeModel(stringField(decodeWireFields(plannerConfig), 28))
-    : null;
-
   const chatBlock = bytesField(genFields, 1);
   const chatFields = chatBlock === null ? [] : decodeWireFields(chatBlock);
 
-  if (model === null && chatFields.length > 0) {
-    model =
-      sanitizeModel(stringField(chatFields, 19)) ??
-      sanitizeModel(stringField(chatFields, 21));
+  // Priority: response model (f19) → planner config model (f3.f28) → display
+  // name (f21). The response model is what actually answered the request, so
+  // it wins over the display label (F-0.5.0.4).
+  let model: string | null = sanitizeModel(stringField(chatFields, 19));
+  let modelSource: DbModelSource | null =
+    model === null ? null : "db_response";
+
+  if (model === null) {
+    const plannerConfig = bytesField(genFields, 3);
+    model = plannerConfig
+      ? sanitizeModel(stringField(decodeWireFields(plannerConfig), 28))
+      : null;
+    if (model !== null) modelSource = "db_planner";
+  }
+
+  if (model === null) {
+    model = sanitizeModel(stringField(chatFields, 21));
+    if (model !== null) modelSource = "db_display";
   }
 
   let requestBudgetTokens: number | null = null;
+  let contextUsedTokens: number | null = null;
   const chatStartBlock = bytesField(chatFields, 9);
   if (chatStartBlock !== null) {
     const contextWindowBlock = bytesField(decodeWireFields(chatStartBlock), 10);
     if (contextWindowBlock !== null) {
-      requestBudgetTokens = positiveField(decodeWireFields(contextWindowBlock), 4);
+      const contextFields = decodeWireFields(contextWindowBlock);
+      // `f9.f10.1` is the used part of the window; `f9.f10.4` its limit.
+      contextUsedTokens = positiveField(contextFields, 1);
+      requestBudgetTokens = positiveField(contextFields, 4);
     }
   }
 
@@ -367,7 +451,9 @@ export function decodeConversationMetadata(
 
   return {
     model,
+    modelSource,
     requestBudgetTokens,
+    contextUsedTokens,
     checkpointerLimitTokens,
     groups,
     usage,
@@ -427,6 +513,7 @@ type CacheEntry = {
   key: string;
   status: "ok" | "empty";
   snapshot: DbConversationSnapshot | null;
+  schema: DbSchemaReport | null;
 };
 
 const MAX_CACHE_ENTRIES = 64;
@@ -435,6 +522,7 @@ const snapshotCache = new Map<string, CacheEntry>();
 /** Clears the per-database cache (tests, or after an explicit refresh). */
 export function clearDbCache(): void {
   snapshotCache.clear();
+  rowsCache.clear();
 }
 
 function statFile(file: string): Stats | null {
@@ -472,7 +560,9 @@ function cloneSnapshot(snapshot: DbConversationSnapshot | null): DbConversationS
   if (snapshot === null) return null;
   return {
     model: snapshot.model,
+    modelSource: snapshot.modelSource ?? null,
     requestBudgetTokens: snapshot.requestBudgetTokens,
+    contextUsedTokens: snapshot.contextUsedTokens ?? null,
     checkpointerLimitTokens: snapshot.checkpointerLimitTokens,
     groups: snapshot.groups.map((group) => ({
       type: group.type,
@@ -481,7 +571,47 @@ function cloneSnapshot(snapshot: DbConversationSnapshot | null): DbConversationS
     })),
     usage: snapshot.usage === null ? null : { ...snapshot.usage },
     stat: { ...snapshot.stat },
+    ...(snapshot.schema === undefined
+      ? {}
+      : {
+          schema: {
+            ...snapshot.schema,
+            tables: [...snapshot.schema.tables],
+            missingTables: [...snapshot.schema.missingTables],
+            missingFields: [...snapshot.schema.missingFields],
+            unknownGroupTypes: [...snapshot.schema.unknownGroupTypes],
+            unknownStepTypes: [...snapshot.schema.unknownStepTypes],
+          },
+        }),
   };
+}
+
+/**
+ * Builds the drift-guard report for one decoded generation database.
+ *
+ * `wireOk` comes from the checked walk of the newest `gen_metadata` blob, and
+ * the unknown group types come from the decoded groups themselves (they live
+ * inside the blob, so SQL introspection cannot see them).
+ */
+function buildSchemaReport(
+  database: SqliteDatabaseLike,
+  genMetadata: Buffer | null,
+  groups: readonly DbTokenGroup[],
+): DbSchemaReport {
+  const base = checkSchema(database);
+  const wireOk =
+    genMetadata === null ? true : decodeWireFieldsChecked(genMetadata).ok;
+  const unknownGroupTypes = [
+    ...new Set(
+      groups
+        .map((group) => group.type)
+        .filter(
+          (type) => type !== 0 && !KNOWN_GROUP_TYPES.includes(type),
+        ),
+    ),
+  ].sort((left, right) => left - right);
+
+  return { ...base.report, wireOk, unknownGroupTypes };
 }
 
 type RowLike = { data?: unknown };
@@ -523,18 +653,24 @@ function readFromDatabase(
     const executorMetadata = readLatestBlob(database, "executor_metadata");
 
     if (genMetadata === null && executorMetadata === null) {
-      return { status: "empty", snapshot: null, stat };
+      return {
+        status: "empty",
+        snapshot: null,
+        stat,
+        schema: buildSchemaReport(database, genMetadata, []),
+      };
     }
 
     const decoded = decodeConversationMetadata(
       genMetadata ?? Buffer.alloc(0),
       executorMetadata,
     );
+    const schema = buildSchemaReport(database, genMetadata, decoded?.groups ?? []);
     if (decoded === null) {
-      return { status: "empty", snapshot: null, stat };
+      return { status: "empty", snapshot: null, stat, schema };
     }
 
-    return { status: "ok", snapshot: { ...decoded, stat }, stat };
+    return { status: "ok", snapshot: { ...decoded, stat, schema }, stat, schema };
   } catch {
     return { status: "read_failed", snapshot: null, stat };
   } finally {
@@ -569,7 +705,12 @@ export async function readConversationDbDetailed(
   if (useCache) {
     const cached = snapshotCache.get(dbPath);
     if (cached && cached.key === key) {
-      return { status: cached.status, snapshot: cloneSnapshot(cached.snapshot), stat };
+      return {
+        status: cached.status,
+        snapshot: cloneSnapshot(cached.snapshot),
+        stat,
+        schema: cached.schema,
+      };
     }
   }
 
@@ -601,6 +742,7 @@ export async function readConversationDbDetailed(
       key,
       status: result.status,
       snapshot: result.snapshot,
+      schema: result.schema ?? null,
     });
   }
 
@@ -608,6 +750,7 @@ export async function readConversationDbDetailed(
     status: result.status,
     snapshot: cloneSnapshot(result.snapshot),
     stat,
+    schema: result.schema ?? null,
   };
 }
 
@@ -622,6 +765,163 @@ export async function readConversationDb(
   options: DbReaderOptions = {},
 ): Promise<DbConversationSnapshot | null> {
   return (await readConversationDbDetailed(dbPath, options)).snapshot;
+}
+
+/* -------------------------------------------------------------------------- */
+/* All rows (ordinal pairs, latency)                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Every `gen_metadata` blob and every `steps.step_type = 15` metadata blob of
+ * one conversation, in `rowid` order.
+ *
+ * Ordinal pairing (F-0.5.0.3) deliberately reads rows in insertion order
+ * instead of joining on `idx`: the corpus does not guarantee an index column
+ * that is safe to join on, so the position is the only evidence available.
+ */
+export type DbConversationRows = {
+  /** `gen_metadata.data`, oldest first. */
+  genMetadata: Buffer[];
+  /** `steps.metadata` where `step_type = 15`, oldest first. */
+  stepMetadata: Buffer[];
+  schema: DbSchemaReport;
+};
+
+/** Outcome of one full-row read attempt. */
+export type DbRowsResult = {
+  status: DbReadStatus;
+  rows: DbConversationRows | null;
+  stat: DbStat | null;
+};
+
+type RowsCacheEntry = {
+  key: string;
+  status: DbReadStatus;
+  rows: DbConversationRows;
+};
+const MAX_ROWS_CACHE_ENTRIES = 8;
+const rowsCache = new Map<string, RowsCacheEntry>();
+
+function readAllBlobs(
+  database: SqliteDatabaseLike,
+  sql: string,
+): { blobs: Buffer[]; tableOk: boolean } {
+  let statement: SqliteStatementLike;
+  try {
+    statement = database.prepare(sql);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return { blobs: [], tableOk: false };
+    throw error;
+  }
+  if (typeof statement.all !== "function") return { blobs: [], tableOk: false };
+
+  const rows = statement.all();
+  if (!Array.isArray(rows)) return { blobs: [], tableOk: false };
+
+  const blobs: Buffer[] = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue;
+    const buffer = toBuffer((row as RowLike).data);
+    if (buffer !== null) blobs.push(buffer);
+  }
+  return { blobs, tableOk: true };
+}
+
+function readRowsFromDatabase(
+  sqlite: SqliteModuleLike,
+  dbPath: string,
+  stat: DbStat,
+): DbRowsResult {
+  let database: SqliteDatabaseLike | null = null;
+  try {
+    database = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const gen = readAllBlobs(
+      database,
+      "SELECT data FROM gen_metadata ORDER BY rowid",
+    );
+    const steps = readAllBlobs(
+      database,
+      "SELECT metadata AS data FROM steps WHERE step_type = 15 ORDER BY rowid",
+    );
+
+    // A single malformed blob shifts every later pair, so one failed walk
+    // marks the whole read as "wire changed" and exact numbers are withheld.
+    let wireOk = true;
+    for (const blob of gen.blobs) {
+      if (!decodeWireFieldsChecked(blob).ok) {
+        wireOk = false;
+        break;
+      }
+    }
+
+    const base = checkSchema(database, { wireOk });
+    const schema: DbSchemaReport = { ...base.report };
+    const rows: DbConversationRows = {
+      genMetadata: gen.blobs,
+      stepMetadata: steps.blobs,
+      schema,
+    };
+    const empty = gen.blobs.length === 0 && steps.blobs.length === 0;
+    return { status: empty ? "empty" : "ok", rows, stat };
+  } catch {
+    return { status: "read_failed", rows: null, stat };
+  } finally {
+    try {
+      database?.close();
+    } catch {
+      // Closing a half-open database is best-effort.
+    }
+  }
+}
+
+/**
+ * Reads every pairing-relevant row of one conversation database.
+ *
+ * Never throws. The result is cached per `(dbMtime, dbSize, walMtime, walSize)`
+ * and keyed separately from the latest-row snapshot, so the ordinary snapshot
+ * path does not pay for a full scan. Transient failures are never cached.
+ */
+export async function readConversationRows(
+  dbPath: string,
+  options: DbReaderOptions = {},
+): Promise<DbRowsResult> {
+  const stat = statConversationDb(dbPath);
+  if (stat === null) return { status: "absent", rows: null, stat: null };
+
+  const useCache =
+    options.disableSqlite !== true && options.loadSqlite === undefined;
+  const key = statCacheKey(stat);
+  if (useCache) {
+    const cached = rowsCache.get(dbPath);
+    if (cached && cached.key === key) {
+      return { status: cached.status, rows: cached.rows, stat };
+    }
+  }
+
+  const sqlite =
+    options.disableSqlite === true
+      ? null
+      : await loadSqliteSafe(options.loadSqlite ?? loadNodeSqlite);
+  if (sqlite === null) {
+    return { status: "sqlite_unavailable", rows: null, stat };
+  }
+
+  const result = readRowsFromDatabase(sqlite, dbPath, stat);
+  if (result.status === "read_failed") {
+    rowsCache.delete(dbPath);
+    return result;
+  }
+
+  if (useCache && result.rows !== null) {
+    if (rowsCache.size >= MAX_ROWS_CACHE_ENTRIES && !rowsCache.has(dbPath)) {
+      const oldest = rowsCache.keys().next().value;
+      if (typeof oldest === "string") rowsCache.delete(oldest);
+    }
+    rowsCache.set(dbPath, { key, status: result.status, rows: result.rows });
+  }
+
+  return result;
 }
 
 /* -------------------------------------------------------------------------- */
