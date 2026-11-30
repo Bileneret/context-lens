@@ -20,6 +20,8 @@
 - **Идентификаторы приведены к бренду:** внутренние типы (`ContextTallyPayload`,
   `TallySettings`, ...), CSS-классы (`.tally-*`), env-переменные (`CONTEXT_TALLY_*`) и
   ключ MCP-сервера в `mcp_config.json` (`context-tally`).
+- **Опубликовано в npm** как [`context-tally`](https://www.npmjs.com/package/context-tally):
+  пакет содержит тот же stdio-сервер и бандл `ui://context-tally/app.html`.
 
 ## [0.3.1] - 2026-11-29
 

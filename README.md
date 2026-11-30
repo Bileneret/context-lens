@@ -6,6 +6,7 @@
 
 [![CI](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Bileneret/context-tally)](https://github.com/Bileneret/context-tally/releases/latest)
+[![npm](https://img.shields.io/npm/v/context-tally)](https://www.npmjs.com/package/context-tally)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stand With Ukraine](https://raw.githubusercontent.com/vshymanskyy/StandWithUkraine/main/badges/StandWithUkraine.svg)](https://vshymanskyy.github.io/StandWithUkraine/)
 
@@ -198,6 +199,21 @@ particular tool.
   works: `node:sqlite` is used when available (Node ≥ 22.5) and the transcript fallback
   otherwise.
 - No Python. No browser automation. No network access.
+
+---
+
+## npm package
+
+The MCP server is also published as [`context-tally`](https://www.npmjs.com/package/context-tally).
+The package ships the same `dist/server.mjs` and `ui://context-tally/app.html` bundle:
+
+```bash
+npx context-tally --data-dir=/path/to/data
+```
+
+It is intended for MCP Apps-capable hosts and local debugging. Antigravity users should
+still install the plugin archive below: the app owns `${PLUGIN_DATA}` and the plugin
+surfaces, which a bare npm package cannot provide.
 
 ---
 

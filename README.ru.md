@@ -6,6 +6,7 @@
 
 [![CI](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml/badge.svg)](https://github.com/Bileneret/context-tally/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Bileneret/context-tally)](https://github.com/Bileneret/context-tally/releases/latest)
+[![npm](https://img.shields.io/npm/v/context-tally)](https://www.npmjs.com/package/context-tally)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stand With Ukraine](https://raw.githubusercontent.com/vshymanskyy/StandWithUkraine/main/badges/StandWithUkraine.svg)](https://vshymanskyy.github.io/StandWithUkraine/)
 
@@ -203,6 +204,21 @@ tools: show_context_usage, refresh_context_usage, save_view_settings
   Node приложения: при наличии `node:sqlite` (Node ≥ 22.5) работает точный режим БД,
   иначе — откат на транскрипт.
 - Без Python. Без автоматизации браузера. Без сетевых запросов.
+
+---
+
+## npm-пакет
+
+Тот же MCP-сервер опубликован как [`context-tally`](https://www.npmjs.com/package/context-tally).
+Внутри — тот же `dist/server.mjs` и бандл `ui://context-tally/app.html`:
+
+```bash
+npx context-tally --data-dir=/path/to/data
+```
+
+Пакет рассчитан на MCP Apps-совместимые хосты и локальную отладку. Пользователям
+Antigravity по-прежнему нужен архив плагина ниже: приложение само управляет
+`${PLUGIN_DATA}` и поверхностями плагина, чего голый npm-пакет дать не может.
 
 ---
 

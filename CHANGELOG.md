@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Identifiers aligned with the brand:** internal types (`ContextTallyPayload`,
   `TallySettings`, ...), CSS classes (`.tally-*`), env vars (`CONTEXT_TALLY_*`) and the
   MCP server key in `mcp_config.json` (`context-tally`).
+- **Published on npm** as [`context-tally`](https://www.npmjs.com/package/context-tally):
+  the package ships the same stdio server and the `ui://context-tally/app.html` bundle.
 
 ## [0.3.1] - 2026-11-29
 
