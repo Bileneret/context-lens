@@ -322,6 +322,10 @@ export const EN_MESSAGES = {
     "Database token groups use an unrecognized schema; falling back to estimates.",
   "warning.db_groups_unreadable":
     "Database token groups could not be parsed; falling back to estimates.",
+  "warning.db_groups_untyped":
+    "Untyped database groups are counted separately from the five categories.",
+  "warning.db_schema_changed":
+    "Conversation database schema changed; exact numbers are withheld.",
 } as const;
 
 /** Every translatable key. */
@@ -621,6 +625,10 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
     "Группы токенов БД имеют неизвестную схему; используется оценка.",
   "warning.db_groups_unreadable":
     "Не удалось разобрать группы токенов БД; используется оценка.",
+  "warning.db_groups_untyped":
+    "Нетипизированные группы БД учтены отдельно от пяти категорий.",
+  "warning.db_schema_changed":
+    "Схема БД диалога изменилась; точные числа не показываются.",
 };
 
 /** Picks the dictionary for a locale; unknown values fall back to English. */
@@ -700,6 +708,10 @@ export function formatWarningCode(
       return t(locale, "warning.db_groups_unmapped");
     case "db_groups_unreadable":
       return t(locale, "warning.db_groups_unreadable");
+    case "db_groups_untyped":
+      return t(locale, "warning.db_groups_untyped");
+    case "db_schema_changed":
+      return t(locale, "warning.db_schema_changed");
   }
 }
 

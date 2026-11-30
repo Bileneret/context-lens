@@ -16,6 +16,7 @@ import { BURN_RATE_SERIES_LIMIT } from "../src/server/diagnostics.ts";
 import type { ConversationEntry } from "../src/server/discovery.ts";
 import type { TranscriptAnalysis } from "../src/server/transcript.ts";
 import {
+  CATEGORY_IDS,
   DEFAULT_ALERT_SETTINGS,
   DEFAULT_TALLY_SETTINGS,
   type AlertSettings,
@@ -264,7 +265,7 @@ describe("exact_db breakdown", () => {
     );
   });
 
-  it("falls back to the usage counters for the system base", () => {
+  it("does not fabricate a system base from the prompt total", () => {
     const groups: DbTokenGroup[] = [
       { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 4000, children: [] },
       { type: TOKEN_GROUP.MCP_TOOLS, tokens: 500, children: [] },
@@ -276,8 +277,60 @@ describe("exact_db breakdown", () => {
       }),
     );
 
-    assert.equal(categoryTokens(payload.categories, "system_base"), 5500);
+    // The five rows add up to the typed groups only; the remaining 5 500
+    // tokens are expressed as coverage instead of a synthetic system base.
+    assert.equal(categoryTokens(payload.categories, "system_base"), 0);
+    assert.equal(
+      payload.categories.reduce((acc, category) => acc + category.tokens, 0),
+      4500,
+    );
+    assert.equal(payload.categoriesCoverage, 0.45);
     assertSharesSumToOne(payload.categories);
+  });
+
+  it("keeps untyped groups outside the five categories", () => {
+    const groups: DbTokenGroup[] = [
+      { type: 0, tokens: 700, children: [] },
+      { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 9300, children: [] },
+    ];
+    const payload = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(groups),
+      }),
+    );
+
+    assert.equal(payload.breakdownSource, "exact_db");
+    assert.equal(categoryTokens(payload.categories, "messages"), 9300);
+    assert.equal(
+      payload.categories.reduce((acc, category) => acc + category.tokens, 0),
+      9300,
+    );
+    assert.deepEqual(payload.unattributed, { tokens: 700, groups: 1 });
+    assert.equal(payload.categoriesCoverage, 0.93);
+    assert.deepEqual(payload.warningCodes, ["db_groups_untyped"]);
+    assert.equal(CATEGORY_IDS.length, 5);
+  });
+
+  it("fails closed for retired group types 8 and 10", () => {
+    const groups: DbTokenGroup[] = [
+      { type: TOKEN_GROUP.WORKFLOWS, tokens: 100, children: [] },
+      { type: TOKEN_GROUP.CHAT_MESSAGES, tokens: 900, children: [] },
+      { type: TOKEN_GROUP.FLOWS, tokens: 100, children: [] },
+    ];
+    const payload = buildContextTallyPayload(
+      makeInput({
+        analysis: makeAnalysis({ activePlannerSteps: [step(9000, 1000)] }),
+        db: makeDb(groups),
+      }),
+    );
+
+    // No fake exact rows: the mapping refuses to guess a category for 8/10.
+    assert.equal(payload.breakdownSource, "estimated");
+    assert.ok(payload.categories.every((category) => category.estimated));
+    assert.equal(payload.unattributed, undefined);
+    assert.deepEqual(payload.warningCodes, ["db_groups_unmapped"]);
+    assert.equal(payload.categoriesCoverage ?? null, null);
   });
 });
 

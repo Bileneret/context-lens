@@ -159,6 +159,8 @@ export type ConversationSummary = {
   hasAnnotation: boolean;
   /** `true` for background agents / worktrees that must not be auto-followed. */
   isSubagent: boolean;
+  /** Planner-step count from `conversation_summaries.db`, when available. */
+  stepCount?: number | null;
 };
 
 /** Machine-readable cause of a degraded snapshot (see `ContextTallyPayload.warningCodes`). */
@@ -166,7 +168,132 @@ export type WarningCode =
   | "db_read_failed"
   | "transcript_read_failed"
   | "db_groups_unmapped"
-  | "db_groups_unreadable";
+  | "db_groups_unreadable"
+  | "db_groups_untyped"
+  | "db_schema_changed";
+
+/** Which data path produced the numbers (S12). */
+export type DataMode = "exact_db" | "transcript_fallback";
+
+/** Outcome of opening one conversation database (five badge states). */
+export type DbStatus =
+  | "ok"
+  | "empty"
+  | "read_failed"
+  | "sqlite_unavailable"
+  | "absent";
+
+/** Where the effective model name came from. */
+export type ModelSource =
+  | "db_response"
+  | "db_planner"
+  | "db_display"
+  | "transcript"
+  | "none";
+
+/** `usageLimit` is an inferred context-window reading, not a quota. */
+export type UsageLimitBasis = "inferred" | "unavailable";
+
+/** Used/limit pair recovered from `chat_start.context_window_metadata`. */
+export type UsageLimit = {
+  used: number | null;
+  limit: number | null;
+  basis: UsageLimitBasis;
+};
+
+/** How a number was obtained; `exact` is reserved for verified semantics. */
+export type ProvenanceBasis =
+  | "exact"
+  | "inferred"
+  | "estimated"
+  | "assumption"
+  | "unavailable";
+
+/** Unit of one {@link Metric} value. */
+export type MetricUnit = "ms" | "tok/s" | "tokens";
+
+/** One aggregated latency metric with its sample size. */
+export type Metric = {
+  /** Median value, or `null` when no valid sample exists. */
+  p50: number | null;
+  /** Valid samples behind `p50`. */
+  n: number;
+  /** Samples available before validation (coverage denominator). */
+  total: number;
+  basis: ProvenanceBasis;
+  unit: MetricUnit;
+};
+
+/** Latency block (TTFT, model wait, tool time, throughput). */
+export type LatencyMetrics = {
+  ttft: Metric | null;
+  modelWait: Metric | null;
+  tool: Metric | null;
+  tps: Metric | null;
+};
+
+/** One direct child of the active conversation. */
+export type SubagentNode = {
+  id: string;
+  /** Raw state flag from the summaries database (`killed` or `active`). */
+  state: string;
+  depth: number;
+  /** `true` when the child's manifest file exists. */
+  manifest: boolean;
+  /** Prompt tokens of the child database, or `null` when it is unreadable. */
+  tokens: number | null;
+  tokensBasis: "child_db" | "unavailable";
+  /** Quota share is never estimated here; the host exposes no quota API. */
+  quotaShare: null;
+};
+
+/** Direct subagent tree of the active conversation (depth 1 only). */
+export type SubagentSummary = {
+  roots: number;
+  children: number;
+  manifestsKnown: number;
+  manifestsMissing: number;
+  depth: number;
+  nodes: SubagentNode[];
+};
+
+/** Where one provenance block came from. */
+export type ProvenanceSource = "db_groups" | "db_usage" | "transcript" | "none";
+
+/** Coverage of a provenance block in groups (`n` of `total`). */
+export type ProvenanceCoverage = { n: number; total: number };
+
+/** Source, basis, coverage and freshness of one payload block. */
+export type Provenance = {
+  source: ProvenanceSource;
+  basis: ProvenanceBasis;
+  coverage: ProvenanceCoverage | null;
+  /** ISO-8601 of the underlying file mtime, or the snapshot time. */
+  asOf: string;
+};
+
+/** Provenance for the two headline blocks. */
+export type PayloadProvenance = {
+  categories: Provenance;
+  totals: Provenance;
+};
+
+/** Local anomalies of the active conversation (corpus-wide counts are offline). */
+export type DataQuality = {
+  untypedGroups: number;
+  unmappedGroups: number;
+  unpairedGenerations: number;
+  unpairedSteps: number;
+  missingTimestamps: number;
+  missingToolDurations: number;
+  missingManifests: number;
+};
+
+/** Measured size of the MCP server header as billed by the model. */
+export type ServerHeaderTokens = {
+  tokens: number | null;
+  found: boolean;
+};
 
 /** Overall state of the payload. */
 export type ContextTallyStatus =
@@ -474,6 +601,12 @@ export type DiagnosticInfoPayload = {
   };
   /** Preformatted anonymized Markdown/text dump ready for GitHub issues. */
   text: string;
+  /**
+   * Names of the keys `app.getHostCapabilities()` returned in the view. The
+   * server cannot see them, so the UI adds this list while copying the dump
+   * (values are never included). `null` when the host exposes no capabilities.
+   */
+  hostCapabilities?: string[] | null;
   generatedAt: string;
 };
 
@@ -499,6 +632,31 @@ export type ContextTallyPayload = {
   usedFraction: number | null;
   generation: TranscriptGeneration;
   categories: BreakdownCategory[];
+  /**
+   * Token groups whose `type` is absent (`0`). They are counted separately and
+   * never folded into one of the five {@link CATEGORY_IDS} (F-0.5.0.1).
+   */
+  unattributed?: { tokens: number; groups: number };
+  /** `Σ group.tokens / totalPromptTokens` of the exact database rows, 0..1. */
+  categoriesCoverage?: number | null;
+  /** Which data path produced the numbers (S12). */
+  dataMode?: DataMode;
+  /** Outcome of opening the active conversation database. */
+  dbStatus?: DbStatus;
+  /** Where the model name came from. */
+  modelSource?: ModelSource;
+  /** Used/limit pair from `chat_start.context_window_metadata`. */
+  usageLimit?: UsageLimit;
+  /** TTFT / model wait / tool / throughput, each with `n` and `total`. */
+  latency?: LatencyMetrics;
+  /** Direct subagent tree of the active conversation. */
+  subagents?: SubagentSummary;
+  /** Source, basis and coverage of the headline blocks. */
+  provenance?: PayloadProvenance;
+  /** Local anomalies of the active database and its direct children. */
+  quality?: DataQuality;
+  /** Measured model cost of the MCP server header (group type 4), when found. */
+  serverHeaderTokens?: ServerHeaderTokens;
   cache: CacheMetrics;
   /** Human-readable, non-fatal notes (partial data, missing model, ...). */
   warnings: string[];

@@ -40,6 +40,7 @@ import {
 } from "./diagnostics.ts";
 import type { ConversationEntry } from "./discovery.ts";
 import { resolveDualCapLimits } from "./models.ts";
+import { isSchemaChanged, KNOWN_GROUP_TYPES as SCHEMA_GROUP_TYPES } from "./schema.ts";
 import type { TranscriptAnalysis } from "./transcript.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
 
@@ -246,26 +247,86 @@ function finalizeCategories(
   });
 }
 
-/** `exact_db` mapping from `TopLevelTokenGroup` to the five categories. */
-function exactCategories(
-  db: DbConversationSnapshot,
-  totalPromptTokens: number | null,
-): BreakdownCategory[] {
+/** `exact_db` mapping result; `unattributed` stays outside the five slices. */
+type ExactMapping = {
+  categories: BreakdownCategory[];
+  unattributed: { tokens: number; groups: number } | null;
+  /** At least one non-zero group type is outside the known mapping. */
+  unmapped: boolean;
+  /** How many groups failed closed. */
+  unmappedGroups: number;
+  /** Groups with a known, non-zero type. */
+  typedGroups: number;
+  /** Every decoded group, typed or not. */
+  totalGroups: number;
+  /** Tokens in the five categories (typed groups only). */
+  mappedTokens: number;
+  /** Tokens in every group, typed or untyped. */
+  allTokens: number;
+};
+
+/** Group types the v0.5.0 mapping understands; `0` is handled separately. */
+const KNOWN_GROUP_TYPES: ReadonlySet<number> = new Set(
+  SCHEMA_GROUP_TYPES.filter((type) => type !== 0),
+);
+
+const EMPTY_MAPPING: ExactMapping = {
+  categories: [],
+  unattributed: null,
+  unmapped: false,
+  unmappedGroups: 0,
+  typedGroups: 0,
+  totalGroups: 0,
+  mappedTokens: 0,
+  allTokens: 0,
+};
+
+/**
+ * `exact_db` mapping from `TopLevelTokenGroup` to the five categories.
+ *
+ * Two rules make the numbers provable (F-0.5.0.1):
+ *
+ * - a group with `type = 0` is *untyped*: its tokens go to `unattributed`, not
+ *   into one of the five slices;
+ * - a non-zero group type outside the known set (8 and 10 no longer exist in
+ *   the corpus, but a future host may add more) makes the whole mapping fail
+ *   closed: no category is emitted, so the view cannot show a fabricated 100%.
+ *
+ * The system base is never derived from the prompt total: the rows add up to
+ * the typed groups only, and the shortfall is expressed as coverage.
+ */
+function exactCategories(db: DbConversationSnapshot): ExactMapping {
   let messages = 0;
   let mcp = 0;
   let skills = 0;
   let meta = 0;
   let systemPrompt = 0;
   let systemTools = 0;
-  let hasSystemPrompt = false;
-  let hasSystemTools = false;
-  let hasMappedGroup = false;
+  let unattributedTokens = 0;
+  let unattributedGroups = 0;
+  let unmapped = false;
+  let unmappedGroups = 0;
+  let typedGroups = 0;
 
   for (const group of db.groups) {
+    if (!KNOWN_GROUP_TYPES.has(group.type)) {
+      if (group.type === 0) {
+        if (group.tokens > 0) {
+          unattributedTokens += group.tokens;
+          unattributedGroups += 1;
+        }
+      } else if (group.tokens > 0) {
+        // Types 8/10 and any future id: refuse to guess a category.
+        unmapped = true;
+        unmappedGroups += 1;
+      }
+      continue;
+    }
+
+    typedGroups += 1;
+
     switch (group.type) {
       case TOKEN_GROUP.SYSTEM_PROMPT: {
-        if (group.tokens > 0) hasMappedGroup = true;
-        hasSystemPrompt = true;
         let remaining = group.tokens;
         for (const child of group.children) {
           const name = child.name.toLowerCase();
@@ -284,28 +345,20 @@ function exactCategories(
         break;
       }
       case TOKEN_GROUP.SYSTEM_TOOLS:
-        if (group.tokens > 0) hasMappedGroup = true;
-        hasSystemTools = true;
         systemTools += group.tokens;
         break;
       case TOKEN_GROUP.RULES:
       case TOKEN_GROUP.SUBAGENTS:
-      case TOKEN_GROUP.WORKFLOWS:
       case TOKEN_GROUP.PLUGINS:
-      case TOKEN_GROUP.FLOWS:
-        if (group.tokens > 0) hasMappedGroup = true;
         meta += group.tokens;
         break;
       case TOKEN_GROUP.MCP_TOOLS:
-        if (group.tokens > 0) hasMappedGroup = true;
         mcp += group.tokens;
         break;
       case TOKEN_GROUP.SKILLS:
-        if (group.tokens > 0) hasMappedGroup = true;
         skills += group.tokens;
         break;
       case TOKEN_GROUP.CHAT_MESSAGES:
-        if (group.tokens > 0) hasMappedGroup = true;
         messages += group.tokens;
         break;
       default:
@@ -313,16 +366,26 @@ function exactCategories(
     }
   }
 
-  // Unknown group types only: never fabricate a system base from the total.
-  if (!hasMappedGroup) return [];
+  const base = systemPrompt + systemTools;
+  const raw: RawTokens = { messages, mcp, skills, meta, base };
+  const mappedTokens = messages + mcp + skills + meta + base;
+  const categories = unmapped
+    ? []
+    : finalizeCategories(raw, null, false);
 
-  let base = systemPrompt + systemTools;
-  if (!hasSystemPrompt && !hasSystemTools && totalPromptTokens !== null) {
-    base = Math.max(0, totalPromptTokens - (messages + mcp + skills + meta));
-  }
-
-  // The database already provides absolute numbers; `null` keeps them as-is.
-  return finalizeCategories({ messages, mcp, skills, meta, base }, null, false);
+  return {
+    categories,
+    unattributed:
+      unattributedTokens > 0
+        ? { tokens: unattributedTokens, groups: unattributedGroups }
+        : null,
+    unmapped,
+    unmappedGroups,
+    typedGroups,
+    totalGroups: db.groups.length,
+    mappedTokens,
+    allTokens: mappedTokens + unattributedTokens,
+  };
 }
 
 function transcriptCategoryTokens(
@@ -573,11 +636,21 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     totalPromptTokens = dbUsageTotal(db);
   }
 
+  const exactMapping = db !== null ? exactCategories(db) : EMPTY_MAPPING;
+  const schemaChanged = isSchemaChanged(db?.schema);
   const rawHasDbGroups = db !== null && db.groups.some((group) => group.tokens > 0);
-  const exactFromDb =
-    rawHasDbGroups && db !== null ? exactCategories(db, totalPromptTokens) : [];
+  const exactFromDb = schemaChanged ? [] : exactMapping.categories;
   const hasUsableDbGroups = exactFromDb.length > 0;
-  const dbGroupsUnmapped = rawHasDbGroups && !hasUsableDbGroups;
+  const dbGroupsUnmapped =
+    !schemaChanged && rawHasDbGroups && exactMapping.unmapped;
+  // Groups exist but produced nothing while the database reports a used
+  // window: the blob decoded, yet the payload is empty (revives
+  // `db_groups_unreadable`).
+  const dbGroupsUnreadable =
+    db !== null &&
+    !schemaChanged &&
+    db.groups.length === 0 &&
+    (db.contextUsedTokens ?? 0) > 0;
 
   const warnings: string[] = [];
 
@@ -616,20 +689,29 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     }
   }
 
-  // Some Gen 1 databases carry token groups but no `usage` counters. The exact
-  // category sum is then the most honest prompt total available, and it lets
-  // the view draw a real percentage instead of "unknown".
+  // Some Gen 1 databases carry token groups but no `usage` counters. The group
+  // sum (typed + untyped) is then the most honest prompt total available, and
+  // it lets the view draw a real percentage instead of "unknown".
   if (
     status === "ok" &&
     breakdownSource === "exact_db" &&
     totalPromptTokens === null &&
     categories.length > 0
   ) {
-    totalPromptTokens = categories.reduce(
-      (acc, category) => acc + category.tokens,
-      0,
-    );
+    totalPromptTokens =
+      exactMapping.allTokens > 0
+        ? exactMapping.allTokens
+        : categories.reduce((acc, category) => acc + category.tokens, 0);
   }
+
+  // Coverage is the fraction of the prompt that landed in the five categories;
+  // untyped groups lower it instead of being silently folded in.
+  const categoriesCoverage =
+    breakdownSource === "exact_db" &&
+    totalPromptTokens !== null &&
+    totalPromptTokens > 0
+      ? Math.min(1, Math.max(0, exactMapping.mappedTokens / totalPromptTokens))
+      : null;
 
   if (conversation === null) {
     warnings.push("No conversation found");
@@ -656,9 +738,25 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     warningCodes.push("db_read_failed");
     warnings.push("Conversation database could not be read: using transcript estimate");
   }
+  if (schemaChanged) {
+    warningCodes.push("db_schema_changed");
+    warnings.push(
+      "Conversation database schema changed: exact numbers withheld, using estimates",
+    );
+  }
   if (dbGroupsUnmapped) {
     warningCodes.push("db_groups_unmapped");
     warnings.push("Database token groups use an unrecognized schema: falling back to estimates");
+  }
+  if (dbGroupsUnreadable) {
+    warningCodes.push("db_groups_unreadable");
+    warnings.push("Database token groups could not be read: falling back to estimates");
+  }
+  if (!schemaChanged && exactMapping.unattributed !== null) {
+    warningCodes.push("db_groups_untyped");
+    warnings.push(
+      "Database has untyped token groups: counted separately from the five categories",
+    );
   }
 
   if (model === null && limits.effectiveLimitTokens === null) {
@@ -733,6 +831,10 @@ export function buildContextTallyPayload(input: BreakdownInput): ContextTallyPay
     usedFraction,
     generation: analysis.generation,
     categories,
+    ...(!schemaChanged && exactMapping.unattributed !== null
+      ? { unattributed: { ...exactMapping.unattributed } }
+      : {}),
+    ...(categoriesCoverage !== null ? { categoriesCoverage } : {}),
     cache: buildCacheMetrics(analysis, isPostCompaction),
     warnings,
     ...(warningCodes.length > 0 ? { warningCodes } : {}),
