@@ -1720,6 +1720,42 @@ describe("classifyToolResult (v0.3.1)", () => {
 });
 
 /* -------------------------------------------------------------------------- */
+/* v0.6.0 classifier coverage                                                 */
+/* -------------------------------------------------------------------------- */
+
+describe("classifyToolResult (v0.6.0 kinds)", () => {
+  it("recognises every new payload kind", () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["corpus", { kind: "corpus", state: "ready", totals: {} }],
+      ["trace", { kind: "trace", steps: [] }],
+      ["autopsy", { kind: "autopsy", status: "inferred", checkpoints: [] }],
+      ["cache_dynamics", { kind: "cache_dynamics", steps: [], ttl: { confirmed: false } }],
+      ["waste", { kind: "waste", findings: [] }],
+      ["unused", { kind: "unused", items: [], coverage: {} }],
+      ["skill_tax", { kind: "skill_tax", index: {}, tax: {} }],
+      ["taxonomy", { kind: "taxonomy", rows: [], sumCheck: {} }],
+    ];
+
+    for (const [kind, body] of cases) {
+      const value = { schemaVersion: SCHEMA_VERSION, ...body };
+      assert.equal(classifyToolResult(value).kind, kind, `${kind} was not classified`);
+    }
+  });
+
+  it("rejects a schema mismatch or a missing discriminator", () => {
+    assert.equal(
+      classifyToolResult({ schemaVersion: 99, kind: "corpus", state: "ready", totals: {} }).kind,
+      "unknown",
+    );
+    assert.equal(classifyToolResult({ schemaVersion: SCHEMA_VERSION, kind: "taxonomy", rows: [] }).kind, "unknown");
+    assert.equal(
+      classifyToolResult({ schemaVersion: SCHEMA_VERSION, kind: "autopsy", status: "exact", checkpoints: [] }).kind,
+      "unknown",
+    );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
 /* v0.3.1 warning code formatting                                             */
 /* -------------------------------------------------------------------------- */
 

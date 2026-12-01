@@ -94,3 +94,13 @@ export {
   PLUGIN_SKILL_LARGE_BYTES,
   type SkillTaxInput,
 } from "./skill_tax.ts";
+
+export {
+  buildTaxonomy,
+  mapExactGroups,
+  TAXONOMY_ROW_IDS,
+  TAXONOMY_GROUP_TYPES,
+  TAXONOMY_SUM_TOLERANCE,
+  type TaxonomyInput,
+  type ExactGroupMapping,
+} from "./taxonomy.ts";

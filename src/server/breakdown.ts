@@ -51,7 +51,8 @@ import {
 import type { ConversationEntry } from "./discovery.ts";
 import { buildLatencyMetrics } from "./latency.ts";
 import { resolveDualCapLimits } from "./models.ts";
-import { isSchemaChanged, KNOWN_GROUP_TYPES as SCHEMA_GROUP_TYPES } from "./schema.ts";
+import { isSchemaChanged } from "./schema.ts";
+import { mapExactGroups } from "./taxonomy.ts";
 import type { SummaryRow } from "./summaries.ts";
 import type { TranscriptAnalysis } from "./transcript.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
@@ -290,11 +291,7 @@ type ExactMapping = {
   allTokens: number;
 };
 
-/** Group types the v0.5.0 mapping understands; `0` is handled separately. */
-const KNOWN_GROUP_TYPES: ReadonlySet<number> = new Set(
-  SCHEMA_GROUP_TYPES.filter((type) => type !== 0),
-);
-
+/** Mapping used when there is no database at all. */
 const EMPTY_MAPPING: ExactMapping = {
   categories: [],
   unattributed: null,
@@ -341,95 +338,38 @@ export function measureServerHeaderTokens(
  * the typed groups only, and the shortfall is expressed as coverage.
  */
 function exactCategories(db: DbConversationSnapshot): ExactMapping {
-  let messages = 0;
-  let mcp = 0;
-  let skills = 0;
-  let meta = 0;
-  let systemPrompt = 0;
-  let systemTools = 0;
-  let unattributedTokens = 0;
-  let unattributedGroups = 0;
-  let unmapped = false;
-  let unmappedGroups = 0;
-  let typedGroups = 0;
+  // One traversal (`mapExactGroups`) feeds both this five-slice view and the
+  // eight-row taxonomy, so the two representations cannot drift apart.
+  const mapping = mapExactGroups(db.groups);
+  const rows = mapping.rows;
+  const child = mapping.children;
 
-  for (const group of db.groups) {
-    if (!KNOWN_GROUP_TYPES.has(group.type)) {
-      if (group.type === 0) {
-        if (group.tokens > 0) {
-          unattributedTokens += group.tokens;
-          unattributedGroups += 1;
-        }
-      } else if (group.tokens > 0) {
-        // Types 8/10 and any future id: refuse to guess a category.
-        unmapped = true;
-        unmappedGroups += 1;
-      }
-      continue;
-    }
+  const messages = rows.chat_messages;
+  const mcp = rows.mcp_tools;
+  const skills = rows.skills + child.skills;
+  const meta = rows.rules + rows.subagents + rows.plugins + child.subagents + child.flows;
+  const systemPrompt = Math.max(0, rows.system_prompt - child.skills - child.subagents - child.flows);
+  const base = systemPrompt + rows.system_tools;
 
-    typedGroups += 1;
-
-    switch (group.type) {
-      case TOKEN_GROUP.SYSTEM_PROMPT: {
-        let remaining = group.tokens;
-        for (const child of group.children) {
-          const name = child.name.toLowerCase();
-          if (name === "skills") {
-            skills += child.tokens;
-            remaining -= child.tokens;
-          } else if (name === "subagents") {
-            meta += child.tokens;
-            remaining -= child.tokens;
-          } else if (name === "flows" || name === "workflows") {
-            meta += child.tokens;
-            remaining -= child.tokens;
-          }
-        }
-        systemPrompt += Math.max(0, remaining);
-        break;
-      }
-      case TOKEN_GROUP.SYSTEM_TOOLS:
-        systemTools += group.tokens;
-        break;
-      case TOKEN_GROUP.RULES:
-      case TOKEN_GROUP.SUBAGENTS:
-      case TOKEN_GROUP.PLUGINS:
-        meta += group.tokens;
-        break;
-      case TOKEN_GROUP.MCP_TOOLS:
-        mcp += group.tokens;
-        break;
-      case TOKEN_GROUP.SKILLS:
-        skills += group.tokens;
-        break;
-      case TOKEN_GROUP.CHAT_MESSAGES:
-        messages += group.tokens;
-        break;
-      default:
-        break;
-    }
-  }
-
-  const base = systemPrompt + systemTools;
   const raw: RawTokens = { messages, mcp, skills, meta, base };
-  const mappedTokens = messages + mcp + skills + meta + base;
-  const categories = unmapped
-    ? []
-    : finalizeCategories(raw, null, false);
+  const unmapped = mapping.unknown.tokens > 0;
+  const categories = unmapped ? [] : finalizeCategories(raw, null, false);
 
   return {
     categories,
     unattributed:
-      unattributedTokens > 0
-        ? { tokens: unattributedTokens, groups: unattributedGroups }
+      mapping.unattributed.tokens > 0
+        ? {
+            tokens: mapping.unattributed.tokens,
+            groups: mapping.unattributed.groups,
+          }
         : null,
     unmapped,
-    unmappedGroups,
-    typedGroups,
+    unmappedGroups: mapping.unknown.groups,
+    typedGroups: mapping.typedGroups,
     totalGroups: db.groups.length,
-    mappedTokens,
-    allTokens: mappedTokens + unattributedTokens,
+    mappedTokens: mapping.mappedTokens,
+    allTokens: mapping.mappedTokens + mapping.unattributed.tokens,
   };
 }
 

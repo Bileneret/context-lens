@@ -45,6 +45,7 @@ import { createHandoffPanel } from "./components/HandoffPanel.ts";
 import { createHygienePanel, type HygieneTab } from "./components/HygienePanel.ts";
 import { createSparklineCard } from "./components/SparklineCard.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
+import { createTaxonomyPanel } from "./components/TaxonomyPanel.ts";
 import { createTracePanel, type TracePanelTab } from "./components/TracePanel.ts";
 import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
 import { el, setHidden, setText } from "./components/dom.ts";
@@ -95,6 +96,8 @@ let corpusLocale: Language = "en";
 let traceLocale: Language = "en";
 /** Locale the Hygiene panel was last localised with. */
 let hygieneLocale: Language = "en";
+/** Locale the Taxonomy panel was last localised with. */
+let taxonomyLocale: Language = "en";
 
 /* -------------------------------------------------------------------------- */
 /* DOM slots                                                                  */
@@ -379,6 +382,13 @@ const hygienePanel = createHygienePanel({
   },
 });
 
+const taxonomyPanel = createTaxonomyPanel({
+  onClose: () => closeTaxonomyPanel(),
+  onRefresh: () => {
+    void inspectTaxonomy();
+  },
+});
+
 const alertStrip = createAlertStrip({
   onAction: (action) => {
     switch (action) {
@@ -434,6 +444,11 @@ const controls = createControlsBar({
       hygieneLoading(tab, { status: "loading" });
       void inspectHygiene(tab);
     }
+    taxonomyReqSeq += 1;
+    if (taxonomyPanel.isOpen()) {
+      taxonomyPanel.setState({ status: "loading" });
+      void inspectTaxonomy();
+    }
     void poll({ force: true });
   },
   onTogglePin: () => {
@@ -475,6 +490,10 @@ const controls = createControlsBar({
     if (hygienePanel.isOpen()) closeHygienePanel();
     else openHygienePanel();
   },
+  onToggleTaxonomy: () => {
+    if (taxonomyPanel.isOpen()) closeTaxonomyPanel();
+    else openTaxonomyPanel();
+  },
 });
 
 primaryColumn.append(
@@ -483,6 +502,7 @@ primaryColumn.append(
   bar.element,
   sparkline.element,
   categories.element,
+  taxonomyPanel.element,
 );
 secondaryColumn.append(
   cache.element,
@@ -510,6 +530,7 @@ function syncControls(): void {
     corpusOpen: corpusPanel.isOpen(),
     timelineOpen: tracePanel.isOpen(),
     hygieneOpen: hygienePanel.isOpen(),
+    taxonomyOpen: taxonomyPanel.isOpen(),
   });
 }
 
@@ -549,6 +570,10 @@ function render(): void {
   if (hygieneLocale !== state.locale) {
     hygieneLocale = state.locale;
     hygienePanel.updateLocale(state.locale);
+  }
+  if (taxonomyLocale !== state.locale) {
+    taxonomyLocale = state.locale;
+    taxonomyPanel.updateLocale(state.locale);
   }
   syncControls();
   updateFooter();
@@ -1432,6 +1457,61 @@ async function inspectHygiene(tab: HygieneTab): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Taxonomy (8 groups on request)                                             */
+/* -------------------------------------------------------------------------- */
+
+let taxonomyReqSeq = 0;
+
+function openTaxonomyPanel(): void {
+  if (inlineSurface) return;
+  taxonomyPanel.setOpen(true);
+  syncControls();
+  void inspectTaxonomy();
+  scrollIntoViewSafe(taxonomyPanel.element);
+}
+
+function closeTaxonomyPanel(): void {
+  taxonomyReqSeq += 1;
+  taxonomyPanel.setOpen(false);
+  syncControls();
+}
+
+async function inspectTaxonomy(): Promise<void> {
+  taxonomyReqSeq += 1;
+  const seq = taxonomyReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    taxonomyPanel.setState({ status: "error" });
+    return;
+  }
+
+  taxonomyPanel.setState({ status: "loading" });
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: "taxonomy",
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (seq !== taxonomyReqSeq || !taxonomyPanel.isOpen()) return;
+
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "taxonomy") {
+      taxonomyPanel.setState({ status: "error" });
+      return;
+    }
+
+    taxonomyPanel.setState({ status: "ready", payload: classified.payload });
+  } catch {
+    if (seq === taxonomyReqSeq) taxonomyPanel.setState({ status: "error" });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Anonymized diagnostic dump                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1592,6 +1672,7 @@ app.ontoolresult = (result) => {
     case "waste":
     case "unused":
     case "skill_tax":
+    case "taxonomy":
       // Fetched by their own callServerTool flows: never render them here.
       return;
     case "payload":

@@ -29,6 +29,7 @@ import type {
   Language,
   Provenance,
   SkillTaxPayload,
+  TaxonomyPayload,
   TopHeavyStepKind,
   TracePayload,
   UnusedPayload,
@@ -352,6 +353,31 @@ export const EN_MESSAGES = {
   "skilltax.noRules": "No rule files found.",
   "skilltax.largeSkills": "Large plugin skills (> 16 KiB)",
   "skilltax.noLargeSkills": "No plugin skill exceeds 16 KiB.",
+
+  "controls.taxonomy": "8 groups",
+  "taxonomy.title": "Token group taxonomy",
+  "taxonomy.close": "Close",
+  "taxonomy.refresh": "Refresh",
+  "taxonomy.loading": "Reading token groups…",
+  "taxonomy.error": "Could not read token groups.",
+  "taxonomy.state.ok": "Mapping complete",
+  "taxonomy.state.unavailable": "Mapping unavailable",
+  "taxonomy.unavailable":
+    "An unknown token-group type is present; rows are withheld instead of guessed.",
+  "taxonomy.sumCheck": "Sum: {parts} of {total} · {ok}",
+  "taxonomy.ok": "consistent",
+  "taxonomy.notOk": "mismatch",
+  "taxonomy.coverage": "Mapped groups: {mapped} of {total}",
+  "taxonomy.unattributed": "Unattributed (type 0)",
+  "taxonomy.groups": "{count} groups",
+  "taxonomy.row.system_prompt": "System prompt",
+  "taxonomy.row.system_tools": "System tools",
+  "taxonomy.row.rules": "Rules",
+  "taxonomy.row.mcp_tools": "MCP tools",
+  "taxonomy.row.skills": "Skills",
+  "taxonomy.row.subagents": "Subagents",
+  "taxonomy.row.chat_messages": "Chat messages",
+  "taxonomy.row.plugins": "Plugins",
 
   "corpus.title": "Corpus overview",
   "corpus.close": "Close",
@@ -776,6 +802,31 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "skilltax.largeSkills": "Крупные скиллы плагинов (> 16 КиБ)",
   "skilltax.noLargeSkills": "Ни один скилл плагина не превышает 16 КиБ.",
 
+  "controls.taxonomy": "8 групп",
+  "taxonomy.title": "Таксономия групп токенов",
+  "taxonomy.close": "Закрыть",
+  "taxonomy.refresh": "Обновить",
+  "taxonomy.loading": "Читаю группы токенов…",
+  "taxonomy.error": "Не удалось прочитать группы токенов.",
+  "taxonomy.state.ok": "Сопоставление полное",
+  "taxonomy.state.unavailable": "Сопоставление недоступно",
+  "taxonomy.unavailable":
+    "Обнаружен неизвестный тип группы; строки скрыты, а не угаданы.",
+  "taxonomy.sumCheck": "Сумма: {parts} из {total} · {ok}",
+  "taxonomy.ok": "сходится",
+  "taxonomy.notOk": "расхождение",
+  "taxonomy.coverage": "Сопоставлено групп: {mapped} из {total}",
+  "taxonomy.unattributed": "Без типа (type 0)",
+  "taxonomy.groups": "групп: {count}",
+  "taxonomy.row.system_prompt": "Системный промпт",
+  "taxonomy.row.system_tools": "Системные инструменты",
+  "taxonomy.row.rules": "Правила",
+  "taxonomy.row.mcp_tools": "MCP-инструменты",
+  "taxonomy.row.skills": "Скиллы",
+  "taxonomy.row.subagents": "Субагенты",
+  "taxonomy.row.chat_messages": "Сообщения чата",
+  "taxonomy.row.plugins": "Плагины",
+
   "corpus.title": "Обзор корпуса",
   "corpus.close": "Закрыть",
   "corpus.refresh": "Обновить",
@@ -985,6 +1036,7 @@ export type ClassifiedToolResult =
   | { kind: "waste"; payload: WastePayload }
   | { kind: "unused"; payload: UnusedPayload }
   | { kind: "skill_tax"; payload: SkillTaxPayload }
+  | { kind: "taxonomy"; payload: TaxonomyPayload }
   | { kind: "unknown" };
 
 /**
@@ -1097,6 +1149,15 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
     isPlainObject(value.tax)
   ) {
     return { kind: "skill_tax", payload: value as unknown as SkillTaxPayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "taxonomy" &&
+    Array.isArray(value.rows) &&
+    isPlainObject(value.sumCheck)
+  ) {
+    return { kind: "taxonomy", payload: value as unknown as TaxonomyPayload };
   }
 
   if (

@@ -39,6 +39,7 @@ import {
   buildCompactionAutopsy,
   buildDiagnosticInfo,
   buildSkillTax,
+  buildTaxonomy,
   buildTrace,
   buildUnused,
   buildWaste,
@@ -601,6 +602,7 @@ registerAppTool(
         "waste",
         "unused",
         "skill_tax",
+        "taxonomy",
       ]),
       categoryId: z.enum(CATEGORY_IDS).optional(),
     },
@@ -720,6 +722,20 @@ registerAppTool(
       return diagnosticsResult(
         `Context Tally diagnostics: skill_tax (${tax.index.skills} skills)`,
         tax,
+      );
+    }
+
+    if (kind === "taxonomy") {
+      const payload = snapshotFromInputs(inputs);
+      const taxonomy = buildTaxonomy({
+        // A changed schema withholds the groups instead of bucketing them.
+        groups:
+          isSchemaChanged(inputs.db?.schema) ? null : (inputs.db?.groups ?? null),
+        totalPromptTokens: payload.totalPromptTokens,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: taxonomy (${taxonomy.state}, ${taxonomy.rows.length} rows)`,
+        taxonomy,
       );
     }
 

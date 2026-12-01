@@ -44,6 +44,8 @@ export type ControlsBarView = {
   timelineOpen?: boolean;
   /** The Hygiene panel is currently open. */
   hygieneOpen?: boolean;
+  /** The Taxonomy panel is currently open. */
+  taxonomyOpen?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -65,6 +67,8 @@ export type ControlsBarOptions = {
   onToggleTimeline?: () => void;
   /** Toggles the Hygiene panel (waste, unused, skill tax). */
   onToggleHygiene?: () => void;
+  /** Toggles the eight-row taxonomy view. */
+  onToggleTaxonomy?: () => void;
 };
 
 export type ControlsBar = {
@@ -164,6 +168,9 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const hygieneButton = createButton("", "tally-button--ghost");
   hygieneButton.addEventListener("click", () => options.onToggleHygiene?.());
 
+  const taxonomyButton = createButton("", "tally-button--ghost");
+  taxonomyButton.addEventListener("click", () => options.onToggleTaxonomy?.());
+
   const notice = el("p", {
     className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
@@ -201,6 +208,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       corpusButton,
       timelineButton,
       hygieneButton,
+      taxonomyButton,
     ],
   });
 
@@ -681,6 +689,13 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setPressed(hygieneButton, hygieneOpen);
     hygieneButton.setAttribute("aria-expanded", hygieneOpen ? "true" : "false");
     setHidden(hygieneButton, !view.canRefresh);
+
+    // Taxonomy is a database-only view; it needs a conversation but no text.
+    const taxonomyOpen = Boolean(view.taxonomyOpen);
+    setText(taxonomyButton, t(locale, "controls.taxonomy"));
+    setPressed(taxonomyButton, taxonomyOpen);
+    taxonomyButton.setAttribute("aria-expanded", taxonomyOpen ? "true" : "false");
+    setHidden(taxonomyButton, !view.canRefresh);
 
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));
