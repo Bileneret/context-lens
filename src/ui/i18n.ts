@@ -12,6 +12,7 @@
 
 import { SCHEMA_VERSION } from "../shared/types.ts";
 import type {
+  AutopsyPayload,
   BreakdownCategory,
   BreakdownSource,
   BurnRatePoint,
@@ -27,6 +28,7 @@ import type {
   Language,
   Provenance,
   TopHeavyStepKind,
+  TracePayload,
   WarningCode,
   WhatIfCatalogPayload,
   WhatIfMetaFile,
@@ -279,6 +281,33 @@ export const EN_MESSAGES = {
   "controls.cacheIndexHint":
     "Writes a JSON index on demand when the Corpus panel opens; off keeps the scan in memory.",
   "controls.corpus": "Corpus",
+  "controls.timeline": "Timeline",
+
+  "trace.title": "Timeline",
+  "trace.close": "Close",
+  "trace.refresh": "Refresh",
+  "trace.tab.timeline": "Trace",
+  "trace.tab.autopsy": "Compaction autopsy",
+  "trace.loading": "Reading the timeline…",
+  "trace.error": "Could not read the timeline.",
+  "trace.empty": "No paired steps in this database.",
+  "trace.omitted": "{count} older steps are hidden by the 200-step cap.",
+  "trace.coverage": "Coverage: {f11}/{total} steps with TTFT ({percent}), {f8} tool windows",
+  "trace.overlaps": "Overlaps: {toolModel} model/tool, {stepStart} step start inside a tool window",
+  "trace.ttft": "TTFT",
+  "trace.stream": "stream",
+  "trace.tool": "tool",
+  "trace.overlap": "overlap",
+
+  "autopsy.checkpoints": "Checkpoints",
+  "autopsy.none": "No CHECKPOINT records in this transcript.",
+  "autopsy.delta": "{before} → {after}, saved {saved}",
+  "autopsy.diff": "Lines: main {main} · full {full} · missing in full {missingInFull} · missing in main {missingInMain}",
+  "autopsy.diffUnavailable": "Line diff unavailable: the full transcript is missing or too large.",
+  "autopsy.fullAvailable": "Full transcript available: {value}",
+  "autopsy.evidence": "Evidence:",
+  "autopsy.yes": "yes",
+  "autopsy.no": "no",
 
   "corpus.title": "Corpus overview",
   "corpus.close": "Close",
@@ -635,6 +664,33 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "controls.cacheIndexHint":
     "Пишет JSON-индекс по требованию при открытии панели Corpus; «выкл.» хранит скан только в памяти.",
   "controls.corpus": "Корпус",
+  "controls.timeline": "Таймлайн",
+
+  "trace.title": "Таймлайн",
+  "trace.close": "Закрыть",
+  "trace.refresh": "Обновить",
+  "trace.tab.timeline": "Трасса",
+  "trace.tab.autopsy": "Разбор компакции",
+  "trace.loading": "Читаю таймлайн…",
+  "trace.error": "Не удалось прочитать таймлайн.",
+  "trace.empty": "В этой БД нет парных шагов.",
+  "trace.omitted": "Скрыто {count} старых шагов лимитом в 200.",
+  "trace.coverage": "Покрытие: {f11}/{total} шагов с TTFT ({percent}), окон инструментов: {f8}",
+  "trace.overlaps": "Перекрытия: {toolModel} модель/инструмент, {stepStart} стартов внутри окна инструмента",
+  "trace.ttft": "TTFT",
+  "trace.stream": "стрим",
+  "trace.tool": "инструмент",
+  "trace.overlap": "перекрытие",
+
+  "autopsy.checkpoints": "Чекпоинты",
+  "autopsy.none": "В этом транскрипте нет записей CHECKPOINT.",
+  "autopsy.delta": "{before} → {after}, сохранено {saved}",
+  "autopsy.diff": "Строки: main {main} · full {full} · нет в full {missingInFull} · нет в main {missingInMain}",
+  "autopsy.diffUnavailable": "Дифф недоступен: полный транскрипт отсутствует или слишком велик.",
+  "autopsy.fullAvailable": "Полный транскрипт доступен: {value}",
+  "autopsy.evidence": "Доказательства:",
+  "autopsy.yes": "да",
+  "autopsy.no": "нет",
 
   "corpus.title": "Обзор корпуса",
   "corpus.close": "Закрыть",
@@ -839,6 +895,8 @@ export type ClassifiedToolResult =
   | { kind: "env"; payload: DiagnosticInfoPayload }
   | { kind: "handoff"; payload: HandoffSummaryPayload }
   | { kind: "corpus"; payload: CorpusPayload }
+  | { kind: "trace"; payload: TracePayload }
+  | { kind: "autopsy"; payload: AutopsyPayload }
   | { kind: "unknown" };
 
 /**
@@ -904,6 +962,19 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
     isPlainObject(value.totals)
   ) {
     return { kind: "corpus", payload: value as unknown as CorpusPayload };
+  }
+
+  if (schemaMatches && value.kind === "trace" && Array.isArray(value.steps)) {
+    return { kind: "trace", payload: value as unknown as TracePayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "autopsy" &&
+    value.status === "inferred" &&
+    Array.isArray(value.checkpoints)
+  ) {
+    return { kind: "autopsy", payload: value as unknown as AutopsyPayload };
   }
 
   if (

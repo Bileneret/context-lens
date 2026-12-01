@@ -2068,3 +2068,37 @@ body {
   font-weight: 650;
   color: var(--cl-fg);
 }
+
+.tally-report__tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--cl-border);
+  padding-bottom: 6px;
+}
+
+.tally-report__tab {
+  border: 1px solid var(--cl-border);
+  border-radius: 999px;
+  background: var(--cl-bg);
+  color: var(--cl-fg-muted);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.tally-report__tab[aria-pressed="true"],
+.tally-report__tab[aria-selected="true"] {
+  color: var(--cl-fg);
+  border-color: var(--cl-accent);
+  background: var(--cl-bg-subtle);
+  font-weight: 650;
+}
+
+.tally-report__tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}

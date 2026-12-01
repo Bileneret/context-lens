@@ -78,6 +78,20 @@ export type FirstStepInfo = {
   createdAt: string | null;
 };
 
+/**
+ * One `CHECKPOINT` boundary (v0.6.0, F-0.6.0.2).
+ *
+ * `beforeTokens` is the pre-compaction prompt size (or the last working step
+ * when the checkpoint carried none); `afterTokens` is the first post-checkpoint
+ * request. Both are `null` when the log does not allow an honest number.
+ */
+export type CheckpointInfo = {
+  stepIndex: number | null;
+  beforeTokens: number | null;
+  afterTokens: number | null;
+  savedTokens: number | null;
+};
+
 /** Everything this module exposes about a transcript. */
 export type TranscriptAnalysis = {
   generation: TranscriptGeneration;
@@ -112,6 +126,8 @@ export type TranscriptAnalysis = {
   firstActiveUserMediaTokens: number;
   /** Number of `CHECKPOINT` records observed in the parsed range. */
   compactionCount: number;
+  /** Every checkpoint boundary in the parsed range, oldest first (v0.6.0). */
+  checkpoints?: CheckpointInfo[];
   lastCompactionBeforeTokens: number | null;
   lastCompactionAfterTokens: number | null;
   totalCompactionSavedTokens: number;
@@ -173,6 +189,7 @@ type FoldState = {
   /** First user message of the active window (for `systemBase` calibration). */
   firstActiveUser: { textChars: number; mediaTokens: number } | null;
   compactionCount: number;
+  checkpoints: CheckpointInfo[];
   lastCompactionBeforeTokens: number | null;
   lastCompactionAfterTokens: number | null;
   totalCompactionSavedTokens: number;
@@ -1027,6 +1044,7 @@ function createEmptyState(): FoldState {
     pendingCalls: [],
     firstActiveUser: null,
     compactionCount: 0,
+    checkpoints: [],
     lastCompactionBeforeTokens: null,
     lastCompactionAfterTokens: null,
     totalCompactionSavedTokens: 0,
@@ -1059,6 +1077,7 @@ function cloneFoldState(state: FoldState): FoldState {
     lastUsage: state.lastUsage === null ? null : { ...state.lastUsage },
     pendingCalls: state.pendingCalls.map((call) => ({ ...call })),
     topHeavySteps: state.topHeavySteps.map((step) => ({ ...step })),
+    checkpoints: state.checkpoints.map((checkpoint) => ({ ...checkpoint })),
     activeUserTurnSnapshots: [...state.activeUserTurnSnapshots],
     lastStepDriver: state.lastStepDriver === null ? null : { ...state.lastStepDriver },
     pendingStepDriver:
@@ -1297,6 +1316,15 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
             );
             state.pendingCompactionBeforeTokens = null;
           }
+          // Mirror the same numbers into the checkpoint list (v0.6.0 autopsy).
+          const lastCheckpoint = state.checkpoints[state.checkpoints.length - 1];
+          if (lastCheckpoint !== undefined && lastCheckpoint.afterTokens === null) {
+            lastCheckpoint.afterTokens = afterTokens;
+            lastCheckpoint.savedTokens =
+              lastCheckpoint.beforeTokens === null
+                ? null
+                : Math.max(0, lastCheckpoint.beforeTokens - afterTokens);
+          }
         }
 
         const step: PlannerStepInfo = {
@@ -1455,6 +1483,12 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       state.modelAfterCheckpoint = null;
 
       state.compactionCount += 1;
+      state.checkpoints.push({
+        stepIndex,
+        beforeTokens,
+        afterTokens: null,
+        savedTokens: null,
+      });
       state.lastCompactionBeforeTokens = beforeTokens;
       state.lastCompactionAfterTokens = null;
       state.pendingCompactionBeforeTokens = beforeTokens;
@@ -1749,6 +1783,7 @@ function buildAnalysis(
     firstActiveUserTextChars: state.firstActiveUser?.textChars ?? 0,
     firstActiveUserMediaTokens: state.firstActiveUser?.mediaTokens ?? 0,
     compactionCount: state.compactionCount,
+    checkpoints: state.checkpoints.map((checkpoint) => ({ ...checkpoint })),
     lastCompactionBeforeTokens,
     lastCompactionAfterTokens,
     totalCompactionSavedTokens: state.totalCompactionSavedTokens,
@@ -1779,6 +1814,7 @@ function cloneAnalysis(analysis: TranscriptAnalysis): TranscriptAnalysis {
       analysis.firstActiveStep === null ? null : { ...analysis.firstActiveStep },
     topHeavySteps: analysis.topHeavySteps.map((step) => ({ ...step })),
     activeUserTurnSnapshots: [...analysis.activeUserTurnSnapshots],
+    checkpoints: (analysis.checkpoints ?? []).map((checkpoint) => ({ ...checkpoint })),
     lastStepDriver:
       analysis.lastStepDriver === null ? null : { ...analysis.lastStepDriver },
     systemMessageStepIndices: [...analysis.systemMessageStepIndices],

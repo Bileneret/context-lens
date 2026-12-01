@@ -35,7 +35,9 @@ import {
 import {
   buildCacheDiagnostics,
   buildCategoryDrilldown,
+  buildCompactionAutopsy,
   buildDiagnosticInfo,
+  buildTrace,
   buildWhatIfCatalog,
 } from "./diagnostics.ts";
 import {
@@ -51,6 +53,7 @@ import {
   type GeminiPaths,
 } from "./paths.ts";
 import { loadSettings, saveSettings } from "./storage.ts";
+import { isSchemaChanged } from "./schema.ts";
 import { buildSubagentTree } from "./subagents.ts";
 import {
   conversationSummariesPath,
@@ -583,7 +586,7 @@ registerAppTool(
       "Return lazy data for the selected conversation: category drill-down, prompt-cache drops, the What-If savings catalog, or an anonymized environment dump.",
     inputSchema: {
       conversationId: z.string().optional(),
-      kind: z.enum(["category", "cache", "what_if", "env"]),
+      kind: z.enum(["category", "cache", "what_if", "env", "trace", "autopsy"]),
       categoryId: z.enum(CATEGORY_IDS).optional(),
     },
     // App-only: no entrypoints key, so the model never sees this tool and it
@@ -624,6 +627,38 @@ registerAppTool(
       return diagnosticsResult(
         `Context Tally diagnostics: what_if (${catalog.plugins.length} plugins, ${catalog.mcpServers.length} MCP servers)`,
         catalog,
+      );
+    }
+
+    if (kind === "trace") {
+      // Tool timings live on type-132 rows, which only the full-row read keeps.
+      const rows =
+        inputs.conversation === null
+          ? null
+          : await readConversationRows(
+              conversationDbPath(paths, inputs.conversation.id),
+              dbOptions,
+            );
+      const trace = buildTrace({
+        rows: rows?.status === "ok" ? rows.rows : null,
+        schemaChanged: isSchemaChanged(inputs.db?.schema),
+        conversationId: inputs.conversation?.id ?? null,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: trace (${trace.steps.length} steps)`,
+        trace,
+      );
+    }
+
+    if (kind === "autopsy") {
+      const autopsy = buildCompactionAutopsy({
+        transcriptPath: inputs.conversation?.transcriptPath ?? null,
+        checkpoints: inputs.analysis.checkpoints,
+        conversationId: inputs.conversation?.id ?? null,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: autopsy (${autopsy.checkpoints.length} checkpoints)`,
+        autopsy,
       );
     }
 

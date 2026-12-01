@@ -53,3 +53,12 @@ export {
   buildDiagnosticInfo,
   type DiagnosticInfoInput,
 } from "./analyzers/env.ts";
+
+export { buildTrace, TRACE_STEP_CAP, type TraceInput } from "./trace.ts";
+
+export {
+  buildCompactionAutopsy,
+  AUTOPSY_MAX_SCAN_BYTES,
+  scanTranscriptKeys,
+  type AutopsyInput,
+} from "./autopsy.ts";

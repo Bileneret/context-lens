@@ -44,6 +44,7 @@ import { createCorpusPanel } from "./components/CorpusPanel.ts";
 import { createHandoffPanel } from "./components/HandoffPanel.ts";
 import { createSparklineCard } from "./components/SparklineCard.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
+import { createTracePanel, type TracePanelTab } from "./components/TracePanel.ts";
 import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
 import { el, setHidden, setText } from "./components/dom.ts";
 import {
@@ -89,6 +90,8 @@ const state: ViewState = {
 let whatIfLocale: Language = "en";
 /** Locale the Corpus panel was last localised with (same focus-preserving rule). */
 let corpusLocale: Language = "en";
+/** Locale the Timeline panel was last localised with. */
+let traceLocale: Language = "en";
 
 /* -------------------------------------------------------------------------- */
 /* DOM slots                                                                  */
@@ -339,6 +342,23 @@ const corpusPanel = createCorpusPanel({
   },
 });
 
+/** Tabs already fetched for the open Timeline panel (lazy per tab). */
+const traceLoaded: Record<TracePanelTab, boolean> = {
+  timeline: false,
+  autopsy: false,
+};
+
+const tracePanel = createTracePanel({
+  onClose: () => closeTracePanel(),
+  onRefresh: (tab) => {
+    void inspectTrace(tab);
+  },
+  onTabChange: (tab) => {
+    // A tab is fetched lazily the first time it becomes visible.
+    if (!traceLoaded[tab]) void inspectTrace(tab);
+  },
+});
+
 const alertStrip = createAlertStrip({
   onAction: (action) => {
     switch (action) {
@@ -367,12 +387,21 @@ const controls = createControlsBar({
     categoryReqSeq += 1;
     cacheReqSeq += 1;
     whatIfReqSeq += 1;
+    traceReqSeq += 1;
+    traceLoaded.timeline = false;
+    traceLoaded.autopsy = false;
     drawersStale = true;
     if (openCategoryId !== null) {
       categories.setDrilldownState({ status: "loading", categoryId: openCategoryId });
     }
     if (cacheDiagOpen) cache.setDiagnosticsState({ status: "loading" });
     if (whatIfPanel.isOpen()) whatIfPanel.setState({ status: "loading" });
+    if (tracePanel.isOpen()) {
+      const tab = tracePanel.getActiveTab();
+      if (tab === "timeline") tracePanel.setTimelineState({ status: "loading" });
+      else tracePanel.setAutopsyState({ status: "loading" });
+      void inspectTrace(tab);
+    }
     void poll({ force: true });
   },
   onTogglePin: () => {
@@ -406,6 +435,10 @@ const controls = createControlsBar({
     if (corpusPanel.isOpen()) closeCorpusPanel();
     else openCorpusPanel();
   },
+  onToggleTimeline: () => {
+    if (tracePanel.isOpen()) closeTracePanel();
+    else openTracePanel();
+  },
 });
 
 primaryColumn.append(
@@ -422,6 +455,7 @@ secondaryColumn.append(
   handoffPanel.element,
   whatIfPanel.element,
   corpusPanel.element,
+  tracePanel.element,
 );
 
 function syncControls(): void {
@@ -437,6 +471,7 @@ function syncControls(): void {
     handoffOpen: handoffPanel.isOpen(),
     whatIfOpen: whatIfPanel.isOpen(),
     corpusOpen: corpusPanel.isOpen(),
+    timelineOpen: tracePanel.isOpen(),
   });
 }
 
@@ -468,6 +503,10 @@ function render(): void {
   if (corpusLocale !== state.locale) {
     corpusLocale = state.locale;
     corpusPanel.updateLocale(state.locale);
+  }
+  if (traceLocale !== state.locale) {
+    traceLocale = state.locale;
+    tracePanel.updateLocale(state.locale);
   }
   syncControls();
   updateFooter();
@@ -1162,6 +1201,84 @@ async function inspectCorpus(refresh: boolean): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Timeline: trace + compaction autopsy                                       */
+/* -------------------------------------------------------------------------- */
+
+let traceReqSeq = 0;
+
+function openTracePanel(): void {
+  if (inlineSurface) return;
+  traceLoaded.timeline = false;
+  traceLoaded.autopsy = false;
+  tracePanel.setOpen(true);
+  syncControls();
+  void inspectTrace("timeline");
+  scrollIntoViewSafe(tracePanel.element);
+}
+
+function closeTracePanel(): void {
+  traceReqSeq += 1;
+  traceLoaded.timeline = false;
+  traceLoaded.autopsy = false;
+  tracePanel.setOpen(false);
+  syncControls();
+}
+
+async function inspectTrace(tab: TracePanelTab): Promise<void> {
+  traceReqSeq += 1;
+  const seq = traceReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    if (tab === "timeline") tracePanel.setTimelineState({ status: "error" });
+    else tracePanel.setAutopsyState({ status: "error" });
+    return;
+  }
+
+  if (tab === "timeline") tracePanel.setTimelineState({ status: "loading" });
+  else tracePanel.setAutopsyState({ status: "loading" });
+
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: tab,
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (seq !== traceReqSeq || !tracePanel.isOpen()) return;
+
+    const classified = classifyToolResult(result.structuredContent);
+    const failed = result.isError;
+
+    if (tab === "timeline") {
+      if (failed || classified.kind !== "trace") {
+        tracePanel.setTimelineState({ status: "error" });
+        return;
+      }
+      if (!matchesActiveConversation(classified.payload.conversationId)) return;
+      traceLoaded.timeline = true;
+      tracePanel.setTimelineState({ status: "ready", payload: classified.payload });
+      return;
+    }
+
+    if (failed || classified.kind !== "autopsy") {
+      tracePanel.setAutopsyState({ status: "error" });
+      return;
+    }
+    if (!matchesActiveConversation(classified.payload.conversationId)) return;
+    traceLoaded.autopsy = true;
+    tracePanel.setAutopsyState({ status: "ready", payload: classified.payload });
+  } catch {
+    if (seq !== traceReqSeq) return;
+    if (tab === "timeline") tracePanel.setTimelineState({ status: "error" });
+    else tracePanel.setAutopsyState({ status: "error" });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Anonymized diagnostic dump                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1316,6 +1433,8 @@ app.ontoolresult = (result) => {
     case "env":
     case "handoff":
     case "corpus":
+    case "trace":
+    case "autopsy":
       // Fetched by their own callServerTool flows: never render them here.
       return;
     case "payload":

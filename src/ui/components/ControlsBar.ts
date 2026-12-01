@@ -40,6 +40,8 @@ export type ControlsBarView = {
   whatIfOpen?: boolean;
   /** The Corpus overview panel is currently open. */
   corpusOpen?: boolean;
+  /** The Timeline panel is currently open. */
+  timelineOpen?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -57,6 +59,8 @@ export type ControlsBarOptions = {
   onToggleWhatIf?: () => void;
   /** Toggles the corpus overview panel. */
   onToggleCorpus?: () => void;
+  /** Toggles the Timeline panel (trace + autopsy). */
+  onToggleTimeline?: () => void;
 };
 
 export type ControlsBar = {
@@ -150,6 +154,9 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const corpusButton = createButton("", "tally-button--ghost");
   corpusButton.addEventListener("click", () => options.onToggleCorpus?.());
 
+  const timelineButton = createButton("", "tally-button--ghost");
+  timelineButton.addEventListener("click", () => options.onToggleTimeline?.());
+
   const notice = el("p", {
     className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
@@ -185,6 +192,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       handoffButton,
       whatIfButton,
       corpusButton,
+      timelineButton,
     ],
   });
 
@@ -649,6 +657,14 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setPressed(corpusButton, corpusOpen);
     corpusButton.setAttribute("aria-expanded", corpusOpen ? "true" : "false");
     setHidden(corpusButton, !view.canRefresh);
+
+    // Timeline describes one conversation, so it needs an active one.
+    const timelineOpen = Boolean(view.timelineOpen);
+    setText(timelineButton, t(locale, "controls.timeline"));
+    setPressed(timelineButton, timelineOpen);
+    timelineButton.setAttribute("aria-expanded", timelineOpen ? "true" : "false");
+    timelineButton.disabled = payload.conversation === null;
+    setHidden(timelineButton, !view.canRefresh);
 
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));
