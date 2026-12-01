@@ -94,6 +94,10 @@ describe("buildLatencyMetrics", () => {
         stepBlob({ startMs: 10_000, endMs: 10_500 }),
         stepBlob({ startMs: 20_000, endMs: 20_900 }),
       ],
+      toolMetadata: [
+        stepBlob({ startMs: 10_000, endMs: 10_500 }),
+        stepBlob({ startMs: 20_000, endMs: 20_900 }),
+      ],
     });
 
     assert.equal(stats.counts.pairs, 2);
@@ -104,6 +108,8 @@ describe("buildLatencyMetrics", () => {
     // f11 + f12: 3000 and 7000.
     assert.equal(stats.latency.modelWait?.p50, 5000);
     assert.equal(stats.latency.tool?.p50, 700);
+    assert.equal(stats.latency.tool?.basis, "inferred");
+    assert.equal(stats.latency.tool?.total, 2);
     // TPS = output / (f12 in seconds): 100/2 = 50 and 200/4 = 50.
     assert.equal(stats.latency.tps?.p50, 50);
     assert.equal(stats.latency.tps?.unit, "tok/s");
@@ -115,6 +121,7 @@ describe("buildLatencyMetrics", () => {
     const stats = buildLatencyMetrics({
       genMetadata: [genBlob({ ttftMs: 100, waitMs: 500, output: 90 })],
       stepMetadata: [stepBlob({ startMs: 0, endMs: 10 })],
+      toolMetadata: [],
     });
     assert.equal(stats.latency.tps, null);
     assert.equal(stats.tpsMissing, 1);
@@ -126,7 +133,8 @@ describe("buildLatencyMetrics", () => {
   it("never emits a negative tool duration", () => {
     const stats = buildLatencyMetrics({
       genMetadata: [genBlob({ ttftMs: 100 })],
-      stepMetadata: [stepBlob({ startMs: 5000, endMs: 1000 })],
+      stepMetadata: [],
+      toolMetadata: [stepBlob({ startMs: 5000, endMs: 1000 })],
     });
     assert.equal(stats.latency.tool?.n, 0);
     assert.equal(stats.latency.tool?.p50, null);
@@ -136,7 +144,7 @@ describe("buildLatencyMetrics", () => {
   it("counts unpaired generations and steps separately", () => {
     const generations = Array.from({ length: 13 }, () => genBlob({ ttftMs: 10 }));
     const steps = Array.from({ length: 6 }, () => stepBlob({ startMs: 0, endMs: 10 }));
-    const stats = buildLatencyMetrics({ genMetadata: generations, stepMetadata: steps });
+    const stats = buildLatencyMetrics({ genMetadata: generations, stepMetadata: steps, toolMetadata: [] });
 
     assert.deepEqual(stats.counts, {
       genCount: 13,
@@ -152,12 +160,13 @@ describe("buildLatencyMetrics", () => {
   it("handles a tick-based start and an empty pair set", () => {
     const stats = buildLatencyMetrics({
       genMetadata: [genBlob({ ttftMs: 50 })],
-      stepMetadata: [stepBlob({ startTicks: 1_000_000, endMs: 200 })],
+      stepMetadata: [],
+      toolMetadata: [stepBlob({ startTicks: 1_000_000, endMs: 200 })],
     });
     // 1_000_000 ticks = 100 ms; 200 − 100 = 100 ms.
     assert.equal(stats.latency.tool?.p50, 100);
 
-    const empty = buildLatencyMetrics({ genMetadata: [], stepMetadata: [] });
+    const empty = buildLatencyMetrics({ genMetadata: [], stepMetadata: [], toolMetadata: [] });
     assert.equal(empty.counts.pairs, 0);
     assert.equal(empty.latency.ttft?.p50, null);
     assert.equal(empty.latency.tps, null);
@@ -171,6 +180,6 @@ describe("outputTokensOf / countLatencyPairs", () => {
   });
 
   it("counts pairs without decoding them", () => {
-    assert.equal(countLatencyPairs({ genMetadata: [Buffer.alloc(1)], stepMetadata: [] }).genUnpaired, 1);
+    assert.equal(countLatencyPairs({ genMetadata: [Buffer.alloc(1)], stepMetadata: [], toolMetadata: [] }).genUnpaired, 1);
   });
 });

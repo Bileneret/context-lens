@@ -81,6 +81,7 @@ export type BreakdownInput = {
   dbRows?: {
     genMetadata: readonly Buffer[];
     stepMetadata: readonly Buffer[];
+    toolMetadata: readonly Buffer[];
   } | null;
   /** Depth-1 subagent tree of the active conversation. */
   subagents?: SubagentSummary | null;

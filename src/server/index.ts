@@ -313,6 +313,7 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
       ? {
           genMetadata: rowsResult.rows.genMetadata,
           stepMetadata: rowsResult.rows.stepMetadata,
+          toolMetadata: rowsResult.rows.toolMetadata,
         }
       : null;
 

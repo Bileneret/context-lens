@@ -8,8 +8,8 @@
  * - `gen_metadata → chat → f11` — time to first token (Duration);
  * - `gen_metadata → chat → f12` — additional model wait (Duration), so
  *   `modelWait = f11 + f12`;
- * - `steps(step_type=15) → f7/f8` — request start/end (Duration), so
- *   `tool = f8 − f7`;
+ * - `steps(step_type=132) → f7/f8` — tool start/end (Timestamps), so
+ *   `tool = f8 − f7`. On `type 15` steps f7 === f8 by construction.
  * - `gen_metadata → chat → f4 → f3` — output tokens, so
  *   `TPS = output / f12` when `f12 >= 1000 ms`.
  *
@@ -25,6 +25,8 @@ import { countOrdinalPairs, pairOrdinal, type OrdinalPairCounts } from "./pairs.
 export type LatencyRows = {
   genMetadata: readonly Buffer[];
   stepMetadata: readonly Buffer[];
+  /** `steps.metadata` where `step_type = 132` (tool steps). */
+  toolMetadata: readonly Buffer[];
 };
 
 /** Aggregated latency plus the coverage counters the quality block reports. */
@@ -156,12 +158,6 @@ export function buildLatencyMetrics(rows: LatencyRows): LatencyStats {
     if (ttft === null || modelSpan === null) modelWaitMissing += 1;
     else modelWaitValues.push(ttft + modelSpan);
 
-    const stepFields = decodeWireFields(pair.step);
-    const started = timeFieldMs(fieldByNumber(stepFields, 7));
-    const ended = timeFieldMs(fieldByNumber(stepFields, 8));
-    if (started === null || ended === null || ended < started) toolMissing += 1;
-    else toolValues.push(ended - started);
-
     if (modelSpan === null || modelSpan < 1000 || output === null || output <= 0) {
       tpsMissing += 1;
     } else {
@@ -169,10 +165,20 @@ export function buildLatencyMetrics(rows: LatencyRows): LatencyStats {
     }
   }
 
+  // Tool duration lives on type-132 steps, not on the planner turn (type 15).
+  for (const blob of rows.toolMetadata) {
+    const toolFields = decodeWireFields(blob);
+    const started = timeFieldMs(fieldByNumber(toolFields, 7));
+    const ended = timeFieldMs(fieldByNumber(toolFields, 8));
+    if (started === null || ended === null || ended < started) toolMissing += 1;
+    else toolValues.push(ended - started);
+  }
+
   const latency: LatencyMetrics = {
     ttft: metric(ttftValues, counts.pairs, "ms", "exact"),
     modelWait: metric(modelWaitValues, counts.pairs, "ms", "inferred"),
-    tool: metric(toolValues, counts.pairs, "ms", "exact"),
+    // f8 semantics are inferred (header subset 13.3%); never label this exact.
+    tool: metric(toolValues, rows.toolMetadata.length, "ms", "inferred"),
     tps:
       tpsValues.length > 0
         ? metric(tpsValues, counts.pairs, "tok/s", "inferred", 1)

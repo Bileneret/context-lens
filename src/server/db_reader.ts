@@ -785,6 +785,8 @@ export type DbConversationRows = {
   genMetadata: Buffer[];
   /** `steps.metadata` where `step_type = 15`, oldest first. */
   stepMetadata: Buffer[];
+  /** `steps.metadata` where `step_type = 132` (tool steps), oldest first. */
+  toolMetadata: Buffer[];
   schema: DbSchemaReport;
 };
 
@@ -845,6 +847,11 @@ function readRowsFromDatabase(
       database,
       "SELECT metadata AS data FROM steps WHERE step_type = 15 ORDER BY rowid",
     );
+    // Tool durations live on `type 132` steps; `type 15` writes f7 === f8.
+    const tools = readAllBlobs(
+      database,
+      "SELECT metadata AS data FROM steps WHERE step_type = 132 ORDER BY rowid",
+    );
 
     // A single malformed blob shifts every later pair, so one failed walk
     // marks the whole read as "wire changed" and exact numbers are withheld.
@@ -861,9 +868,11 @@ function readRowsFromDatabase(
     const rows: DbConversationRows = {
       genMetadata: gen.blobs,
       stepMetadata: steps.blobs,
+      toolMetadata: tools.blobs,
       schema,
     };
-    const empty = gen.blobs.length === 0 && steps.blobs.length === 0;
+    const empty =
+      gen.blobs.length === 0 && steps.blobs.length === 0 && tools.blobs.length === 0;
     return { status: empty ? "empty" : "ok", rows, stat };
   } catch {
     return { status: "read_failed", rows: null, stat };
