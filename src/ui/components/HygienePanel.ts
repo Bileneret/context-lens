@@ -91,6 +91,42 @@ export function createHygienePanel(callbacks: HygienePanelCallbacks): HygienePan
     });
   }
 
+  function wasteFindingLabel(finding: WastePayload["findings"][number]): string {
+    switch (finding.kind) {
+      case "large_tool_result":
+        return t(locale, "waste.finding.large_tool_result");
+      case "tool_output":
+        return t(locale, "waste.finding.tool_output");
+      case "media":
+        return t(locale, "waste.finding.media");
+      default:
+        return finding.label;
+    }
+  }
+
+  /**
+   * `evidence` is a machine-readable counter from the server (`threshold:4000`,
+   * `mapped_by_name:2`, ...); the panel must never print it raw.
+   */
+  function wasteEvidence(evidence: string): string {
+    if (evidence.startsWith("threshold:")) {
+      const tokens = Number(evidence.slice("threshold:".length));
+      return Number.isFinite(tokens)
+        ? t(locale, "waste.evidence.threshold", { tokens: formatTokens(tokens) })
+        : t(locale, "waste.evidence.generic");
+    }
+    if (evidence.startsWith("mapped_by_name:")) {
+      const count = Number(evidence.slice("mapped_by_name:".length));
+      return Number.isFinite(count)
+        ? t(locale, "waste.evidence.mappedByName", { count })
+        : t(locale, "waste.evidence.generic");
+    }
+    if (evidence === "dimensions_estimated:1") {
+      return t(locale, "waste.evidence.estimated");
+    }
+    return t(locale, "waste.evidence.generic");
+  }
+
   function renderWaste(payload: WastePayload): void {
     tabBody.append(
       el("p", {
@@ -114,8 +150,8 @@ export function createHygienePanel(callbacks: HygienePanelCallbacks): HygienePan
     for (const finding of payload.findings) {
       section.append(
         row(
-          finding.label,
-          `${finding.count} × · ${finding.evidence}`,
+          wasteFindingLabel(finding),
+          `${finding.count} × · ${wasteEvidence(finding.evidence)}`,
           formatTokens(finding.tokens),
         ),
       );

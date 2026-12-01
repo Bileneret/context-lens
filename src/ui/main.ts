@@ -33,6 +33,7 @@ import {
   type Language,
   type TallySettingsPatch,
 } from "../shared/types.ts";
+import { diagnosticsKindForTimelineTab } from "../shared/diagnostics.ts";
 import { APP_VERSION } from "../shared/version.ts";
 import { appendHostCapabilities, hostCapabilityKeys } from "./capabilities.ts";
 import { createAlertStrip } from "./components/AlertStrip.ts";
@@ -1324,7 +1325,8 @@ async function inspectTrace(tab: TracePanelTab): Promise<void> {
     const result = await app.callServerTool({
       name: "get_context_diagnostics",
       arguments: {
-        kind: tab,
+        // The panel tab is "timeline"; the payload kind is "trace".
+        kind: diagnosticsKindForTimelineTab(tab),
         ...(convId !== null ? { conversationId: convId } : {}),
       },
     });
