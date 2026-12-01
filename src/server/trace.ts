@@ -196,7 +196,9 @@ export function buildTrace(input: TraceInput): TracePayload {
     },
     coverage: {
       withF11: ttfts.filter((value) => value !== null).length,
-      withF8: toolWindows.filter((window) => window.end !== null).length,
+      // One turn may run several tools; coverage counts turns with a tool
+      // timing, so it can never exceed `total` (the paired turns).
+      withF8: toolMsByTurn.filter((value) => value !== null).length,
       total: pairs.length,
     },
     generatedAt,

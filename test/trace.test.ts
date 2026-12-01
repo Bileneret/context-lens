@@ -91,6 +91,26 @@ describe("buildTrace", () => {
     assert.equal(payload.conversationId, "conv-1");
   });
 
+  it("counts turns with a tool timing, not tool windows, in coverage", () => {
+    const payload = buildTrace({
+      rows: {
+        genMetadata: [gen(100, 100)],
+        stepMetadata: [turn(T0)],
+        // Two tools in one turn: tool time is their sum, coverage stays 1/1.
+        toolMetadata: [
+          tool(T0 - 1_000, T0 - 800),
+          tool(T0 - 500, T0 - 300),
+        ],
+      },
+    });
+
+    assert.equal(payload.steps.length, 1);
+    assert.equal(payload.steps[0]?.toolMs, 400);
+    assert.equal(payload.coverage.withF8, 1);
+    assert.equal(payload.coverage.total, 1);
+    assert.ok(payload.coverage.withF8 <= payload.coverage.total);
+  });
+
   it("flags a tool window that overlaps the next model window", () => {
     const payload = buildTrace({
       rows: {
