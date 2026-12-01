@@ -34,10 +34,12 @@ import {
 } from "./db_reader.ts";
 import {
   buildCacheDiagnostics,
+  buildCacheDynamics,
   buildCategoryDrilldown,
   buildCompactionAutopsy,
   buildDiagnosticInfo,
   buildTrace,
+  buildWaste,
   buildWhatIfCatalog,
 } from "./diagnostics.ts";
 import {
@@ -586,7 +588,16 @@ registerAppTool(
       "Return lazy data for the selected conversation: category drill-down, prompt-cache drops, the What-If savings catalog, or an anonymized environment dump.",
     inputSchema: {
       conversationId: z.string().optional(),
-      kind: z.enum(["category", "cache", "what_if", "env", "trace", "autopsy"]),
+      kind: z.enum([
+        "category",
+        "cache",
+        "what_if",
+        "env",
+        "trace",
+        "autopsy",
+        "cache_dynamics",
+        "waste",
+      ]),
       categoryId: z.enum(CATEGORY_IDS).optional(),
     },
     // App-only: no entrypoints key, so the model never sees this tool and it
@@ -659,6 +670,28 @@ registerAppTool(
       return diagnosticsResult(
         `Context Tally diagnostics: autopsy (${autopsy.checkpoints.length} checkpoints)`,
         autopsy,
+      );
+    }
+
+    if (kind === "cache_dynamics") {
+      const dynamics = buildCacheDynamics({
+        analysis: inputs.analysis,
+        conversationId: inputs.conversation?.id ?? null,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: cache_dynamics (${dynamics.steps.length} steps)`,
+        dynamics,
+      );
+    }
+
+    if (kind === "waste") {
+      const waste = buildWaste({
+        analysis: inputs.analysis,
+        conversationId: inputs.conversation?.id ?? null,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: waste (${waste.findings.length} findings)`,
+        waste,
       );
     }
 

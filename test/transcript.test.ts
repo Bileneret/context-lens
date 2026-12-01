@@ -2019,3 +2019,79 @@ describe("cache bounds", () => {
     assert.equal(cache.fullTextIndexSize, MAX_FULL_TEXT_INDEXES);
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* v0.6.0 — per-tool usage and large results                                  */
+/* -------------------------------------------------------------------------- */
+
+describe("toolUsage and large tool results (v0.6.0)", () => {
+  it("accumulates calls and matched results per raw tool name", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      planner(1, {
+        input: 100,
+        cache: 0,
+        toolCalls: [
+          { name: "read_file", args: { path: "/tmp/a.ts" } },
+          { name: "grep_search", args: { query: "x" } },
+        ],
+      }),
+      generic(1, "result one"),
+      generic(1, "result two"),
+    ]);
+
+    const analysis = analyze(file);
+    const names = (analysis.toolUsage ?? []).map((entry) => entry.name);
+    assert.deepEqual(names, ["grep_search", "read_file"]);
+    const read = (analysis.toolUsage ?? []).find((entry) => entry.name === "read_file");
+    assert.equal(read?.calls, 1);
+    assert.equal(read?.results, 1);
+    assert.ok((read?.resultTokens ?? 0) > 0);
+  });
+
+  it("counts results at the 4k-token threshold", () => {
+    const { file } = makeTranscript();
+    const big = "x".repeat(20_000);
+    writeRecords(file, [
+      planner(1, { input: 100, cache: 0, toolCalls: [{ name: "read_file", args: {} }] }),
+      generic(1, big),
+    ]);
+
+    const analysis = analyze(file);
+    assert.equal(analysis.largeToolResults?.count, 1);
+    assert.ok((analysis.largeToolResults?.tokens ?? 0) >= 4_000);
+  });
+
+  it("resets tool usage at a checkpoint like the rest of the active window", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      planner(1, { input: 100, cache: 0, toolCalls: [{ name: "before_tool", args: {} }] }),
+      generic(1, "before"),
+      checkpoint(2, "compacted"),
+      planner(3, { input: 50, cache: 0, toolCalls: [{ name: "after_tool", args: {} }] }),
+      generic(3, "after"),
+    ]);
+
+    const analysis = analyze(file);
+    assert.deepEqual(
+      (analysis.toolUsage ?? []).map((entry) => entry.name),
+      ["after_tool"],
+    );
+  });
+
+  it("exposes each checkpoint with before/after deltas", () => {
+    const { file } = makeTranscript();
+    writeRecords(file, [
+      planner(1, { input: 900, cache: 100 }),
+      checkpoint(2, "compacted", { input: 1_000, cache: 0 }),
+      planner(3, { input: 200, cache: 100 }),
+    ]);
+
+    const analysis = analyze(file);
+    assert.equal(analysis.checkpoints?.length, 1);
+    const record = analysis.checkpoints?.[0];
+    assert.equal(record?.beforeTokens, 1_000);
+    assert.equal(record?.afterTokens, 300);
+    assert.equal(record?.savedTokens, 700);
+  });
+});

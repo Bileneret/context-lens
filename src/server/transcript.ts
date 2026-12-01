@@ -39,6 +39,10 @@ export const MIN_IMAGE_TOKENS = 258;
 export const MAX_TRANSCRIPT_CACHE_ENTRIES = 32;
 /** LRU bound for cached `transcript_full.jsonl` byte-offset indexes. */
 export const MAX_FULL_TEXT_INDEXES = 16;
+/** A tool result at or above this estimate counts as "large" (F-0.6.0.3). */
+export const LARGE_TOOL_RESULT_TOKENS = 4_000;
+/** Longest raw tool name kept in `toolUsage` (names, never arguments). */
+const MAX_TOOL_NAME_CHARS = 120;
 
 /** One working request inside the active window. */
 export type PlannerStepInfo = {
@@ -76,6 +80,22 @@ export type FirstStepInfo = {
   userMediaTokens: number;
   model: string | null;
   createdAt: string | null;
+};
+
+/** One tool name's usage inside the active window (v0.6.0). */
+export type ToolUsageEntry = {
+  /** Raw tool name as the log wrote it (trimmed, capped at 120 chars). */
+  name: string;
+  /** Planner responses that called this tool. */
+  calls: number;
+  /** Characters of the call arguments. */
+  chars: number;
+  /** Estimated tokens of name + arguments. */
+  tokens: number;
+  /** Results matched to a call of this tool. */
+  results: number;
+  /** Estimated tokens of the matched results. */
+  resultTokens: number;
 };
 
 /**
@@ -155,6 +175,10 @@ export type TranscriptAnalysis = {
   sessionPlannerSteps: number;
   /** `true` when the session accumulators miss bytes (`!readFromStart || isPartial`). */
   sessionTotalsPartial: boolean;
+  /** Per-tool-name usage of the active window (v0.6.0, additive). */
+  toolUsage?: ToolUsageEntry[];
+  /** Tool results at or above {@link LARGE_TOOL_RESULT_TOKENS} (v0.6.0). */
+  largeToolResults?: { count: number; tokens: number };
   /** Best-effort workspace root inferred from absolute tool-argument paths. */
   detectedWorkspaceDir: string | null;
 };
@@ -184,6 +208,10 @@ type FoldState = {
   skillReadChars: number;
   mediaCount: number;
   mediaTokens: number;
+  /** Per-tool-name usage of the active window (v0.6.0). */
+  toolUsage: Map<string, ToolUsageEntry>;
+  /** Tool results at or above the large-result threshold (v0.6.0). */
+  largeToolResults: { count: number; tokens: number };
   /** One entry per tool call of the most recent planner response. */
   pendingCalls: PendingToolCall[];
   /** First user message of the active window (for `systemBase` calibration). */
@@ -215,7 +243,7 @@ type FoldState = {
 };
 
 /** A tool call awaiting its result, with the `SKILL.md` heuristic resolved. */
-type PendingToolCall = { label: string; skillRead: boolean };
+type PendingToolCall = { label: string; skillRead: boolean; name: string | null };
 
 type LineChunk = { text: string };
 
@@ -1041,6 +1069,8 @@ function createEmptyState(): FoldState {
     skillReadChars: 0,
     mediaCount: 0,
     mediaTokens: 0,
+    toolUsage: new Map(),
+    largeToolResults: { count: 0, tokens: 0 },
     pendingCalls: [],
     firstActiveUser: null,
     compactionCount: 0,
@@ -1077,6 +1107,10 @@ function cloneFoldState(state: FoldState): FoldState {
     lastUsage: state.lastUsage === null ? null : { ...state.lastUsage },
     pendingCalls: state.pendingCalls.map((call) => ({ ...call })),
     topHeavySteps: state.topHeavySteps.map((step) => ({ ...step })),
+    toolUsage: new Map(
+      [...state.toolUsage.entries()].map(([name, usage]) => [name, { ...usage }]),
+    ),
+    largeToolResults: { ...state.largeToolResults },
     checkpoints: state.checkpoints.map((checkpoint) => ({ ...checkpoint })),
     activeUserTurnSnapshots: [...state.activeUserTurnSnapshots],
     lastStepDriver: state.lastStepDriver === null ? null : { ...state.lastStepDriver },
@@ -1101,6 +1135,8 @@ function resetActiveWindow(state: FoldState): void {
   state.skillReadChars = 0;
   state.mediaCount = 0;
   state.mediaTokens = 0;
+  state.toolUsage = new Map();
+  state.largeToolResults = { count: 0, tokens: 0 };
   state.pendingCalls = [];
   state.topHeavySteps = [];
   state.activeUserTurns = 0;
@@ -1165,12 +1201,20 @@ function toolCallLabel(call: unknown): string {
 /** One entry per tool call, aligned with the following `GENERIC` results. */
 function describeToolCalls(toolCalls: readonly unknown[]): PendingToolCall[] {
   return toolCalls.map((call) => {
-    if (!isRecord(call)) return { label: "Tool call", skillRead: false };
-    const rawName = (str(call.name) ?? "").toLowerCase();
-    const looksLikeFileRead = rawName.includes("read") || rawName.includes("view");
+    if (!isRecord(call)) return { label: "Tool call", skillRead: false, name: null };
+    const rawName = (str(call.name) ?? "").trim();
+    const name =
+      rawName.length === 0
+        ? null
+        : rawName.length > MAX_TOOL_NAME_CHARS
+          ? rawName.slice(0, MAX_TOOL_NAME_CHARS)
+          : rawName;
+    const lower = rawName.toLowerCase();
+    const looksLikeFileRead = lower.includes("read") || lower.includes("view");
     return {
       label: toolCallLabel(call),
       skillRead: looksLikeFileRead && /skill\.md/i.test(safeStringify(call.args)),
+      name,
     };
   });
 }
@@ -1235,6 +1279,39 @@ function sanitizeModelName(value: unknown): string | null {
   if (raw === null) return null;
   const cleaned = sanitizeTitle(raw, 100);
   return cleaned.length > 0 ? cleaned : null;
+}
+
+/**
+ * Adds one call or result to the per-tool usage map.
+ *
+ * The raw name (trimmed and capped) is the join key for the v0.6.0 hygiene
+ * panels; an absent name is skipped rather than bucketed as "unknown".
+ */
+function touchToolUsage(
+  state: FoldState,
+  rawName: string | null,
+  delta: {
+    calls?: number;
+    chars?: number;
+    tokens?: number;
+    results?: number;
+    resultTokens?: number;
+  },
+): void {
+  if (rawName === null) return;
+  const name = rawName.trim().slice(0, MAX_TOOL_NAME_CHARS);
+  if (name.length === 0) return;
+
+  let entry = state.toolUsage.get(name);
+  if (entry === undefined) {
+    entry = { name, calls: 0, chars: 0, tokens: 0, results: 0, resultTokens: 0 };
+    state.toolUsage.set(name, entry);
+  }
+  if (delta.calls !== undefined) entry.calls += delta.calls;
+  if (delta.chars !== undefined) entry.chars += delta.chars;
+  if (delta.tokens !== undefined) entry.tokens += delta.tokens;
+  if (delta.results !== undefined) entry.results += delta.results;
+  if (delta.resultTokens !== undefined) entry.resultTokens += delta.resultTokens;
 }
 
 function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions): void {
@@ -1413,6 +1490,11 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
         const callChars =
           countChars(str(call.name)) + countCodePoints(safeStringify(call.args));
         state.toolCallChars += callChars;
+        touchToolUsage(state, str(call.name), {
+          calls: 1,
+          chars: callChars,
+          tokens: textTokens(callChars),
+        });
 
         pushHeavyStep(state, {
           stepIndex: stepIndex ?? 0,
@@ -1443,18 +1525,27 @@ function applyRecord(state: FoldState, record: RawRecord, options: FoldOptions):
       const isSkillRead = pending?.skillRead === true;
       if (isSkillRead) state.skillReadChars += chars;
 
+      const resultTokens = textTokens(chars) + media.tokens;
+      if (pending?.name != null) {
+        touchToolUsage(state, pending.name, { results: 1, resultTokens });
+      }
+      if (resultTokens >= LARGE_TOOL_RESULT_TOKENS) {
+        state.largeToolResults.count += 1;
+        state.largeToolResults.tokens += resultTokens;
+      }
+
       pushHeavyStep(state, {
         stepIndex: stepIndex ?? 0,
         kind: "tool_result",
         label: pending ? `Result: ${pending.label}` : "Tool result",
-        tokens: textTokens(chars) + media.tokens,
+        tokens: resultTokens,
         estimated: true,
       });
       recordDriverCandidate(
         state,
         "tool_result",
         pending ? `Result: ${pending.label}` : "Tool result",
-        textTokens(chars) + media.tokens,
+        resultTokens,
       );
       break;
     }
@@ -1800,6 +1891,10 @@ function buildAnalysis(
     sessionOutputTokens: state.sessionOutputTokens,
     sessionPlannerSteps: state.sessionPlannerSteps,
     sessionTotalsPartial: !readFromStart || isPartial,
+    toolUsage: [...state.toolUsage.values()]
+      .map((usage) => ({ ...usage }))
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)),
+    largeToolResults: { ...state.largeToolResults },
     detectedWorkspaceDir: detectWorkspaceDir(state.workspaceCandidateDirs),
   };
 }
@@ -1815,6 +1910,11 @@ function cloneAnalysis(analysis: TranscriptAnalysis): TranscriptAnalysis {
     topHeavySteps: analysis.topHeavySteps.map((step) => ({ ...step })),
     activeUserTurnSnapshots: [...analysis.activeUserTurnSnapshots],
     checkpoints: (analysis.checkpoints ?? []).map((checkpoint) => ({ ...checkpoint })),
+    toolUsage: (analysis.toolUsage ?? []).map((usage) => ({ ...usage })),
+    largeToolResults:
+      analysis.largeToolResults === undefined
+        ? undefined
+        : { ...analysis.largeToolResults },
     lastStepDriver:
       analysis.lastStepDriver === null ? null : { ...analysis.lastStepDriver },
     systemMessageStepIndices: [...analysis.systemMessageStepIndices],

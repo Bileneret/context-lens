@@ -793,6 +793,8 @@ export type CacheDynamicsPayload = {
   kind: "cache_dynamics";
   steps: CacheDynamicsStep[];
   statuses: Array<{ stepIndex: number; status: CacheStepStatus; confidence: "heuristic" }>;
+  /** Additive: a drop of ≥0.40 points (CLIFF) or ≥0.15 (DRIFT). */
+  events?: Array<{ stepIndex: number; event: "CLIFF" | "DRIFT" }>;
   coverage: { stepsWithPair: number };
   /** S2 is not closed: the 5-minute TTL is a heuristic, never exact. */
   ttl: { confirmed: false };

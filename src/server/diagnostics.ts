@@ -62,3 +62,20 @@ export {
   scanTranscriptKeys,
   type AutopsyInput,
 } from "./autopsy.ts";
+
+export {
+  buildCacheDynamics,
+  cacheStatusOf,
+  CACHE_OK_THRESHOLD,
+  CACHE_WARM_THRESHOLD,
+  CACHE_CLIFF_DROP,
+  CACHE_DRIFT_DROP,
+  type CacheDynamicsInput,
+} from "./cache_dynamics.ts";
+
+export {
+  buildWaste,
+  S1_VERIFIED,
+  REPEAT_WINDOW_STEPS,
+  type WasteInput,
+} from "./waste.ts";

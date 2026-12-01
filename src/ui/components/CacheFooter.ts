@@ -10,6 +10,7 @@
 
 import type {
   CacheDiagnosticsPayload,
+  CacheDynamicsPayload,
   CacheDropReason,
   ContextTallyPayload,
   Language,
@@ -24,6 +25,13 @@ export type CacheDiagState =
   | { status: "error" }
   | { status: "loaded"; payload: CacheDiagnosticsPayload };
 
+/** State of the per-step cache timeline shown below the drops. */
+export type CacheDynamicsState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "loaded"; payload: CacheDynamicsPayload };
+
 /** Callbacks the owner of the footer may hook into. */
 export type CacheFooterOptions = {
   onInspectCache?: (open: boolean) => void;
@@ -33,6 +41,8 @@ export type CacheFooter = {
   element: HTMLElement;
   update(payload: ContextTallyPayload, locale: Language): void;
   setDiagnosticsState(state: CacheDiagState): void;
+  /** Per-step cache timeline shown in the same drawer (v0.6.0). */
+  setDynamicsState(state: CacheDynamicsState): void;
   /** Opens the cache-diagnostics drawer and scrolls the card into view. */
   openDiagnostics(): void;
 };
@@ -143,12 +153,97 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
   let diagOpen = false;
   let currentLocale: Language = "en";
   let currentDiagState: CacheDiagState = { status: "idle" };
+  let currentDynamicsState: CacheDynamicsState = { status: "idle" };
 
   /** The single place that keeps `aria-expanded` in sync with `diagOpen`. */
   function syncExpanded(): void {
     const expanded = diagOpen ? "true" : "false";
     lastTurn.row.setAttribute("aria-expanded", expanded);
     activeWindow.row.setAttribute("aria-expanded", expanded);
+  }
+
+  function renderDynamics(locale: Language): void {
+    const state = currentDynamicsState;
+    if (state.status === "idle") return;
+
+    diagDrawer.append(
+      el("p", { className: "tally-cache-diag__title", text: t(locale, "cache.dynTitle") }),
+    );
+
+    if (state.status === "loading") {
+      diagDrawer.append(
+        el("p", {
+          className: "tally-cache-diag__status",
+          text: t(locale, "cache.dynLoading"),
+        }),
+      );
+      return;
+    }
+    if (state.status === "error") {
+      diagDrawer.append(
+        el("p", {
+          className: "tally-cache-diag__status tally-cache-diag__status--error",
+          text: t(locale, "cache.dynError"),
+        }),
+      );
+      return;
+    }
+
+    const payload = state.payload;
+    // S2 is not closed: say so instead of dressing the TTL up as a fact.
+    diagDrawer.append(
+      el("p", { className: "tally-cache-diag__status", text: t(locale, "cache.dynTtl") }),
+      el("p", {
+        className: "tally-cache-diag__status",
+        text: t(locale, "cache.dynCoverage", {
+          paired: payload.coverage.stepsWithPair,
+          total: payload.steps.length,
+        }),
+      }),
+    );
+
+    if (payload.statuses.length === 0) {
+      diagDrawer.append(
+        el("p", {
+          className: "tally-cache-diag__status",
+          text: t(locale, "cache.dynNoSteps"),
+        }),
+      );
+      return;
+    }
+
+    const byIndex = new Map(payload.steps.map((step) => [step.stepIndex, step]));
+    const eventByIndex = new Map(
+      (payload.events ?? []).map((entry) => [entry.stepIndex, entry.event]),
+    );
+    const list = el("ul", { className: "tally-cache-diag__list" });
+    // Newest step first, capped so a long window cannot flood the drawer.
+    for (const status of [...payload.statuses].reverse().slice(0, 30)) {
+      const step = byIndex.get(status.stepIndex);
+      const event = eventByIndex.get(status.stepIndex);
+      const headline = `${t(locale, "cache.dynLine", {
+        index: status.stepIndex,
+        status: status.status,
+      })}${event === undefined ? "" : ` · ${event}`}`;
+
+      const details = [t(locale, "cache.dynRate", { rate: formatPercent(step?.hitRate ?? null) })];
+      if (step?.pauseMs !== null && step?.pauseMs !== undefined) {
+        details.push(t(locale, "cache.dynPause", { seconds: Math.round(step.pauseMs / 1000) }));
+      }
+      if (step?.modelChanged === true) details.push(t(locale, "cache.dynModelChanged"));
+      if (step?.postCheckpoint === true) details.push(t(locale, "cache.dynPostCheckpoint"));
+
+      list.append(
+        el("li", {
+          className: "tally-cache-diag__item",
+          children: [
+            el("p", { className: "tally-cache-diag__headline", text: headline }),
+            el("p", { className: "tally-cache-diag__status", text: details.join(" · ") }),
+          ],
+        }),
+      );
+    }
+    diagDrawer.append(list);
   }
 
   function renderDiag(): void {
@@ -205,60 +300,61 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
               text: t(locale, "cache.noDrops"),
             }),
           );
-          return;
-        }
+        } else {
+          const list = el("ul", { className: "tally-cache-diag__list" });
+          // Newest drop first: the user opens the drawer right after noticing it.
+          for (const drop of [...payload.drops].reverse()) {
+            const reasons = el("div", { className: "tally-cache-diag__reasons" });
+            for (const reason of drop.reasons) {
+              reasons.append(
+                el("div", {
+                  className: "tally-cache-diag__reason",
+                  children: [
+                    el("span", {
+                      className: `tally-reason-pill tally-reason-pill--${reason.confidence}`,
+                      text: t(
+                        locale,
+                        reason.confidence === "exact"
+                          ? "cache.confidence.exact"
+                          : "cache.confidence.heuristic",
+                      ),
+                    }),
+                    el("span", {
+                      className: "tally-reason-text",
+                      text: formatDropReason(locale, reason),
+                    }),
+                  ],
+                }),
+              );
+            }
 
-        const list = el("ul", { className: "tally-cache-diag__list" });
-        // Newest drop first: the user opens the drawer right after noticing it.
-        for (const drop of [...payload.drops].reverse()) {
-          const reasons = el("div", { className: "tally-cache-diag__reasons" });
-          for (const reason of drop.reasons) {
-            reasons.append(
-              el("div", {
-                className: "tally-cache-diag__reason",
+            const headline =
+              drop.fromHitRate === null
+                ? t(locale, "cache.dropPostCheckpoint", {
+                    index: drop.stepIndex,
+                    to: formatPercent(drop.toHitRate),
+                  })
+                : t(locale, "cache.dropLine", {
+                    index: drop.stepIndex,
+                    from: formatPercent(drop.fromHitRate),
+                    to: formatPercent(drop.toHitRate),
+                    points: drop.dropPoints,
+                  });
+
+            list.append(
+              el("li", {
+                className: "tally-cache-diag__item",
                 children: [
-                  el("span", {
-                    className: `tally-reason-pill tally-reason-pill--${reason.confidence}`,
-                    text: t(
-                      locale,
-                      reason.confidence === "exact"
-                        ? "cache.confidence.exact"
-                        : "cache.confidence.heuristic",
-                    ),
-                  }),
-                  el("span", {
-                    className: "tally-reason-text",
-                    text: formatDropReason(locale, reason),
-                  }),
+                  el("p", { className: "tally-cache-diag__headline", text: headline }),
+                  reasons,
                 ],
               }),
             );
           }
-
-          const headline =
-            drop.fromHitRate === null
-              ? t(locale, "cache.dropPostCheckpoint", {
-                  index: drop.stepIndex,
-                  to: formatPercent(drop.toHitRate),
-                })
-              : t(locale, "cache.dropLine", {
-                  index: drop.stepIndex,
-                  from: formatPercent(drop.fromHitRate),
-                  to: formatPercent(drop.toHitRate),
-                  points: drop.dropPoints,
-                });
-
-          list.append(
-            el("li", {
-              className: "tally-cache-diag__item",
-              children: [
-                el("p", { className: "tally-cache-diag__headline", text: headline }),
-                reasons,
-              ],
-            }),
-          );
+          diagDrawer.append(list);
         }
-        diagDrawer.append(list);
+
+        renderDynamics(locale);
         return;
       }
       case "idle":
@@ -408,6 +504,11 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
     renderDiag();
   }
 
+  function setDynamicsState(state: CacheDynamicsState): void {
+    currentDynamicsState = state;
+    renderDiag();
+  }
+
   /**
    * Opens the drawer on behalf of another part of the view (for example a
    * "why did the cache drop" affordance elsewhere on the card). It is safe to
@@ -428,5 +529,5 @@ export function createCacheFooter(options: CacheFooterOptions = {}): CacheFooter
     }
   }
 
-  return { element, update, setDiagnosticsState, openDiagnostics };
+  return { element, update, setDiagnosticsState, setDynamicsState, openDiagnostics };
 }

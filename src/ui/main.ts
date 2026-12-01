@@ -394,7 +394,10 @@ const controls = createControlsBar({
     if (openCategoryId !== null) {
       categories.setDrilldownState({ status: "loading", categoryId: openCategoryId });
     }
-    if (cacheDiagOpen) cache.setDiagnosticsState({ status: "loading" });
+    if (cacheDiagOpen) {
+      cache.setDiagnosticsState({ status: "loading" });
+      cache.setDynamicsState({ status: "loading" });
+    }
     if (whatIfPanel.isOpen()) whatIfPanel.setState({ status: "loading" });
     if (tracePanel.isOpen()) {
       const tab = tracePanel.getActiveTab();
@@ -868,34 +871,48 @@ async function inspectCache(open: boolean): Promise<void> {
 
   if (!open || inlineSurface || !canRefresh) {
     cache.setDiagnosticsState({ status: "idle" });
+    cache.setDynamicsState({ status: "idle" });
     return;
   }
 
   cache.setDiagnosticsState({ status: "loading" });
+  cache.setDynamicsState({ status: "loading" });
   const convId = activeDiagnosticsConversationId();
+  const baseArgs = convId !== null ? { conversationId: convId } : {};
 
   try {
-    const result = await app.callServerTool({
-      name: "get_context_diagnostics",
-      arguments: {
-        kind: "cache",
-        ...(convId !== null ? { conversationId: convId } : {}),
-      },
-    });
+    // Drops and the per-step timeline are independent reads of the same
+    // window: one round-trip each, in parallel.
+    const [dropsResult, dynamicsResult] = await Promise.all([
+      app.callServerTool({
+        name: "get_context_diagnostics",
+        arguments: { kind: "cache", ...baseArgs },
+      }),
+      app.callServerTool({
+        name: "get_context_diagnostics",
+        arguments: { kind: "cache_dynamics", ...baseArgs },
+      }),
+    ]);
 
     if (seq !== cacheReqSeq || !cacheDiagOpen) return;
 
-    const classified = classifyToolResult(result.structuredContent);
-    if (result.isError || classified.kind !== "cache") {
+    const classified = classifyToolResult(dropsResult.structuredContent);
+    if (dropsResult.isError || classified.kind !== "cache") {
       cache.setDiagnosticsState({ status: "error" });
-      return;
+    } else if (matchesActiveConversation(classified.payload.conversationId)) {
+      cache.setDiagnosticsState({ status: "loaded", payload: classified.payload });
     }
-    if (!matchesActiveConversation(classified.payload.conversationId)) return;
 
-    cache.setDiagnosticsState({ status: "loaded", payload: classified.payload });
+    const dynamics = classifyToolResult(dynamicsResult.structuredContent);
+    if (dynamicsResult.isError || dynamics.kind !== "cache_dynamics") {
+      cache.setDynamicsState({ status: "error" });
+    } else if (matchesActiveConversation(dynamics.payload.conversationId)) {
+      cache.setDynamicsState({ status: "loaded", payload: dynamics.payload });
+    }
   } catch {
     if (seq === cacheReqSeq && cacheDiagOpen) {
       cache.setDiagnosticsState({ status: "error" });
+      cache.setDynamicsState({ status: "error" });
     }
   }
 }
@@ -1435,6 +1452,8 @@ app.ontoolresult = (result) => {
     case "corpus":
     case "trace":
     case "autopsy":
+    case "cache_dynamics":
+    case "waste":
       // Fetched by their own callServerTool flows: never render them here.
       return;
     case "payload":

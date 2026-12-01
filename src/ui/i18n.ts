@@ -17,6 +17,7 @@ import type {
   BreakdownSource,
   BurnRatePoint,
   CacheDiagnosticsPayload,
+  CacheDynamicsPayload,
   CategoryDrilldownPayload,
   ContextTallyPayload,
   ContextTallyStatus,
@@ -30,6 +31,7 @@ import type {
   TopHeavyStepKind,
   TracePayload,
   WarningCode,
+  WastePayload,
   WhatIfCatalogPayload,
   WhatIfMetaFile,
 } from "../shared/types.ts";
@@ -227,6 +229,17 @@ export const EN_MESSAGES = {
   "cache.diagLoading": "Analyzing cache history…",
   "cache.diagError": "Could not load cache diagnostics.",
   "cache.noDrops": "No sharp cache drops detected in the active window.",
+  "cache.dynTitle": "Cache dynamics",
+  "cache.dynLoading": "Reading the cache timeline…",
+  "cache.dynError": "Could not read the cache timeline.",
+  "cache.dynTtl": "TTL: heuristic (the 5-minute provider TTL is not confirmed).",
+  "cache.dynCoverage": "Steps with a cache pair: {paired} of {total}",
+  "cache.dynNoSteps": "No step carries a cache denominator yet.",
+  "cache.dynLine": "Step #{index} · {status}",
+  "cache.dynRate": "hit {rate}",
+  "cache.dynPause": "pause {seconds}s",
+  "cache.dynModelChanged": "model changed",
+  "cache.dynPostCheckpoint": "post-checkpoint",
   "cache.dropLine": "Step {index}: {from} → {to} (-{points} pp)",
   "cache.dropPostCheckpoint": "Step {index}: post-checkpoint → {to}",
   "cache.confidence.exact": "Exact",
@@ -610,6 +623,17 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "cache.diagLoading": "Анализ истории кэша…",
   "cache.diagError": "Не удалось загрузить диагностику кэша.",
   "cache.noDrops": "Резких просадок кэша в активном окне не обнаружено.",
+  "cache.dynTitle": "Динамика кэша",
+  "cache.dynLoading": "Читаю таймлайн кэша…",
+  "cache.dynError": "Не удалось прочитать таймлайн кэша.",
+  "cache.dynTtl": "TTL: эвристика (5-минутный TTL провайдера не подтверждён).",
+  "cache.dynCoverage": "Шагов с парой кэша: {paired} из {total}",
+  "cache.dynNoSteps": "Пока ни один шаг не имеет знаменателя кэша.",
+  "cache.dynLine": "Шаг #{index} · {status}",
+  "cache.dynRate": "попадание {rate}",
+  "cache.dynPause": "пауза {seconds} с",
+  "cache.dynModelChanged": "модель сменилась",
+  "cache.dynPostCheckpoint": "после чекпоинта",
   "cache.dropLine": "Шаг {index}: {from} → {to} (-{points} п.п.)",
   "cache.dropPostCheckpoint": "Шаг {index}: после компакции → {to}",
   "cache.confidence.exact": "Точно",
@@ -897,6 +921,8 @@ export type ClassifiedToolResult =
   | { kind: "corpus"; payload: CorpusPayload }
   | { kind: "trace"; payload: TracePayload }
   | { kind: "autopsy"; payload: AutopsyPayload }
+  | { kind: "cache_dynamics"; payload: CacheDynamicsPayload }
+  | { kind: "waste"; payload: WastePayload }
   | { kind: "unknown" };
 
 /**
@@ -975,6 +1001,22 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
     Array.isArray(value.checkpoints)
   ) {
     return { kind: "autopsy", payload: value as unknown as AutopsyPayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "cache_dynamics" &&
+    Array.isArray(value.steps) &&
+    isPlainObject(value.ttl)
+  ) {
+    return {
+      kind: "cache_dynamics",
+      payload: value as unknown as CacheDynamicsPayload,
+    };
+  }
+
+  if (schemaMatches && value.kind === "waste" && Array.isArray(value.findings)) {
+    return { kind: "waste", payload: value as unknown as WastePayload };
   }
 
   if (
