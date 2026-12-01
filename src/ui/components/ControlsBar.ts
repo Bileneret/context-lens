@@ -42,6 +42,8 @@ export type ControlsBarView = {
   corpusOpen?: boolean;
   /** The Timeline panel is currently open. */
   timelineOpen?: boolean;
+  /** The Hygiene panel is currently open. */
+  hygieneOpen?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -61,6 +63,8 @@ export type ControlsBarOptions = {
   onToggleCorpus?: () => void;
   /** Toggles the Timeline panel (trace + autopsy). */
   onToggleTimeline?: () => void;
+  /** Toggles the Hygiene panel (waste, unused, skill tax). */
+  onToggleHygiene?: () => void;
 };
 
 export type ControlsBar = {
@@ -157,6 +161,9 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const timelineButton = createButton("", "tally-button--ghost");
   timelineButton.addEventListener("click", () => options.onToggleTimeline?.());
 
+  const hygieneButton = createButton("", "tally-button--ghost");
+  hygieneButton.addEventListener("click", () => options.onToggleHygiene?.());
+
   const notice = el("p", {
     className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
@@ -193,6 +200,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       whatIfButton,
       corpusButton,
       timelineButton,
+      hygieneButton,
     ],
   });
 
@@ -665,6 +673,14 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     timelineButton.setAttribute("aria-expanded", timelineOpen ? "true" : "false");
     timelineButton.disabled = payload.conversation === null;
     setHidden(timelineButton, !view.canRefresh);
+
+    // Hygiene mixes per-conversation rows with a config-scoped skill tax, so it
+    // stays available without an active chat.
+    const hygieneOpen = Boolean(view.hygieneOpen);
+    setText(hygieneButton, t(locale, "controls.hygiene"));
+    setPressed(hygieneButton, hygieneOpen);
+    hygieneButton.setAttribute("aria-expanded", hygieneOpen ? "true" : "false");
+    setHidden(hygieneButton, !view.canRefresh);
 
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));

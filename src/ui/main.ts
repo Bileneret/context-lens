@@ -42,6 +42,7 @@ import { createContextHeader, type ScaleMode } from "./components/ContextHeader.
 import { createControlsBar } from "./components/ControlsBar.ts";
 import { createCorpusPanel } from "./components/CorpusPanel.ts";
 import { createHandoffPanel } from "./components/HandoffPanel.ts";
+import { createHygienePanel, type HygieneTab } from "./components/HygienePanel.ts";
 import { createSparklineCard } from "./components/SparklineCard.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
 import { createTracePanel, type TracePanelTab } from "./components/TracePanel.ts";
@@ -92,6 +93,8 @@ let whatIfLocale: Language = "en";
 let corpusLocale: Language = "en";
 /** Locale the Timeline panel was last localised with. */
 let traceLocale: Language = "en";
+/** Locale the Hygiene panel was last localised with. */
+let hygieneLocale: Language = "en";
 
 /* -------------------------------------------------------------------------- */
 /* DOM slots                                                                  */
@@ -359,6 +362,23 @@ const tracePanel = createTracePanel({
   },
 });
 
+/** Tabs already fetched for the open Hygiene panel (lazy per tab). */
+const hygieneLoaded: Record<HygieneTab, boolean> = {
+  waste: false,
+  unused: false,
+  skill_tax: false,
+};
+
+const hygienePanel = createHygienePanel({
+  onClose: () => closeHygienePanel(),
+  onRefresh: (tab) => {
+    void inspectHygiene(tab);
+  },
+  onTabChange: (tab) => {
+    if (!hygieneLoaded[tab]) void inspectHygiene(tab);
+  },
+});
+
 const alertStrip = createAlertStrip({
   onAction: (action) => {
     switch (action) {
@@ -405,6 +425,15 @@ const controls = createControlsBar({
       else tracePanel.setAutopsyState({ status: "loading" });
       void inspectTrace(tab);
     }
+    hygieneReqSeq += 1;
+    hygieneLoaded.waste = false;
+    hygieneLoaded.unused = false;
+    hygieneLoaded.skill_tax = false;
+    if (hygienePanel.isOpen()) {
+      const tab = hygienePanel.getActiveTab();
+      hygieneLoading(tab, { status: "loading" });
+      void inspectHygiene(tab);
+    }
     void poll({ force: true });
   },
   onTogglePin: () => {
@@ -442,6 +471,10 @@ const controls = createControlsBar({
     if (tracePanel.isOpen()) closeTracePanel();
     else openTracePanel();
   },
+  onToggleHygiene: () => {
+    if (hygienePanel.isOpen()) closeHygienePanel();
+    else openHygienePanel();
+  },
 });
 
 primaryColumn.append(
@@ -459,6 +492,7 @@ secondaryColumn.append(
   whatIfPanel.element,
   corpusPanel.element,
   tracePanel.element,
+  hygienePanel.element,
 );
 
 function syncControls(): void {
@@ -475,6 +509,7 @@ function syncControls(): void {
     whatIfOpen: whatIfPanel.isOpen(),
     corpusOpen: corpusPanel.isOpen(),
     timelineOpen: tracePanel.isOpen(),
+    hygieneOpen: hygienePanel.isOpen(),
   });
 }
 
@@ -510,6 +545,10 @@ function render(): void {
   if (traceLocale !== state.locale) {
     traceLocale = state.locale;
     tracePanel.updateLocale(state.locale);
+  }
+  if (hygieneLocale !== state.locale) {
+    hygieneLocale = state.locale;
+    hygienePanel.updateLocale(state.locale);
   }
   syncControls();
   updateFooter();
@@ -1296,6 +1335,103 @@ async function inspectTrace(tab: TracePanelTab): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Hygiene: waste + unused + skill tax                                        */
+/* -------------------------------------------------------------------------- */
+
+let hygieneReqSeq = 0;
+
+function openHygienePanel(): void {
+  if (inlineSurface) return;
+  hygieneLoaded.waste = false;
+  hygieneLoaded.unused = false;
+  hygieneLoaded.skill_tax = false;
+  hygienePanel.setOpen(true);
+  syncControls();
+  void inspectHygiene("waste");
+  scrollIntoViewSafe(hygienePanel.element);
+}
+
+function closeHygienePanel(): void {
+  hygieneReqSeq += 1;
+  hygieneLoaded.waste = false;
+  hygieneLoaded.unused = false;
+  hygieneLoaded.skill_tax = false;
+  hygienePanel.setOpen(false);
+  syncControls();
+}
+
+function hygieneLoading(tab: HygieneTab, state: { status: "loading" } | { status: "error" }): void {
+  switch (tab) {
+    case "waste":
+      hygienePanel.setWasteState(state);
+      return;
+    case "unused":
+      hygienePanel.setUnusedState(state);
+      return;
+    case "skill_tax":
+      hygienePanel.setSkillTaxState(state);
+      return;
+  }
+}
+
+async function inspectHygiene(tab: HygieneTab): Promise<void> {
+  hygieneReqSeq += 1;
+  const seq = hygieneReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    hygieneLoading(tab, { status: "error" });
+    return;
+  }
+
+  hygieneLoading(tab, { status: "loading" });
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: tab,
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (seq !== hygieneReqSeq || !hygienePanel.isOpen()) return;
+
+    const classified = classifyToolResult(result.structuredContent);
+    const matchesTab =
+      (tab === "waste" && classified.kind === "waste") ||
+      (tab === "unused" && classified.kind === "unused") ||
+      (tab === "skill_tax" && classified.kind === "skill_tax");
+    if (result.isError || !matchesTab) {
+      hygieneLoading(tab, { status: "error" });
+      return;
+    }
+
+    if (classified.kind === "waste") {
+      if (!matchesActiveConversation(classified.payload.conversationId)) return;
+      hygieneLoaded[tab] = true;
+      hygienePanel.setWasteState({ status: "ready", payload: classified.payload });
+      return;
+    }
+    if (classified.kind === "unused") {
+      if (!matchesActiveConversation(classified.payload.conversationId)) return;
+      hygieneLoaded[tab] = true;
+      hygienePanel.setUnusedState({ status: "ready", payload: classified.payload });
+      return;
+    }
+    if (classified.kind === "skill_tax") {
+      // Skill tax is config-scoped: it carries no conversation id to compare.
+      hygieneLoaded[tab] = true;
+      hygienePanel.setSkillTaxState({ status: "ready", payload: classified.payload });
+      return;
+    }
+  } catch {
+    if (seq !== hygieneReqSeq) return;
+    hygieneLoading(tab, { status: "error" });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Anonymized diagnostic dump                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1454,6 +1590,8 @@ app.ontoolresult = (result) => {
     case "autopsy":
     case "cache_dynamics":
     case "waste":
+    case "unused":
+    case "skill_tax":
       // Fetched by their own callServerTool flows: never render them here.
       return;
     case "payload":

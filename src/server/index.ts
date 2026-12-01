@@ -38,7 +38,9 @@ import {
   buildCategoryDrilldown,
   buildCompactionAutopsy,
   buildDiagnosticInfo,
+  buildSkillTax,
   buildTrace,
+  buildUnused,
   buildWaste,
   buildWhatIfCatalog,
 } from "./diagnostics.ts";
@@ -597,6 +599,8 @@ registerAppTool(
         "autopsy",
         "cache_dynamics",
         "waste",
+        "unused",
+        "skill_tax",
       ]),
       categoryId: z.enum(CATEGORY_IDS).optional(),
     },
@@ -692,6 +696,30 @@ registerAppTool(
       return diagnosticsResult(
         `Context Tally diagnostics: waste (${waste.findings.length} findings)`,
         waste,
+      );
+    }
+
+    if (kind === "unused") {
+      const unused = buildUnused({
+        analysis: inputs.analysis,
+        config: inputs.config,
+        conversationId: inputs.conversation?.id ?? null,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: unused (${unused.items.length} rows)`,
+        unused,
+      );
+    }
+
+    if (kind === "skill_tax") {
+      const tax = buildSkillTax({
+        analysis: inputs.analysis,
+        db: inputs.db,
+        config: inputs.config,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: skill_tax (${tax.index.skills} skills)`,
+        tax,
       );
     }
 

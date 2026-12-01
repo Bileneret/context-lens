@@ -28,8 +28,10 @@ import type {
   HandoffSummaryPayload,
   Language,
   Provenance,
+  SkillTaxPayload,
   TopHeavyStepKind,
   TracePayload,
+  UnusedPayload,
   WarningCode,
   WastePayload,
   WhatIfCatalogPayload,
@@ -321,6 +323,35 @@ export const EN_MESSAGES = {
   "autopsy.evidence": "Evidence:",
   "autopsy.yes": "yes",
   "autopsy.no": "no",
+
+  "controls.hygiene": "Hygiene",
+  "hygiene.title": "Context hygiene",
+  "hygiene.close": "Close",
+  "hygiene.refresh": "Refresh",
+  "hygiene.loading": "Reading hygiene data…",
+  "hygiene.error": "Could not read hygiene data.",
+  "hygiene.tab.waste": "Waste",
+  "hygiene.tab.unused": "Unused",
+  "hygiene.tab.skillTax": "Skill tax",
+  "waste.coverage": "Calls: {calls} across {toolCalls} tool names · argument mapping: {mapped}",
+  "waste.yes": "yes",
+  "waste.no": "no (S1 unverified)",
+  "waste.repeatsHidden": "Repeated calls are not shown: tool-argument paths are not verified (S1).",
+  "waste.empty": "No waste findings in the active window.",
+  "unused.coverage": "Matched calls: {mapped} of {total} · unused verdict needs ≥{minCalls} calls and ≥{minCoverage}% coverage",
+  "unused.skillsUnknown": "Skills stay unknown until tool-argument paths are verified (S1).",
+  "unused.empty": "No declared surfaces to compare.",
+  "unused.status.observed": "observed",
+  "unused.status.notObserved": "declared, not observed",
+  "unused.status.unknown": "unknown",
+  "skilltax.exact": "Exact (DB skills child): {tokens}",
+  "skilltax.exactUnavailable": "Exact skills cost unavailable without a database.",
+  "skilltax.index": "Index: {skills} skills · {indexTokens} tokens · body reads {bodyTokens}",
+  "skilltax.tax": "Estimated skill tax: {tokens} ({confidence})",
+  "skilltax.rules": "Rules",
+  "skilltax.noRules": "No rule files found.",
+  "skilltax.largeSkills": "Large plugin skills (> 16 KiB)",
+  "skilltax.noLargeSkills": "No plugin skill exceeds 16 KiB.",
 
   "corpus.title": "Corpus overview",
   "corpus.close": "Close",
@@ -716,6 +747,35 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "autopsy.yes": "да",
   "autopsy.no": "нет",
 
+  "controls.hygiene": "Гигиена",
+  "hygiene.title": "Гигиена контекста",
+  "hygiene.close": "Закрыть",
+  "hygiene.refresh": "Обновить",
+  "hygiene.loading": "Читаю данные гигиены…",
+  "hygiene.error": "Не удалось прочитать данные гигиены.",
+  "hygiene.tab.waste": "Потери",
+  "hygiene.tab.unused": "Неиспользуемое",
+  "hygiene.tab.skillTax": "Налог скиллов",
+  "waste.coverage": "Вызовы: {calls} по {toolCalls} именам · разбор аргументов: {mapped}",
+  "waste.yes": "да",
+  "waste.no": "нет (S1 не подтверждён)",
+  "waste.repeatsHidden": "Повторы не показываются: пути в аргументах инструментов не проверены (S1).",
+  "waste.empty": "В активном окне потерь не найдено.",
+  "unused.coverage": "Сопоставлено вызовов: {mapped} из {total} · вердикт «не используется» требует ≥{minCalls} вызовов и ≥{minCoverage}% покрытия",
+  "unused.skillsUnknown": "Скиллы остаются unknown, пока пути в аргументах не проверены (S1).",
+  "unused.empty": "Нет объявленных поверхностей для сравнения.",
+  "unused.status.observed": "используется",
+  "unused.status.notObserved": "объявлено, не наблюдалось",
+  "unused.status.unknown": "неизвестно",
+  "skilltax.exact": "Точно (дочерняя строка БД): {tokens}",
+  "skilltax.exactUnavailable": "Точная стоимость скиллов недоступна без БД.",
+  "skilltax.index": "Индекс: {skills} скиллов · {indexTokens} токенов · чтение тел {bodyTokens}",
+  "skilltax.tax": "Оценка налога скиллов: {tokens} ({confidence})",
+  "skilltax.rules": "Правила",
+  "skilltax.noRules": "Файлы правил не найдены.",
+  "skilltax.largeSkills": "Крупные скиллы плагинов (> 16 КиБ)",
+  "skilltax.noLargeSkills": "Ни один скилл плагина не превышает 16 КиБ.",
+
   "corpus.title": "Обзор корпуса",
   "corpus.close": "Закрыть",
   "corpus.refresh": "Обновить",
@@ -923,6 +983,8 @@ export type ClassifiedToolResult =
   | { kind: "autopsy"; payload: AutopsyPayload }
   | { kind: "cache_dynamics"; payload: CacheDynamicsPayload }
   | { kind: "waste"; payload: WastePayload }
+  | { kind: "unused"; payload: UnusedPayload }
+  | { kind: "skill_tax"; payload: SkillTaxPayload }
   | { kind: "unknown" };
 
 /**
@@ -1017,6 +1079,24 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
 
   if (schemaMatches && value.kind === "waste" && Array.isArray(value.findings)) {
     return { kind: "waste", payload: value as unknown as WastePayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "unused" &&
+    Array.isArray(value.items) &&
+    isPlainObject(value.coverage)
+  ) {
+    return { kind: "unused", payload: value as unknown as UnusedPayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "skill_tax" &&
+    isPlainObject(value.index) &&
+    isPlainObject(value.tax)
+  ) {
+    return { kind: "skill_tax", payload: value as unknown as SkillTaxPayload };
   }
 
   if (

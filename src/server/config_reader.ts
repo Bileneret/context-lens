@@ -15,6 +15,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
+import { sanitizeTitle } from "../shared/redact.ts";
 import type { TallySettings } from "../shared/types.ts";
 import type { GeminiPaths } from "./paths.ts";
 import { countCodePoints, estimateTokensFromChars } from "./tokens.ts";
@@ -30,6 +31,8 @@ export type MetaFileSummary = {
   label: string;
   path: string;
   chars: number;
+  /** UTF-8 size of the file in bytes (v0.6.0, skill tax). */
+  bytes?: number;
   tokens: number;
   scope: "global" | "workspace";
 };
@@ -39,6 +42,8 @@ export type SkillItemSummary = {
   name: string;
   path: string;
   chars: number;
+  /** On-disk size of `SKILL.md` in bytes (v0.6.0, large-skill rule). */
+  bytes?: number;
   tokens: number;
   source: "builtin" | "global" | string;
 };
@@ -57,6 +62,11 @@ export type McpServerSummary = {
   eagerTokens?: number;
   /** Owning plugin directory name for plugin servers, `null` for global ones. */
   pluginName?: string | null;
+  /**
+   * Names of the tools found in the MCP cache (v0.6.0, declared-vs-observed).
+   * Informational only: they are not part of `configFingerprint`.
+   */
+  toolNames?: string[];
 };
 
 /** One enabled plugin contributing skills and/or active MCP servers. */
@@ -279,6 +289,7 @@ function readMetaContext(
       label,
       path: path.resolve(file),
       chars: charsCount,
+      bytes: Buffer.byteLength(text, "utf8"),
       tokens: estimateTokensFromChars(charsCount),
       scope: "global",
     });
@@ -344,6 +355,7 @@ function readWorkspaceMetaContext(
       label,
       path: resolved,
       chars: charsCount,
+      bytes: Buffer.byteLength(fileRead.text, "utf8"),
       tokens: estimateTokensFromChars(charsCount),
       scope: "workspace",
     });
@@ -446,6 +458,7 @@ function collectSkills(
         name,
         path: resolved,
         chars: entryChars,
+        bytes: skill.size,
         tokens: estimateTokensFromChars(entryChars),
         source,
       });
@@ -588,6 +601,7 @@ function collectMcpServers(
 
     let toolCount = 0;
     let eagerChars = 0;
+    const toolNames: string[] = [];
 
     for (const dirName of selectedDirs) {
       const directory = path.join(paths.mcpCacheDir, dirName);
@@ -602,6 +616,13 @@ function collectMcpServers(
           if (!tool) continue;
           toolCount += 1;
           eagerChars += countCodePoints(tool.text);
+          // The file name is the tool name; it is informational only and never
+          // part of the fingerprint (no extra `note` call).
+          const toolName = sanitizeTitle(
+            entry.name.slice(0, -".json".length),
+            120,
+          );
+          if (toolName.length > 0) toolNames.push(toolName);
           note("mcp-tool", file, tool.mtimeMs, tool.size);
         } else if (entry.isFile && entry.name.toLowerCase() === "instructions.md") {
           const instructions = cache.read(file);
@@ -626,6 +647,7 @@ function collectMcpServers(
       lazyTokens,
       eagerTokens,
       pluginName: server.pluginName,
+      toolNames: [...new Set(toolNames)].sort(compareByName),
     });
     tokens += serverTokens;
   }

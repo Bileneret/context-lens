@@ -79,3 +79,18 @@ export {
   REPEAT_WINDOW_STEPS,
   type WasteInput,
 } from "./waste.ts";
+
+export {
+  buildUnused,
+  UNUSED_MIN_CALLS,
+  UNUSED_MIN_COVERAGE,
+  UNUSED_MAX_ITEMS,
+  normalizeToolName,
+  type UnusedInput,
+} from "./unused.ts";
+
+export {
+  buildSkillTax,
+  PLUGIN_SKILL_LARGE_BYTES,
+  type SkillTaxInput,
+} from "./skill_tax.ts";
