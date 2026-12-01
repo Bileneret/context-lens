@@ -26,17 +26,21 @@ Context Tally — локальный read-only плагин MCP App для Antig
 ```text
 ui://context-tally/app.html   →  dist/app.html   (единый файл со встроенными CSS/JS)
 tools: show_context_usage, refresh_context_usage, save_view_settings
-       get_context_diagnostics   (app-only: category | cache | what_if | env)
+       get_context_diagnostics   (app-only: category | cache | what_if | env |
+                                 trace | autopsy | cache_dynamics | waste | unused |
+                                 skill_tax | taxonomy)
        build_handoff_summary     (app-only, по запросу; без токенов на схемы)
+       get_corpus_overview       (app-only, по запросу; индекс пишется только при открытии)
 ```
 
-Все пять инструментов — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
-`get_context_diagnostics` и `build_handoff_summary` — работают в режиме **app-only**
-(`visibility: ["app"]`): модель их не видит, поэтому их **схемы стоят 0 prompt-токенов**.
-Заголовок MCP-сервера — отдельная измеряемая группа `mcp_servers` (`type 4`): payload
-отдаёт её как `serverHeaderTokens`, а `scripts/measure-server-tokens.mjs` печатает её
-размер для одной базы. `build_handoff_summary` вызывается строго по запросу, по явному
-клику пользователя, и никогда не работает в фоне. Prompt-токены добавляет только
+Все шесть инструментов — `show_context_usage`, `refresh_context_usage`,
+`save_view_settings`, `get_context_diagnostics`, `build_handoff_summary` и
+`get_corpus_overview` — работают в режиме **app-only** (`visibility: ["app"]`): модель их
+не видит, поэтому их **схемы стоят 0 prompt-токенов**. Заголовок MCP-сервера — отдельная
+измеряемая группа `mcp_servers` (`type 4`): payload отдаёт её как `serverHeaderTokens`,
+а `scripts/measure-server-tokens.mjs` печатает её размер для одной базы.
+`build_handoff_summary` и `get_corpus_overview` вызываются строго по запросу, по явному
+действию пользователя, и никогда не работают в фоне. Prompt-токены добавляет только
 опциональная карточка `inline` (`show_context_inline`, выключена по умолчанию).
 
 ## Скриншоты
@@ -83,7 +87,8 @@ tools: show_context_usage, refresh_context_usage, save_view_settings
   `sqlite_unavailable`, `absent`) управляют одним бейджем: `Точно (БД)`,
   `Ошибка чтения БД`, `Лог (Node)`, `БД пуста`, `Лог (без БД)` или `Групп БД нет`.
 - **Граница чтения:** активная беседа и её прямые дети (не больше 25, читаются лениво
-  только для токенов). Остальной корпус во время поллинга не сканируется.
+  только для токенов). Остальной корпус во время поллинга не сканируется; полностью он
+  читается только при открытии панели **Corpus** (по запросу).
 - Корректно обрабатывает `CHECKPOINT` со встроенными токенами и без них, экономию от
   компакции (`до → после`), состояние `post_compaction` (обновляется на следующем ходе),
   пустые чаты (`0%`) и частичные данные (`partial`) для логов больше 4 МиБ без чекпоинта.
@@ -125,6 +130,25 @@ tools: show_context_usage, refresh_context_usage, save_view_settings
 - Токен-итоги всей сессии и экономия кэша переживают `CHECKPOINT` в карточке кэша и в
   копируемом отчёте `/context`.
 
+### История корпуса, timeline и гигиена (v0.6.0)
+- **Corpus** (app-only `get_corpus_overview`): откройте панель, чтобы увидеть все БД
+  бесед, токены и модели. Индекс пишется **только по этому клику**, не на старте и не в
+  поллинге; повторное открытие использует сохранённые записи (`decoded: 0`), пока у БД не
+  изменились `size`, `mtime` или `-wal`. Настройка `cacheIndex` — `auto` (по умолчанию)
+  или `off`.
+- **Timeline** (`kind: "trace"`): по ходам TTFT (`f11`), время стриминга (`f12`),
+  ожидание модели (`f11 + f12`) и время инструмента (`f8 − f7` из
+  `step_type = 132`), с `inferred`-достоверностью инструмента и счётчиками перекрытий.
+  **Autopsy** (`kind: "autopsy"`) перечисляет дельты токенов чекпоинтов и diff
+  `type#step_index` между основным и полным логом — всегда `inferred`, без выдуманного
+  «compaction event».
+- **Hygiene** (`kind: "waste" | "unused" | "skill_tax"`): крупные результаты инструментов
+  (≥ 4 000 токенов), declared-vs-observed инструменты и серверы, точная и оценочная
+  стоимость скиллов. Скиллы остаются `unknown`, а поиск повторов выключен до проверки S1.
+- **Taxonomy** (`kind: "taxonomy"`): восемь строк групп со своими id, `unattributed` вне
+  строк, fail-closed для неизвестных типов. Пять категорий UI и `SCHEMA_VERSION` не
+  меняются.
+
 ### Быстрый handoff («Fake Compact»)
 - Режимы **Стандартный** или **Структурный (без цитат)**; сводку локально собирает
   `build_handoff_summary` за **0 токенов модели**, а маскирование `SECRET_PATTERNS`
@@ -133,6 +157,8 @@ tools: show_context_usage, refresh_context_usage, save_view_settings
   сводку через `sendMessage` с `target: "new"` и откатывается на буфер обмена.
 - **Попросить ИИ о сводке** с подсказкой при заполнении 70-85%, пока запрос ещё помещается
   до компакции.
+- Payload ограничен **байтами**, а не символами: inline-Markdown ≤ 1 040 384 Б, весь
+  `CallToolResult` ≤ 1 048 576 Б; `truncated` отмечает обрезку по границе строки.
 
 ### Оптимизатор What-If
 - Симуляция только для чтения через `get_context_diagnostics` (`kind: "what_if"`):
@@ -214,6 +240,8 @@ tools: show_context_usage, refresh_context_usage, save_view_settings
 - Node.js `^20.19.0 || >=22.13.0` для сборки из исходников. Точные числа из БД требуют
   **Node ≥ 22.13.0**: на 22.12.0 `node:sqlite` ещё скрыт за `--experimental-sqlite`.
   На Node 20.19 работает откат на транскрипт с бейджем `Лог (Node)` вместо точных строк БД.
+  Он всё ещё может **читать** сохранённый индекс корпуса, созданный на новом Node; без
+  индекса панель Corpus сообщает `multi_session_disabled`.
 - Без Python. Без автоматизации браузера. Без сетевых запросов.
 
 ---
@@ -325,9 +353,12 @@ Context Tally читает только те файлы, которые уже �
 Плагин выполняет **ноль сетевых запросов**, не собирает **никакой телеметрии**, никогда
 не читает OAuth-токены или cookies и не переключает аккаунты. Единственные локальные
 записи — `settings.json` (и резервная копия `settings.json.bak` при спасении повреждённого
-файла настроек) внутри `${PLUGIN_DATA}`. Чтение media URI строго ограничено каталогом
-диалога/`brain` (с блокировкой UNC-путей и выхода по symlink). Значения, похожие на
-секреты (`SECRET_PATTERNS`), маскируются ещё до выхода данных из серверного процесса.
+файла настроек) и `corpus-index.json` внутри `${PLUGIN_DATA}`; последний пишется только
+при открытии панели **Corpus** и содержит счётчики, имена моделей и числа групп токенов,
+но не текст сообщений. Короткоживущий `.index-probe` создаётся и удаляется для проверки
+записи в `${PLUGIN_DATA}`. Чтение media URI строго ограничено каталогом диалога/`brain`
+(с блокировкой UNC-путей и выхода по symlink). Значения, похожие на секреты
+(`SECRET_PATTERNS`), маскируются ещё до выхода данных из серверного процесса.
 В iframe виджета попадают только числа, доли и очищенные метки — никогда не передаётся
 сырой текст сообщений. Отчёт для буфера обмена и сводка для `Attach context summary`
 формируются из тех же очищенных метаданных.
@@ -352,8 +383,13 @@ Context Tally читает только те файлы, которые уже �
 4. `breakdown.ts` объединяет оба источника в структуру `schemaVersion: 1`: пять категорий
    с суммой ровно 100%, лимиты Dual Cap, метрики кэша, статистику компакции, Top-5
    тяжёлых шагов и хэш `revision` для ответов `unchanged`. `handoff.ts` собирает
-   обезличенный Markdown-handoff по запросу (≤ 12 000 символов). `diagnostics.ts`
-   дополнительно отдаёт каталог `what_if` и анонимизированный дамп `env`.
+   обезличенный Markdown-handoff по запросу в пределах байтового лимита (inline
+   ≤ 1 040 384 Б, `CallToolResult` ≤ 1 048 576 Б). `diagnostics.ts` отдаёт ленивые
+   детализации, `what_if`, анонимизированный дамп `env` и виды v0.6.0.
+5. `index_cache.ts` / `corpus.ts` сохраняют и читают индекс корпуса по запросу;
+   `trace.ts` / `autopsy.ts`, `cache_dynamics.ts` / `waste.ts`,
+   `unused.ts` / `skill_tax.ts` и `taxonomy.ts` собирают диагностические payload'ы —
+   все app-only и ленивые.
 
 ---
 

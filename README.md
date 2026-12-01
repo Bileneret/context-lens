@@ -26,19 +26,22 @@ It ships as one MCP server (stdio) plus one HTML bundle:
 ```text
 ui://context-tally/app.html   →  dist/app.html   (single file, inlined CSS/JS)
 tools: show_context_usage, refresh_context_usage, save_view_settings
-       get_context_diagnostics (app-only: category | cache | what_if | env)
+       get_context_diagnostics (app-only: category | cache | what_if | env |
+                               trace | autopsy | cache_dynamics | waste | unused |
+                               skill_tax | taxonomy)
        build_handoff_summary   (app-only, on-demand; no tool-schema tokens)
+       get_corpus_overview     (app-only, on-demand; writes the index only when opened)
 ```
 
-All five tools — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
-`get_context_diagnostics` and `build_handoff_summary` — are **app-only**
-(`visibility: ["app"]`): the model never sees them, so their **tool schemas cost 0
-prompt tokens**. The MCP server header itself is a separate, measured `mcp_servers`
+All six tools — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
+`get_context_diagnostics`, `build_handoff_summary` and `get_corpus_overview` — are
+**app-only** (`visibility: ["app"]`): the model never sees them, so their **tool schemas
+cost 0 prompt tokens**. The MCP server header itself is a separate, measured `mcp_servers`
 group (`type 4`); the payload exposes it as `serverHeaderTokens` and
 `scripts/measure-server-tokens.mjs` prints it for one database. `build_handoff_summary`
-is invoked strictly on demand by an explicit user click and never in the background.
-Prompt tokens are only added by the opt-in `inline` card (`show_context_inline`, off by
-default).
+and `get_corpus_overview` are invoked strictly on demand by an explicit user action and
+never in the background. Prompt tokens are only added by the opt-in `inline` card
+(`show_context_inline`, off by default).
 
 ## Screenshots
 
@@ -84,7 +87,8 @@ compaction begins.
   `sqlite_unavailable`, `absent`) drive one badge: `Exact (DB)`, `DB read failed`,
   `Transcript (Node)`, `DB empty`, `Transcript (no DB)` or `DB groups missing`.
 - **Reading boundary:** the active conversation plus its direct children (at most 25, read
-  lazily for their token counts). The rest of the corpus is never scanned during polling.
+  lazily for their token counts). The rest of the corpus is never scanned during polling;
+  the full corpus is read only when you open the **Corpus** panel (on demand).
 - Handles `CHECKPOINT` with and without embedded tokens, compaction savings
   (`before → after`), `post_compaction` state (updates on the next turn), empty chats
   (`0%`), and `partial` data for logs over 4 MiB without a checkpoint.
@@ -123,6 +127,23 @@ compaction begins.
 - Whole-session tokens and cache savings survive `CHECKPOINT` in the cache card and the
   copied `/context` report.
 
+### Corpus history, timeline and hygiene (v0.6.0)
+- **Corpus** (app-only `get_corpus_overview`): open it to see every conversation database,
+  tokens and models. The index is written **only on that click**, never at startup or in
+  polling; a second open reuses the saved entries (`decoded: 0`) until a database's
+  `size`, `mtime` or `-wal` changes. `cacheIndex` is `auto` (default) or `off`.
+- **Timeline** (`kind: "trace"`): per-turn TTFT (`f11`), stream time (`f12`), model wait
+  (`f11 + f12`) and tool time (`f8 − f7` from `step_type = 132`), with `inferred` tool
+  confidence and overlap counters. **Autopsy** (`kind: "autopsy"`) lists checkpoint token
+  deltas and a `type#step_index` diff between the main and full transcript — always
+  `inferred`, never an invented "compaction event".
+- **Hygiene** (`kind: "waste" | "unused" | "skill_tax"`): large tool results (≥ 4 000
+  tokens), declared-vs-observed tools and servers, and exact vs estimated skill cost.
+  Skills stay `unknown` and repeat detection stays off until S1 is verified.
+- **Taxonomy** (`kind: "taxonomy"`): eight group rows with their own ids, `unattributed`
+  outside the rows, fail-closed on unknown group types. The five UI categories and
+  `SCHEMA_VERSION` are unchanged.
+
 ### Fast handoff ("Fake Compact")
 - **Standard** or **Structural (no quotes)** extraction, built locally by
   `build_handoff_summary` with **0 LLM tokens**; `SECRET_PATTERNS` redaction shows a
@@ -131,6 +152,8 @@ compaction begins.
   `sendMessage` with `target: "new"` and falls back to the clipboard.
 - **Ask chat for AI summary** with 70-85% fill guidance, while the request still fits
   before compaction.
+- The payload is bounded by **bytes**, not characters: the inline Markdown ≤ 1 040 384 B
+  and the whole `CallToolResult` ≤ 1 048 576 B; `truncated` marks a line-boundary cut.
 
 ### What-If optimizer
 - Read-only simulation via `get_context_diagnostics` (`kind: "what_if"`): disable whole
@@ -211,7 +234,9 @@ particular tool.
 - Node.js `^20.19.0 || >=22.13.0` for building. Exact database numbers require
   **Node ≥ 22.13.0**: on 22.12.0 `node:sqlite` is still hidden behind
   `--experimental-sqlite`. Node 20.19 runs the transcript fallback and shows a
-  `Transcript (Node)` badge instead of exact database rows.
+  `Transcript (Node)` badge instead of exact database rows. It can still **read** a
+  saved corpus index created on a newer Node; without one, the Corpus panel reports
+  `multi_session_disabled`.
 - No Python. No browser automation. No network access.
 
 ---
@@ -323,12 +348,16 @@ Context Tally reads only what is already stored on your machine, in read-only mo
 
 It makes **zero network calls**, has **no telemetry**, never touches OAuth tokens or
 cookies, and never switches accounts. The only local writes are `settings.json` (and a
-best-effort `settings.json.bak` when salvaging a corrupt settings file) inside
-`${PLUGIN_DATA}`. Media URI reads are strictly scoped to the conversation/`brain` root
-(blocking UNC paths and symlink escapes). Secret-like patterns (`SECRET_PATTERNS`) are
-redacted before any text leaves the server process. The widget iframe receives counts,
-shares and redacted labels only — never raw message text. The clipboard report and the
-attached model-context summary are built from the same redacted metadata.
+best-effort `settings.json.bak` when salvaging a corrupt settings file) and
+`corpus-index.json` inside `${PLUGIN_DATA}` — the latter only when the **Corpus** panel
+is opened, and it holds counts, model names and token-group numbers, never message
+text. A short-lived `.index-probe` file is written and removed to test that
+`${PLUGIN_DATA}` is writable.
+Media URI reads are strictly scoped to the conversation/`brain` root (blocking UNC paths
+and symlink escapes). Secret-like patterns (`SECRET_PATTERNS`) are redacted before any
+text leaves the server process. The widget iframe receives counts, shares and redacted
+labels only — never raw message text. The clipboard report and the attached
+model-context summary are built from the same redacted metadata.
 
 This is an independent MIT project. It is **not affiliated with, endorsed by, or
 supported by Google**. Antigravity is a product of Google LLC; the name is used only to
@@ -349,8 +378,13 @@ Antigravity branding.
 4. `breakdown.ts` merges both sources into a `schemaVersion: 1` payload: five
    categories summing to 100%, Dual Cap limits, cache metrics, compaction stats, Top-5
    heavy steps and a revision hash for `unchanged` polling. `handoff.ts` builds the
-   on-demand redacted Markdown handoff (≤ 12 000 chars). `diagnostics.ts` also serves the
-   `what_if` catalog and the anonymized `env` dump.
+   on-demand redacted Markdown handoff within a byte limit (inline ≤ 1 040 384 B,
+   `CallToolResult` ≤ 1 048 576 B). `diagnostics.ts` serves the lazy drill-downs,
+   `what_if`, the anonymized `env` dump and the v0.6.0 kinds.
+5. `index_cache.ts` / `corpus.ts` persist and read the on-demand corpus index;
+   `trace.ts` / `autopsy.ts`, `cache_dynamics.ts` / `waste.ts`,
+   `unused.ts` / `skill_tax.ts` and `taxonomy.ts` build the diagnostics payloads, all
+   app-only and lazy.
 
 ---
 

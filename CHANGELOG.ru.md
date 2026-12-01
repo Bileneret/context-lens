@@ -7,6 +7,50 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 а версионирование следует [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.6.0] - 2026-12-01
+
+**История корпуса, диагностика по запросу и handoff с байтовым лимитом.**
+
+### Добавлено
+
+- **Индекс корпуса по запросу (`get_corpus_overview`, app-only).** `corpus-index.json`
+  живёт в `${PLUGIN_DATA}` и пишется только при открытии панели Corpus — не на старте
+  и не в поллинге. Каждая БД декодируется один раз на отпечаток `(size, mtime, -wal)`;
+  скан идёт батчами по 8, ограничен 512 БД и отменяем, состояния
+  `ready | partial | disabled` с `retryAfterMs`. Новая настройка `cacheIndex` — `auto`
+  (по умолчанию) или `off`; на Node 20.19 сохранённый индекс читается, а без него
+  панель отключается с бейджем.
+- **Timeline: диагностический trace и autopsy компакции.** `kind:"trace"` отдаёт TTFT
+  (`f11`), время стриминга (`f12`), ожидание модели (`f11 + f12`) и время инструмента
+  (`f8 − f7` из `step_type = 132`) по ходам, с `toolConfidence:"inferred"`,
+  счётчиками перекрытий, покрытием и лимитом 200 шагов. `kind:"autopsy"` показывает
+  дельты токенов вокруг чекпоинтов и diff `type#step_index` между основным и полным
+  логом, всегда как `inferred`; «compaction event» не выдумывается.
+- **Динамика кэша и waste.** Пошаговый hit rate `cacheRead / (input + cacheRead)`,
+  уровни OK/WARM/MISS, события CLIFF/DRIFT и `ttl.confirmed:false`; находки по крупным
+  результатам инструментов (≥ 4 000 токенов), выводу инструментов и медиа. Повторы не
+  определяются, пока S1 не подтвердит пути в аргументах.
+- **Unused, skill tax и taxonomy.** Declared-vs-observed для инструментов и серверов
+  (вердикт `declared_not_observed` только при ≥ 30 вызовах и ≥ 60% покрытия имён;
+  скиллы остаются `unknown` до S1). Точные токены скиллов из дочерней БД отделены от
+  эвристических оценок индекса, прочитанных тел и правил; plugin-файлы `SKILL.md`
+  больше 16 КиБ перечисляются. У taxonomy восемь собственных строк, `unattributed`
+  вне строк, неизвестные типы групп → fail-closed; пять `CATEGORY_IDS` и
+  `SCHEMA_VERSION` не менялись.
+- **Handoff v1.** Байтовые лимиты: inline-payload ≤ 1 040 384 Б, весь
+  `CallToolResult` ≤ 1 048 576 Б; `totalBytes`, `truncated` и обрезка по границам
+  строк учитывают JSON-экранирование и кириллицу.
+- **Новые коды предупреждений:** `cache_index_unavailable`, `multi_session_disabled`,
+  `index_stale`, с локализацией EN/RU.
+- **Новые панели:** Corpus, Timeline (trace + autopsy), Hygiene (waste + unused +
+  skill tax) и Taxonomy; все ленивые и app-only.
+
+### Исправлено
+
+- **Покрытие trace считало окна инструментов, а не ходы.** `coverage.withF8` мог
+  превысить `coverage.total`, если в одном ходе работало несколько инструментов;
+  теперь считаются ходы с tool-таймингом, поэтому покрытие всегда `≤ total`.
+
 ## [0.5.1] - 2026-12-01
 
 ### Исправлено

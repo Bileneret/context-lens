@@ -7,6 +7,50 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-01
+
+**Corpus history, on-demand diagnostics and a byte-bounded handoff.**
+
+### Added
+
+- **On-demand corpus index (`get_corpus_overview`, app-only).** `corpus-index.json`
+  lives in `${PLUGIN_DATA}` and is written only when the Corpus panel is opened —
+  never at startup or during polling. Each database is decoded once per
+  `(size, mtime, -wal)` fingerprint; the scan is batched (8), capped (512) and
+  cancellable, and reports `ready | partial | disabled` with `retryAfterMs`. The new
+  `cacheIndex` setting is `auto` (default) or `off`; on Node 20.19 a saved index is
+  still readable, and without one the panel is disabled with a badge.
+- **Timeline: diagnostic trace and compaction autopsy.** `kind:"trace"` returns
+  TTFT (`f11`), stream time (`f12`), model wait (`f11 + f12`) and tool time
+  (`f8 − f7` from `step_type = 132`) per turn, with `toolConfidence:"inferred"`,
+  overlap counters, coverage and a 200-step cap. `kind:"autopsy"` reports checkpoint
+  token deltas and a `type#step_index` diff between the main and full transcript,
+  always as `inferred`; no "compaction event" is invented.
+- **Cache dynamics and waste.** Per-step hit rate `cacheRead / (input + cacheRead)`,
+  OK/WARM/MISS levels, CLIFF/DRIFT events and `ttl.confirmed:false`; waste findings
+  for large tool results (≥ 4 000 tokens), tool output and media. Repeat detection
+  stays off until S1 verifies argument paths.
+- **Unused, skill tax and taxonomy.** Declared-vs-observed tools and servers (a
+  `declared_not_observed` verdict only at ≥ 30 calls and ≥ 60% name coverage; skills
+  stay `unknown` until S1). Exact skills tokens from the database child are kept
+  apart from heuristic index, body-read and rule estimates; plugin `SKILL.md` files
+  above 16 KiB are listed. The eight-row taxonomy has its own row ids,
+  `unattributed` outside the rows, and fails closed on unknown group types; the five
+  `CATEGORY_IDS` and `SCHEMA_VERSION` are unchanged.
+- **Handoff v1.** Byte-based limits: inline payload ≤ 1 040 384 B and the whole
+  `CallToolResult` ≤ 1 048 576 B; `totalBytes`, `truncated` and line-boundary
+  trimming account for JSON escaping and Cyrillic.
+- **New warning codes:** `cache_index_unavailable`, `multi_session_disabled`,
+  `index_stale`, localized in EN/RU.
+- **New panels:** Corpus, Timeline (trace + autopsy), Hygiene (waste + unused +
+  skill tax) and Taxonomy; all are lazy and app-only.
+
+### Fixed
+
+- **Trace coverage counted tool windows instead of turns.** `coverage.withF8` could
+  exceed `coverage.total` when one turn ran several tools; it now counts turns with a
+  tool timing, so coverage is always `≤ total`.
+
 ## [0.5.1] - 2026-12-01
 
 ### Fixed
