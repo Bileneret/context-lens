@@ -1051,6 +1051,29 @@ describe("dist/server.mjs", () => {
         "get_corpus_overview payload exceeds the 50 KiB cap",
       );
 
+      // Every v0.6.0 diagnostics kind must serve a small, well-formed payload.
+      for (const kind of [
+        "trace",
+        "autopsy",
+        "cache_dynamics",
+        "waste",
+        "unused",
+        "skill_tax",
+        "taxonomy",
+      ] as const) {
+        const diag = await client.request<ToolCallResult>("tools/call", {
+          name: "get_context_diagnostics",
+          arguments: { kind },
+        });
+        assert.notEqual(diag.isError, true, `${kind} returned an error`);
+        const body = diag.structuredContent as Record<string, unknown>;
+        assert.equal(body.kind, kind, `${kind} returned kind ${String(body.kind)}`);
+        assert.ok(
+          Buffer.byteLength(JSON.stringify(body), "utf8") < MAX_PAYLOAD_BYTES,
+          `${kind} payload exceeds the 50 KiB cap`,
+        );
+      }
+
       const result = await client.request<ToolCallResult>("tools/call", {
         name: "show_context_usage",
         arguments: {},
