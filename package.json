@@ -1,7 +1,7 @@
 {
   "name": "context-tally",
   "displayName": "Context Tally",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "license": "MIT",
   "description": "Context Tally — local context window breakdown and prompt-cache monitor for Antigravity and MCP Apps hosts.",

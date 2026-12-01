@@ -7,6 +7,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-01
+
+### Fixed
+
+- **Tool duration was read from the wrong steps.** `latency.tool` took `f7`/`f8`
+  from `step_type = 15` planner turns, where the host writes `f7 === f8`; the metric
+  was therefore always `0 ms` and was labelled `exact`. It is now read from
+  `step_type = 132` tool steps, where `f8 − f7` is the real duration, and is labelled
+  `inferred` (the field semantics are inferred; header coverage 13.3%). A regression
+  test pins a nonzero duration and the basis.
+
 ## [0.5.0] - 2026-12-01
 
 **Exact read-only foundation.** The numbers for the active conversation now carry their
