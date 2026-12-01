@@ -253,7 +253,9 @@ export async function buildCorpusOverview(input: CorpusInput): Promise<CorpusPay
     plugin: input.pluginVersion,
     profileHash,
   };
-  const persistRequested = input.cacheIndex === "auto" && input.dataDir !== null;
+  // `auto` always *wants* the index; whether it can be written is decided by
+  // the probe below. `off` never asks, so it never badges.
+  const persistRequested = input.cacheIndex === "auto";
 
   // The write probe runs on the first Corpus open of the process, never at
   // startup: an unwritable plugin dir is a badge, not a startup failure.
