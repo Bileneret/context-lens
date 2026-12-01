@@ -526,6 +526,25 @@ export function clearDbCache(): void {
   rowsCache.clear();
 }
 
+/**
+ * Touches one Map-backed LRU key and evicts the oldest entry past `maxSize`.
+ *
+ * The v0.5.0 caches were FIFO: a hot database could be evicted by a stream of
+ * cold ones. The corpus opens every database in turn, so recency is the right
+ * eviction order.
+ */
+function touchCacheLru<K, V>(cache: Map<K, V>, key: K, maxSize: number): void {
+  if (!cache.has(key)) return;
+  const value = cache.get(key) as V;
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 function statFile(file: string): Stats | null {
   try {
     const stats = statSync(file);
@@ -706,6 +725,7 @@ export async function readConversationDbDetailed(
   if (useCache) {
     const cached = snapshotCache.get(dbPath);
     if (cached && cached.key === key) {
+      touchCacheLru(snapshotCache, dbPath, MAX_CACHE_ENTRIES);
       return {
         status: cached.status,
         snapshot: cloneSnapshot(cached.snapshot),
@@ -735,16 +755,13 @@ export async function readConversationDbDetailed(
   }
 
   if (useCache && (result.status === "ok" || result.status === "empty")) {
-    if (snapshotCache.size >= MAX_CACHE_ENTRIES && !snapshotCache.has(dbPath)) {
-      const oldest = snapshotCache.keys().next().value;
-      if (typeof oldest === "string") snapshotCache.delete(oldest);
-    }
     snapshotCache.set(dbPath, {
       key,
       status: result.status,
       snapshot: result.snapshot,
       schema: result.schema ?? null,
     });
+    touchCacheLru(snapshotCache, dbPath, MAX_CACHE_ENTRIES);
   }
 
   return {
@@ -905,6 +922,7 @@ export async function readConversationRows(
   if (useCache) {
     const cached = rowsCache.get(dbPath);
     if (cached && cached.key === key) {
+      touchCacheLru(rowsCache, dbPath, MAX_ROWS_CACHE_ENTRIES);
       return { status: cached.status, rows: cached.rows, stat };
     }
   }
@@ -924,14 +942,141 @@ export async function readConversationRows(
   }
 
   if (useCache && result.rows !== null) {
-    if (rowsCache.size >= MAX_ROWS_CACHE_ENTRIES && !rowsCache.has(dbPath)) {
-      const oldest = rowsCache.keys().next().value;
-      if (typeof oldest === "string") rowsCache.delete(oldest);
-    }
     rowsCache.set(dbPath, { key, status: result.status, rows: result.rows });
+    touchCacheLru(rowsCache, dbPath, MAX_ROWS_CACHE_ENTRIES);
   }
 
   return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Corpus entry (one open per database)                                       */
+/* -------------------------------------------------------------------------- */
+
+/** Row counts stored in the corpus index entry. */
+export type CorpusDbCounts = {
+  gen: number;
+  steps: number;
+  type15: number;
+  type32: number;
+};
+
+/** One database as the corpus scan needs it: latest decode + counts. */
+export type CorpusDbEntry = {
+  status: DbReadStatus;
+  snapshot: DbConversationSnapshot | null;
+  counts: CorpusDbCounts | null;
+  stat: DbStat | null;
+  schema: DbSchemaReport | null;
+};
+
+const COUNT_SQL: ReadonlyArray<[keyof CorpusDbCounts, string]> = [
+  ["gen", "SELECT COUNT(*) AS n FROM gen_metadata"],
+  ["steps", "SELECT COUNT(*) AS n FROM steps"],
+  ["type15", "SELECT COUNT(*) AS n FROM steps WHERE step_type = 15"],
+  ["type32", "SELECT COUNT(*) AS n FROM steps WHERE step_type = 132"],
+];
+
+function readCount(database: SqliteDatabaseLike, sql: string): number {
+  try {
+    const row = database.prepare(sql).get() as { n?: unknown } | undefined;
+    const value = row?.n;
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return Math.floor(value);
+    }
+    if (typeof value === "bigint") return Number(value);
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readCorpusFromDatabase(
+  sqlite: SqliteModuleLike,
+  dbPath: string,
+  stat: DbStat,
+): CorpusDbEntry {
+  let database: SqliteDatabaseLike | null = null;
+  try {
+    database = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const genMetadata = readLatestBlob(database, "gen_metadata");
+    const executorMetadata = readLatestBlob(database, "executor_metadata");
+
+    const counts: CorpusDbCounts = {
+      gen: readCount(database, COUNT_SQL[0][1]),
+      steps: readCount(database, COUNT_SQL[1][1]),
+      type15: readCount(database, COUNT_SQL[2][1]),
+      type32: readCount(database, COUNT_SQL[3][1]),
+    };
+
+    if (genMetadata === null && executorMetadata === null) {
+      return {
+        status: "empty",
+        snapshot: null,
+        counts,
+        stat,
+        schema: buildSchemaReport(database, genMetadata, []),
+      };
+    }
+
+    const decoded = decodeConversationMetadata(
+      genMetadata ?? Buffer.alloc(0),
+      executorMetadata,
+    );
+    const schema = buildSchemaReport(database, genMetadata, decoded?.groups ?? []);
+    if (decoded === null) {
+      return { status: "empty", snapshot: null, counts, stat, schema };
+    }
+    return {
+      status: "ok",
+      snapshot: { ...decoded, stat, schema },
+      counts,
+      stat,
+      schema,
+    };
+  } catch {
+    return { status: "read_failed", snapshot: null, counts: null, stat, schema: null };
+  } finally {
+    try {
+      database?.close();
+    } catch {
+      // Closing a half-open database is best-effort.
+    }
+  }
+}
+
+/**
+ * Reads one conversation database for the corpus scan.
+ *
+ * A single connection per database returns both the latest decode and the four
+ * row counts the index stores, so a cold corpus pass opens every file once.
+ * Never throws; transient failures are never cached (this function has no
+ * cache of its own).
+ */
+export async function readCorpusDbEntry(
+  dbPath: string,
+  options: DbReaderOptions = {},
+): Promise<CorpusDbEntry> {
+  const stat = statConversationDb(dbPath);
+  if (stat === null) {
+    return { status: "absent", snapshot: null, counts: null, stat: null, schema: null };
+  }
+
+  const sqlite =
+    options.disableSqlite === true
+      ? null
+      : await loadSqliteSafe(options.loadSqlite ?? loadNodeSqlite);
+  if (sqlite === null) {
+    return {
+      status: "sqlite_unavailable",
+      snapshot: null,
+      counts: null,
+      stat,
+      schema: null,
+    };
+  }
+
+  return readCorpusFromDatabase(sqlite, dbPath, stat);
 }
 
 /* -------------------------------------------------------------------------- */
