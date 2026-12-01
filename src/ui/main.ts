@@ -40,6 +40,7 @@ import { createCacheFooter } from "./components/CacheFooter.ts";
 import { createCategoryList } from "./components/CategoryList.ts";
 import { createContextHeader, type ScaleMode } from "./components/ContextHeader.ts";
 import { createControlsBar } from "./components/ControlsBar.ts";
+import { createCorpusPanel } from "./components/CorpusPanel.ts";
 import { createHandoffPanel } from "./components/HandoffPanel.ts";
 import { createSparklineCard } from "./components/SparklineCard.ts";
 import { createStackedBar, type BarView } from "./components/StackedBar.ts";
@@ -86,6 +87,8 @@ const state: ViewState = {
  * language switch needs to reach it.
  */
 let whatIfLocale: Language = "en";
+/** Locale the Corpus panel was last localised with (same focus-preserving rule). */
+let corpusLocale: Language = "en";
 
 /* -------------------------------------------------------------------------- */
 /* DOM slots                                                                  */
@@ -329,6 +332,13 @@ const whatIfPanel = createWhatIfPanel({
   },
 });
 
+const corpusPanel = createCorpusPanel({
+  onClose: () => closeCorpusPanel(),
+  onRefresh: (refresh) => {
+    void inspectCorpus(refresh);
+  },
+});
+
 const alertStrip = createAlertStrip({
   onAction: (action) => {
     switch (action) {
@@ -392,6 +402,10 @@ const controls = createControlsBar({
     if (whatIfPanel.isOpen()) closeWhatIfPanel();
     else openWhatIfPanel();
   },
+  onToggleCorpus: () => {
+    if (corpusPanel.isOpen()) closeCorpusPanel();
+    else openCorpusPanel();
+  },
 });
 
 primaryColumn.append(
@@ -407,6 +421,7 @@ secondaryColumn.append(
   controls.element,
   handoffPanel.element,
   whatIfPanel.element,
+  corpusPanel.element,
 );
 
 function syncControls(): void {
@@ -421,6 +436,7 @@ function syncControls(): void {
     restartRequired,
     handoffOpen: handoffPanel.isOpen(),
     whatIfOpen: whatIfPanel.isOpen(),
+    corpusOpen: corpusPanel.isOpen(),
   });
 }
 
@@ -448,6 +464,10 @@ function render(): void {
   if (whatIfLocale !== state.locale) {
     whatIfLocale = state.locale;
     whatIfPanel.updateLocale(state.locale);
+  }
+  if (corpusLocale !== state.locale) {
+    corpusLocale = state.locale;
+    corpusPanel.updateLocale(state.locale);
   }
   syncControls();
   updateFooter();
@@ -1086,6 +1106,62 @@ async function copyTextWithNotice(text: string, notice: string): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Corpus overview                                                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Corpus is global (not per conversation), so it has no conversation id and is
+ * never reloaded by a chat switch. It is the only caller of `get_corpus_overview`
+ * and therefore the only trigger of the index write (S4).
+ */
+let corpusReqSeq = 0;
+
+function openCorpusPanel(): void {
+  if (inlineSurface) return;
+  corpusPanel.setOpen(true);
+  syncControls();
+  void inspectCorpus(false);
+  scrollIntoViewSafe(corpusPanel.element);
+}
+
+function closeCorpusPanel(): void {
+  corpusReqSeq += 1;
+  corpusPanel.setOpen(false);
+  syncControls();
+}
+
+async function inspectCorpus(refresh: boolean): Promise<void> {
+  corpusReqSeq += 1;
+  const seq = corpusReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    corpusPanel.setState({ status: "error" });
+    return;
+  }
+
+  corpusPanel.setState({ status: "loading" });
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_corpus_overview",
+      arguments: refresh ? { refresh: true } : {},
+    });
+
+    if (seq !== corpusReqSeq || !corpusPanel.isOpen()) return;
+
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "corpus") {
+      corpusPanel.setState({ status: "error" });
+      return;
+    }
+
+    corpusPanel.setState({ status: "ready", payload: classified.payload });
+  } catch {
+    if (seq === corpusReqSeq) corpusPanel.setState({ status: "error" });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Anonymized diagnostic dump                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1239,6 +1315,7 @@ app.ontoolresult = (result) => {
     case "what_if":
     case "env":
     case "handoff":
+    case "corpus":
       // Fetched by their own callServerTool flows: never render them here.
       return;
     case "payload":

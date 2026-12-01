@@ -22,10 +22,12 @@ import {
   type TranscriptStat,
 } from "./breakdown.ts";
 import { scanConfig, type ConfigScanResult } from "./config_reader.ts";
+import { buildCorpusOverview } from "./corpus.ts";
 import {
   inspectConversationDb,
   readConversationDbDetailed,
   readConversationRows,
+  readCorpusDbEntry,
   statConversationDb,
   type DbConversationSnapshot,
   type DbStat,
@@ -676,6 +678,56 @@ registerAppTool(
     return diagnosticsResult(
       `Context Tally diagnostics: ${categoryId} (${diagnostics.items.length} items)`,
       diagnostics,
+    );
+  },
+);
+
+registerAppTool(
+  server,
+  "get_corpus_overview",
+  {
+    title: "Context Tally Corpus",
+    description:
+      "Return the on-demand overview of every conversation database: totals, models and index state. App-only and never polled.",
+    inputSchema: { refresh: z.boolean().optional() },
+    // App-only: the model never sees this tool and it costs zero prompt tokens.
+    _meta: {
+      ui: {
+        resourceUri: APP_RESOURCE_URI,
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ refresh }, extra?: { signal?: AbortSignal }) => {
+    const started = Date.now();
+    const settings = loadSettings(dataDir);
+    const corpus = await buildCorpusOverview({
+      dataDir,
+      geminiDir: paths.geminiDir,
+      conversationsDir: paths.conversationsDir,
+      pluginVersion: APP_VERSION,
+      nodeVersion: process.version,
+      cacheIndex: settings.cacheIndex ?? "auto",
+      refresh: refresh === true,
+      signal: extra?.signal,
+      // Same SQLite switch as the snapshot path, so CONTEXT_TALLY_DISABLE_SQLITE
+      // reproduces the Node 20 read-only corpus in tests and diagnostics.
+      readDatabase: (dbPath) => readCorpusDbEntry(dbPath, dbOptions),
+      onWrite: (written) => {
+        logEvent("index_cache", {
+          mode: "write",
+          code: written ? "ok" : "skipped",
+        });
+      },
+    });
+    logEvent("index_cache", {
+      mode: corpus.state,
+      count: corpus.index.decoded,
+      durationMs: Date.now() - started,
+    });
+    return diagnosticsResult(
+      `Context Tally corpus: ${corpus.totals.dbs} databases, ${corpus.index.decoded} decoded, ${corpus.state}`,
+      corpus,
     );
   },
 );

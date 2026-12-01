@@ -20,6 +20,7 @@ import type {
   ContextTallyPayload,
   ContextTallyStatus,
   ContextTallyUnchanged,
+  CorpusPayload,
   DiagnosticInfoPayload,
   EffectiveLimitSource,
   HandoffSummaryPayload,
@@ -277,6 +278,29 @@ export const EN_MESSAGES = {
   "controls.cacheIndex": "Corpus index",
   "controls.cacheIndexHint":
     "Writes a JSON index on demand when the Corpus panel opens; off keeps the scan in memory.",
+  "controls.corpus": "Corpus",
+
+  "corpus.title": "Corpus overview",
+  "corpus.close": "Close",
+  "corpus.refresh": "Refresh",
+  "corpus.loading": "Scanning the corpus…",
+  "corpus.error": "Could not scan the corpus.",
+  "corpus.state.ready": "Index up to date",
+  "corpus.state.partial": "Partial scan",
+  "corpus.state.disabled": "Multi-session disabled",
+  "corpus.dbs": "Databases",
+  "corpus.dbsShort": "DBs",
+  "corpus.recorded": "Recorded",
+  "corpus.tokens": "Group tokens",
+  "corpus.untyped": "Untyped groups",
+  "corpus.index": "Index: {hits} hits · {decoded} decoded · {stale} stale · {mode}",
+  "corpus.mode.auto": "on demand",
+  "corpus.mode.off": "memory only",
+  "corpus.coverage": "Coverage: {withGroups} of {total} databases have token groups",
+  "corpus.retry": "Bounded scan: retry in {seconds}s.",
+  "corpus.byModel": "By model",
+  "corpus.modelUnknown": "Model unknown",
+  "corpus.empty": "No token groups found.",
 
   "handoff.title": "Context handoff",
   "handoff.close": "Close",
@@ -610,6 +634,29 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "controls.cacheIndex": "Индекс корпуса",
   "controls.cacheIndexHint":
     "Пишет JSON-индекс по требованию при открытии панели Corpus; «выкл.» хранит скан только в памяти.",
+  "controls.corpus": "Корпус",
+
+  "corpus.title": "Обзор корпуса",
+  "corpus.close": "Закрыть",
+  "corpus.refresh": "Обновить",
+  "corpus.loading": "Сканирую корпус…",
+  "corpus.error": "Не удалось просканировать корпус.",
+  "corpus.state.ready": "Индекс актуален",
+  "corpus.state.partial": "Частичный скан",
+  "corpus.state.disabled": "Мульти-сессии отключены",
+  "corpus.dbs": "Базы",
+  "corpus.dbsShort": "БД",
+  "corpus.recorded": "Записано",
+  "corpus.tokens": "Токены групп",
+  "corpus.untyped": "Нетипизированные",
+  "corpus.index": "Индекс: попаданий {hits} · декодировано {decoded} · устарело {stale} · {mode}",
+  "corpus.mode.auto": "по требованию",
+  "corpus.mode.off": "только память",
+  "corpus.coverage": "Покрытие: {withGroups} из {total} баз имеют группы токенов",
+  "corpus.retry": "Скан ограничен: повтор через {seconds} с.",
+  "corpus.byModel": "По моделям",
+  "corpus.modelUnknown": "Модель неизвестна",
+  "corpus.empty": "Группы токенов не найдены.",
 
   "handoff.title": "Перенос контекста",
   "handoff.close": "Закрыть",
@@ -791,6 +838,7 @@ export type ClassifiedToolResult =
   | { kind: "what_if"; payload: WhatIfCatalogPayload }
   | { kind: "env"; payload: DiagnosticInfoPayload }
   | { kind: "handoff"; payload: HandoffSummaryPayload }
+  | { kind: "corpus"; payload: CorpusPayload }
   | { kind: "unknown" };
 
 /**
@@ -847,6 +895,15 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
     typeof value.markdown === "string"
   ) {
     return { kind: "handoff", payload: value as unknown as HandoffSummaryPayload };
+  }
+
+  if (
+    schemaMatches &&
+    value.kind === "corpus" &&
+    typeof value.state === "string" &&
+    isPlainObject(value.totals)
+  ) {
+    return { kind: "corpus", payload: value as unknown as CorpusPayload };
   }
 
   if (

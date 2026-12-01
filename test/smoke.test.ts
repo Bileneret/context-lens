@@ -741,6 +741,7 @@ describe("dist/server.mjs", () => {
         Object.keys(save.inputSchema?.properties ?? {}).sort(),
         [
           "alerts",
+          "cacheIndex",
           "conversationId",
           "eagerMcpServers",
           "language",
@@ -1018,7 +1019,7 @@ describe("dist/server.mjs", () => {
     }
   });
 
-  it("registers five app-only tools and a transcript-fallback snapshot without a database", async () => {
+  it("registers six app-only tools and a transcript-fallback snapshot without a database", async () => {
     const fixture = createFixture();
     const client = await connectClient(clientOptions(fixture));
     try {
@@ -1029,6 +1030,7 @@ describe("dist/server.mjs", () => {
         "save_view_settings",
         "get_context_diagnostics",
         "build_handoff_summary",
+        "get_corpus_overview",
       ];
       for (const name of appOnly) {
         const tool = findTool(tools, name);
@@ -1036,6 +1038,18 @@ describe("dist/server.mjs", () => {
         const ui = metaOf(tool).ui as Record<string, unknown> | undefined;
         assert.deepEqual(ui?.visibility, ["app"], `${name} is not app-only`);
       }
+
+      // The corpus tool is app-only and must stay small on an empty corpus.
+      const corpus = await client.request<ToolCallResult>("tools/call", {
+        name: "get_corpus_overview",
+        arguments: {},
+      });
+      const corpusPayload = corpus.structuredContent as Record<string, unknown>;
+      assert.equal(corpusPayload.kind, "corpus");
+      assert.ok(
+        Buffer.byteLength(JSON.stringify(corpusPayload), "utf8") < MAX_PAYLOAD_BYTES,
+        "get_corpus_overview payload exceeds the 50 KiB cap",
+      );
 
       const result = await client.request<ToolCallResult>("tools/call", {
         name: "show_context_usage",

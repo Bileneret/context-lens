@@ -38,6 +38,8 @@ export type ControlsBarView = {
   handoffOpen?: boolean;
   /** The What-If panel is currently open. */
   whatIfOpen?: boolean;
+  /** The Corpus overview panel is currently open. */
+  corpusOpen?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -53,6 +55,8 @@ export type ControlsBarOptions = {
   onToggleHandoff?: () => void;
   /** Toggles the What-If optimizer panel. */
   onToggleWhatIf?: () => void;
+  /** Toggles the corpus overview panel. */
+  onToggleCorpus?: () => void;
 };
 
 export type ControlsBar = {
@@ -143,6 +147,9 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const whatIfButton = createButton("", "tally-button--ghost");
   whatIfButton.addEventListener("click", () => options.onToggleWhatIf?.());
 
+  const corpusButton = createButton("", "tally-button--ghost");
+  corpusButton.addEventListener("click", () => options.onToggleCorpus?.());
+
   const notice = el("p", {
     className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
@@ -170,7 +177,15 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
 
   const actionsRow = el("div", {
     className: "tally-controls__actions",
-    children: [refreshButton, pauseButton, copyButton, attachButton, handoffButton, whatIfButton],
+    children: [
+      refreshButton,
+      pauseButton,
+      copyButton,
+      attachButton,
+      handoffButton,
+      whatIfButton,
+      corpusButton,
+    ],
   });
 
   /* --------------------------------------------------------------- settings */
@@ -627,6 +642,13 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     setPressed(whatIfButton, whatIfOpen);
     whatIfButton.setAttribute("aria-expanded", whatIfOpen ? "true" : "false");
     setHidden(whatIfButton, !view.canRefresh);
+
+    // The corpus is global: it does not need an active conversation.
+    const corpusOpen = Boolean(view.corpusOpen);
+    setText(corpusButton, t(locale, "controls.corpus"));
+    setPressed(corpusButton, corpusOpen);
+    corpusButton.setAttribute("aria-expanded", corpusOpen ? "true" : "false");
+    setHidden(corpusButton, !view.canRefresh);
 
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));

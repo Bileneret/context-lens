@@ -635,7 +635,255 @@ export type ContextDiagnosticsPayload =
   | CategoryDrilldownPayload
   | CacheDiagnosticsPayload
   | WhatIfCatalogPayload
-  | DiagnosticInfoPayload;
+  | DiagnosticInfoPayload
+  | CorpusPayload
+  | TracePayload
+  | AutopsyPayload
+  | CacheDynamicsPayload
+  | WastePayload
+  | UnusedPayload
+  | SkillTaxPayload
+  | TaxonomyPayload;
+
+/* -------------------------------------------------------------------------- */
+/* v0.6.0 — Corpus, trace, autopsy, cache dynamics, waste, hygiene, taxonomy   */
+/* -------------------------------------------------------------------------- */
+
+/** Corpus availability: full scan, bounded/aborted scan, or no multi-session. */
+export type CorpusState = "ready" | "partial" | "disabled";
+
+/** Aggregate corpus numbers (never per-conversation rows). */
+export type CorpusTotals = {
+  /** `.db` files discovered in the conversations directory. */
+  dbs: number;
+  /** Databases with a decoded entry (index hit or fresh decode). */
+  recorded: number;
+  /** Databases whose newest generation carries token groups. */
+  withGroups: number;
+  /** Sum of every group's tokens over the recorded databases, or `null`. */
+  tokens: number | null;
+  /** Groups with `type = 0` across the corpus. */
+  untypedGroups: number;
+};
+
+/** One model row of the corpus overview. */
+export type CorpusModelRow = {
+  /** Sanitized model name; `null` when the database never named one. */
+  model: string | null;
+  dbs: number;
+  tokens: number;
+};
+
+/** Bookkeeping of the index behind one corpus scan. */
+export type CorpusIndexStats = {
+  /** Index entries available before the scan. */
+  entries: number;
+  /** Databases served from the index without decoding. */
+  hits: number;
+  /** Databases decoded during this scan. */
+  decoded: number;
+  /** Entries re-decoded because their stat fingerprint changed. */
+  stale: number;
+  /** `true` when this scan persisted the index. */
+  written: boolean;
+  /** Effective policy for this scan. */
+  mode: CacheIndexMode;
+};
+
+/** `get_corpus_overview` payload (app-only). */
+export type CorpusPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "corpus";
+  state: CorpusState;
+  /** Databases inspected by this scan (may be capped). */
+  scanned: number;
+  totals: CorpusTotals;
+  byModel: CorpusModelRow[];
+  index: CorpusIndexStats;
+  coverage: { withGroups: number; total: number };
+  /** Suggested retry delay for a `partial` scan. */
+  retryAfterMs?: number;
+  warningCodes?: WarningCode[];
+  generatedAt: string;
+};
+
+/** One timeline step: model wait and tool time are never summed together. */
+export type TraceStep = {
+  /** Ordinal position inside the database (0-based). */
+  stepIndex: number;
+  /** `gen → chat → f11`, milliseconds. */
+  ttftMs: number | null;
+  /** `gen → chat → f12`, milliseconds. */
+  streamMs: number | null;
+  /** `ttftMs + streamMs`, or `null` when either part is missing. */
+  modelWaitMs: number | null;
+  /** Sum of the tool windows (type 132) executed in this turn. */
+  toolMs: number | null;
+  /** Tool timing semantics are inferred, never exact. */
+  toolConfidence: "inferred";
+  /** ISO-8601 start of the step (type-15 `f7`), or `null`. */
+  at: string | null;
+  /** `true` when the model window overlaps a tool window in this turn. */
+  overlap: boolean;
+};
+
+/** `kind:"trace"` payload. */
+export type TracePayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "trace";
+  steps: TraceStep[];
+  /** Steps omitted from the head because of the 200-step cap. */
+  omitted: number;
+  overlaps: { toolModel: number; stepStart: number };
+  coverage: { withF11: number; withF8: number; total: number };
+  generatedAt: string;
+  conversationId?: string | null;
+};
+
+/** One compaction boundary recovered from the transcript. */
+export type AutopsyCheckpoint = {
+  stepIndex: number | null;
+  beforeTokens: number | null;
+  afterTokens: number | null;
+  savedTokens: number | null;
+};
+
+/** Line-level diff between the main and the full transcript. */
+export type AutopsyDiff = {
+  linesMain: number;
+  linesFull: number;
+  /** Records present in the main log but absent from the full log. */
+  missingInFull: number;
+  /** Records present in the full log but absent from the main log. */
+  missingInMain: number;
+};
+
+/** `kind:"autopsy"` payload; never claims a hard "compaction event". */
+export type AutopsyPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "autopsy";
+  status: "inferred";
+  checkpoints: AutopsyCheckpoint[];
+  diff: AutopsyDiff | null;
+  fullAvailable: boolean;
+  evidence: string[];
+  generatedAt: string;
+  conversationId?: string | null;
+};
+
+/** Cache status of one step (heuristic level, S2 not confirmed). */
+export type CacheStepStatus = "OK" | "WARM" | "MISS";
+
+/** One step of the cache timeline. */
+export type CacheDynamicsStep = {
+  stepIndex: number;
+  cacheReadTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  hitRate: number | null;
+  /** Gap to the previous step in ms; `null` when timestamps are unusable. */
+  pauseMs: number | null;
+  modelChanged: boolean;
+  postCheckpoint: boolean;
+};
+
+/** `kind:"cache_dynamics"` payload. */
+export type CacheDynamicsPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "cache_dynamics";
+  steps: CacheDynamicsStep[];
+  statuses: Array<{ stepIndex: number; status: CacheStepStatus; confidence: "heuristic" }>;
+  coverage: { stepsWithPair: number };
+  /** S2 is not closed: the 5-minute TTL is a heuristic, never exact. */
+  ttl: { confirmed: false };
+  generatedAt: string;
+  conversationId?: string | null;
+};
+
+/** One waste finding (numbers only, never raw text). */
+export type WasteFinding = {
+  kind: string;
+  label: string;
+  count: number;
+  tokens: number | null;
+  evidence: string;
+};
+
+/** `kind:"waste"` payload. */
+export type WastePayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "waste";
+  findings: WasteFinding[];
+  coverage: { calls: number; toolCalls: number; mapped: boolean };
+  /** S1 is not verified: repeat detection stays hidden. */
+  repeatsAvailable: false;
+  generatedAt: string;
+  conversationId?: string | null;
+};
+
+/** One declared-vs-observed row. */
+export type UnusedItem = {
+  name: string;
+  type: "tool" | "server" | "skill";
+  declared: boolean;
+  observedCalls: number | null;
+  costTokens: number | null;
+  confidence: "heuristic" | "unknown";
+  status: "observed" | "declared_not_observed" | "unknown";
+};
+
+/** `kind:"unused"` payload. */
+export type UnusedPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "unused";
+  items: UnusedItem[];
+  coverage: { mappedCalls: number; totalCalls: number };
+  thresholds: { minCalls: number; minCoverage: number };
+  generatedAt: string;
+  conversationId?: string | null;
+};
+
+/** `kind:"skill_tax"` payload. */
+export type SkillTaxPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "skill_tax";
+  exact: { skillsTokens: number; source: "db_child" } | null;
+  index: { skills: number; indexTokens: number; bodyReadTokens: number };
+  rules: Array<{ label: string; bytes: number; tokens: number }>;
+  largePluginSkills: Array<{ name: string; bytes: number; fileUri?: string }>;
+  tax: { estimateTokens: number; confidence: "heuristic" };
+  generatedAt: string;
+};
+
+/** One taxonomy row (own id space, not a {@link CategoryId}). */
+export type TaxonomyRowId =
+  | "system_prompt"
+  | "system_tools"
+  | "rules"
+  | "mcp_tools"
+  | "skills"
+  | "subagents"
+  | "chat_messages"
+  | "plugins";
+
+/** `kind:"taxonomy"` payload: eight group rows plus `unattributed`. */
+export type TaxonomyPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "taxonomy";
+  state: "ok" | "unavailable";
+  rows: Array<{
+    id: TaxonomyRowId;
+    tokens: number | null;
+    share: number | null;
+    status: "ok" | "unavailable";
+    source: "db_groups";
+  }>;
+  unattributed: { tokens: number; groups: number };
+  warningCode?: WarningCode;
+  sumCheck: { partsSum: number; totalPromptTokens: number | null; ok: boolean };
+  coverage: { mappedGroups: number; totalGroups: number };
+  generatedAt: string;
+};
 
 /** Everything the view needs to render a single snapshot. */
 export type ContextTallyPayload = {

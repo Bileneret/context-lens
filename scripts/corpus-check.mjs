@@ -13,8 +13,13 @@
  * Usage:
  *   node scripts/corpus-check.mjs --mode regression --root <antigravity> \
  *     [--expect <snapshot.json>] [--write-snapshot <snapshot.json>] [--json <out.json>]
+ *   node scripts/corpus-check.mjs --mode perf --root <antigravity> [--json <out.json>]
  *
- * Exit codes: 0 = match (or snapshot written), 1 = mismatch, 2 = corpus absent.
+ * `perf` measures the cold decode pass and the warm stat-only pass on the same
+ * corpus and reports `dbCount / apparentBytes / coldMs / warmMs / rssDelta /
+ * decoded`. The 8 s / +48 MiB targets are project goals, not a gate.
+ *
+ * Exit codes: 0 = match (or snapshot/bench written), 1 = mismatch, 2 = corpus absent.
  *
  * Everything is strictly read-only: databases are opened with `readOnly: true`
  * and nothing is written except the explicitly requested JSON files.
@@ -46,7 +51,7 @@ function parseArgs(argv) {
     else if (arg === "--json") options.json = argv[++index];
     else if (arg === "--help" || arg === "-h") {
       console.log(
-        "usage: corpus-check.mjs --mode regression --root <antigravity> [--expect f] [--write-snapshot f] [--json f]",
+        "usage: corpus-check.mjs --mode regression|perf --root <antigravity> [--expect f] [--write-snapshot f] [--json f]",
       );
       process.exit(0);
     }
@@ -226,6 +231,10 @@ const metrics = {
   pairs: 0,
   ttftSamples: 0,
   toolDurationSamples: 0,
+  // `toolDurationSamples` keeps its v0.5.0 meaning (f7/f8 on type-15 steps,
+  // where f7 === f8). Real tool durations live on type-132 steps; the snapshot
+  // predates this metric, so it is compared only when present in `--expect`.
+  toolDurationSamples132: 0,
   groupsByType: {},
   summaries: 0,
   subagentRoots: 0,
@@ -234,12 +243,21 @@ const metrics = {
   schemaUserVersions: {},
   wireFailures: 0,
   unreadableDbs: 0,
+  // Perf bookkeeping: databases actually opened + decoded in this pass.
+  decodedDbs: 0,
+  apparentBytes: 0,
 };
 
 const snapshot = {};
 const dbFiles = readdirSync(conversationsDir)
   .filter((name) => name.endsWith(".db"))
   .sort();
+
+// Cold pass timing: stat + open + decode every database once.
+const coldStarted = process.hrtime.bigint();
+const rssBefore = process.memoryUsage().rss;
+/** `name → "mtime:size"` recorded by the cold pass, replayed by the warm one. */
+const statFingerprints = new Map();
 
 for (const name of dbFiles) {
   const file = path.join(conversationsDir, name);
@@ -250,6 +268,8 @@ for (const name of dbFiles) {
     continue;
   }
   metrics.dbs += 1;
+  metrics.apparentBytes += stats.size;
+  statFingerprints.set(name, `${Math.trunc(stats.mtimeMs)}:${stats.size}`);
   const id = name.slice(0, -".db".length);
   snapshot[id] = {
     size: stats.size,
@@ -259,6 +279,7 @@ for (const name of dbFiles) {
   let database;
   try {
     database = open(file);
+    metrics.decodedDbs += 1;
     const tables = tableNames(database);
     if (tables.length > 0) metrics.dbsWithSchema += 1;
 
@@ -338,6 +359,25 @@ for (const name of dbFiles) {
       const end = timeMs(first(fields, 8));
       if (start !== null && end !== null && end >= start) metrics.toolDurationSamples += 1;
     }
+
+    // Real tool durations: type-132 steps, where f7/f8 are distinct.
+    let toolRows;
+    try {
+      toolRows = database.prepare(
+        "SELECT metadata FROM steps WHERE step_type = 132 ORDER BY rowid",
+      ).all();
+    } catch {
+      toolRows = [];
+    }
+    for (const row of toolRows) {
+      if (!row?.metadata) continue;
+      const fields = walk(Buffer.from(row.metadata)).fields;
+      const start = timeMs(first(fields, 7));
+      const end = timeMs(first(fields, 8));
+      if (start !== null && end !== null && end >= start) {
+        metrics.toolDurationSamples132 += 1;
+      }
+    }
   } catch {
     metrics.unreadableDbs = (metrics.unreadableDbs ?? 0) + 1;
   } finally {
@@ -347,6 +387,48 @@ for (const name of dbFiles) {
       // Best effort.
     }
   }
+}
+
+const coldMs = Number(process.hrtime.bigint() - coldStarted) / 1e6;
+const rssAfter = process.memoryUsage().rss;
+
+// Warm pass: the index-hit path. Every file is stat'ed again and compared with
+// the fingerprint the cold pass recorded, which is exactly what the server does
+// when the corpus index is valid.
+let warmMs = 0;
+let indexHits = 0;
+{
+  const warmStarted = process.hrtime.bigint();
+  for (const name of dbFiles) {
+    try {
+      const stats = statSync(path.join(conversationsDir, name));
+      const key = `${Math.trunc(stats.mtimeMs)}:${stats.size}`;
+      if (statFingerprints.get(name) === key) indexHits += 1;
+    } catch {
+      // A file that vanished between passes is simply not a hit.
+    }
+  }
+  warmMs = Number(process.hrtime.bigint() - warmStarted) / 1e6;
+}
+
+if (options.mode === "perf") {
+  const perfReport = {
+    version: SNAPSHOT_VERSION,
+    mode: "perf",
+    generatedAt: new Date().toISOString(),
+    dbCount: metrics.dbs,
+    apparentBytes: metrics.apparentBytes,
+    coldMs: Math.round(coldMs),
+    warmMs: Math.round(warmMs),
+    rssDelta: rssAfter - rssBefore,
+    decoded: metrics.decodedDbs,
+    indexHits,
+  };
+  if (options.json) {
+    writeFileSync(options.json, `${JSON.stringify(perfReport, null, 2)}\n`, "utf8");
+  }
+  console.log(JSON.stringify(perfReport, null, 2));
+  process.exit(0);
 }
 
 /* -------------------------------------------------------------------------- */
