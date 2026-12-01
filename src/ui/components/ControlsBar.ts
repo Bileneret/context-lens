@@ -441,6 +441,30 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     ],
   });
 
+  /* Corpus index ---------------------------------------------------------- */
+
+  // `auto` is the checked state; unchecking persists `off`, which keeps the
+  // corpus scan in memory and never writes to `${PLUGIN_DATA}` (S4).
+  const cacheIndexInput = el("input", { attrs: { type: "checkbox" } });
+  const cacheIndexText = el("span", { className: "tally-check__text" });
+  const cacheIndexHint = el("p", { className: "tally-settings__hint" });
+  cacheIndexInput.addEventListener("change", () => {
+    options.onSaveSettings({ cacheIndex: cacheIndexInput.checked ? "auto" : "off" });
+  });
+
+  const cacheIndexLegend = el("legend", { className: "tally-settings__legend" });
+  const cacheIndexGroup = el("fieldset", {
+    className: "tally-settings__group",
+    children: [
+      cacheIndexLegend,
+      el("label", {
+        className: "tally-check",
+        children: [cacheIndexInput, cacheIndexText],
+      }),
+      cacheIndexHint,
+    ],
+  });
+
   const settingsSummary = el("summary", { className: "tally-settings__summary" });
   const settings = el("details", {
     className: "tally-settings",
@@ -456,6 +480,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
           modelLimit.group,
           eagerGroup,
           alertsGroup,
+          cacheIndexGroup,
         ],
       }),
     ],
@@ -683,6 +708,11 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     // stay live so alerts can be switched back on.
     for (const field of alertsFields) field.input.disabled = !alerts.enabled;
     alertsApply.disabled = !alerts.enabled;
+
+    setText(cacheIndexLegend, t(locale, "controls.cacheIndex"));
+    setText(cacheIndexText, t(locale, "controls.cacheIndex"));
+    setText(cacheIndexHint, t(locale, "controls.cacheIndexHint"));
+    setCheckedWhenIdle(cacheIndexInput, (payload.settings.cacheIndex ?? "auto") === "auto");
   }
 
   let noticeTimer: number | null = null;

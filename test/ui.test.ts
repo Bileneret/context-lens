@@ -1724,11 +1724,17 @@ describe("classifyToolResult (v0.3.1)", () => {
 /* -------------------------------------------------------------------------- */
 
 describe("formatWarningCode (v0.3.1)", () => {
+  // Every code in the union: a new WarningCode must gain a translation here.
   const codes: WarningCode[] = [
     "db_read_failed",
     "transcript_read_failed",
     "db_groups_unmapped",
     "db_groups_unreadable",
+    "db_groups_untyped",
+    "db_schema_changed",
+    "cache_index_unavailable",
+    "multi_session_disabled",
+    "index_stale",
   ];
 
   it("localises every warning code in both locales", () => {

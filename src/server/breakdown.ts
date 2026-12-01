@@ -150,6 +150,7 @@ function settingsKey(settings: TallySettings): string {
       alerts.heavyStepTokens,
       alerts.brokenCacheHitPercent,
     ].join(":"),
+    settings.cacheIndex ?? "auto",
   ].join("|");
 }
 

@@ -274,6 +274,9 @@ export const EN_MESSAGES = {
   "controls.alertsBrokenCachePercent": "Broken cache %",
   "controls.alertsInvalid":
     "Enter a valid value (compaction 50–98%, broken cache 0–95%, heavy step ≥ 0)",
+  "controls.cacheIndex": "Corpus index",
+  "controls.cacheIndexHint":
+    "Writes a JSON index on demand when the Corpus panel opens; off keeps the scan in memory.",
 
   "handoff.title": "Context handoff",
   "handoff.close": "Close",
@@ -348,6 +351,12 @@ export const EN_MESSAGES = {
     "Untyped database groups are counted separately from the five categories.",
   "warning.db_schema_changed":
     "Conversation database schema changed; exact numbers are withheld.",
+  "warning.cache_index_unavailable":
+    "Plugin data is not writable; the corpus index stays in memory for this session.",
+  "warning.multi_session_disabled":
+    "Multi-session history needs Node 22.13+ or a saved index; only this chat is measured.",
+  "warning.index_stale":
+    "Corpus index was out of date; changed databases were re-read.",
 } as const;
 
 /** Every translatable key. */
@@ -598,6 +607,9 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "controls.alertsBrokenCachePercent": "Просадка кэша, %",
   "controls.alertsInvalid":
     "Введите корректное значение (компакция 50–98%, кэш 0–95%, тяжёлый шаг ≥ 0)",
+  "controls.cacheIndex": "Индекс корпуса",
+  "controls.cacheIndexHint":
+    "Пишет JSON-индекс по требованию при открытии панели Corpus; «выкл.» хранит скан только в памяти.",
 
   "handoff.title": "Перенос контекста",
   "handoff.close": "Закрыть",
@@ -672,6 +684,12 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
     "Нетипизированные группы БД учтены отдельно от пяти категорий.",
   "warning.db_schema_changed":
     "Схема БД диалога изменилась; точные числа не показываются.",
+  "warning.cache_index_unavailable":
+    "Каталог плагина недоступен для записи; индекс корпуса хранится в памяти сессии.",
+  "warning.multi_session_disabled":
+    "История всех бесед требует Node 22.13+ или сохранённого индекса; измеряется только этот чат.",
+  "warning.index_stale":
+    "Индекс корпуса устарел; изменённые БД перечитаны.",
 };
 
 /** Picks the dictionary for a locale; unknown values fall back to English. */
@@ -755,6 +773,12 @@ export function formatWarningCode(
       return t(locale, "warning.db_groups_untyped");
     case "db_schema_changed":
       return t(locale, "warning.db_schema_changed");
+    case "cache_index_unavailable":
+      return t(locale, "warning.cache_index_unavailable");
+    case "multi_session_disabled":
+      return t(locale, "warning.multi_session_disabled");
+    case "index_stale":
+      return t(locale, "warning.index_stale");
   }
 }
 

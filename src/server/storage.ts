@@ -16,6 +16,7 @@ import {
   DEFAULT_ALERT_SETTINGS,
   DEFAULT_TALLY_SETTINGS,
   type AlertSettings,
+  type CacheIndexMode,
   type Language,
   type TallySettings,
   type TallySettingsPatch,
@@ -24,6 +25,12 @@ import {
 
 /** File name inside `${PLUGIN_DATA}`. */
 export const SETTINGS_FILE_NAME = "settings.json";
+
+/** Corpus index file name inside `${PLUGIN_DATA}` (F-0.6.0.1). */
+export const INDEX_CACHE_FILE_NAME = "corpus-index.json";
+
+/** Temporary probe file used to test that `${PLUGIN_DATA}` is writable. */
+export const INDEX_PROBE_FILE_NAME = ".index-probe";
 
 /** `settings.json` path for a given data directory. */
 export function settingsPath(dataDir: string): string {
@@ -144,6 +151,7 @@ function cloneDefaults(): TallySettings {
     eagerMcpServers: [...DEFAULT_TALLY_SETTINGS.eagerMcpServers],
     pinnedConversationId: DEFAULT_TALLY_SETTINGS.pinnedConversationId,
     alerts: cloneAlerts(DEFAULT_ALERT_SETTINGS),
+    cacheIndex: "auto",
   };
 }
 
@@ -156,6 +164,7 @@ function cloneSettings(settings: TallySettings): TallySettings {
     eagerMcpServers: [...settings.eagerMcpServers],
     pinnedConversationId: settings.pinnedConversationId,
     alerts: cloneAlerts(settings.alerts ?? DEFAULT_ALERT_SETTINGS),
+    cacheIndex: settings.cacheIndex === "off" ? "off" : "auto",
   };
 }
 
@@ -277,6 +286,15 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
     }
   }
 
+  let cacheIndex: CacheIndexMode = "auto";
+  if (parsed.cacheIndex !== undefined) {
+    if (parsed.cacheIndex === "auto" || parsed.cacheIndex === "off") {
+      cacheIndex = parsed.cacheIndex;
+    } else {
+      hadCorruption = true;
+    }
+  }
+
   return {
     settings: {
       language,
@@ -286,6 +304,7 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
       eagerMcpServers,
       pinnedConversationId,
       alerts,
+      cacheIndex,
     },
     rawText,
     hadCorruption,
@@ -407,6 +426,11 @@ function mergeSettings(current: TallySettings, patch: TallySettingsPatch): Tally
       ? current.pinnedConversationId
       : normalizePinned(patch.pinnedConversationId);
 
+  const cacheIndex: CacheIndexMode =
+    patch.cacheIndex === "auto" || patch.cacheIndex === "off"
+      ? patch.cacheIndex
+      : (current.cacheIndex ?? "auto");
+
   return {
     language,
     surfaces,
@@ -415,6 +439,7 @@ function mergeSettings(current: TallySettings, patch: TallySettingsPatch): Tally
     eagerMcpServers,
     pinnedConversationId,
     alerts: mergeAlerts(current.alerts ?? DEFAULT_ALERT_SETTINGS, patch.alerts),
+    cacheIndex,
   };
 }
 
@@ -479,4 +504,101 @@ export function saveSettings(
 /** Deep copy helper for callers that want to hand settings across boundaries. */
 export function copySettings(settings: TallySettings): TallySettings {
   return cloneSettings(settings);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Plugin data files (v0.6.0)                                                 */
+/* -------------------------------------------------------------------------- */
+
+/** `<dataDir>/<name>`, always inside `${PLUGIN_DATA}`. */
+export function pluginDataPath(dataDir: string, name: string): string {
+  return path.join(dataDir, name);
+}
+
+/**
+ * Reads one text file from `${PLUGIN_DATA}`.
+ *
+ * Never throws: a missing directory, a missing file or an unreadable one all
+ * resolve to `null`, so a corrupted index degrades to a rebuild.
+ */
+export function readPluginDataFile(dataDir: string | null, name: string): string | null {
+  if (dataDir === null) return null;
+  try {
+    return readFileSync(pluginDataPath(dataDir, name), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically replaces one text file inside `${PLUGIN_DATA}`.
+ *
+ * Temp file + rename in the same directory, exactly like `settings.json`.
+ * Returns `false` instead of throwing: an unwritable plugin directory is a
+ * degraded state (`cache_index_unavailable`), not a failed tool call.
+ */
+export function writePluginDataFile(
+  dataDir: string | null,
+  name: string,
+  contents: string,
+): boolean {
+  if (dataDir === null) return false;
+
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const target = pluginDataPath(dataDir, name);
+    const temporary = path.join(
+      dataDir,
+      `.${name}.${process.pid}.${Date.now()}.tmp`,
+    );
+    writeFileSync(temporary, contents, "utf8");
+    try {
+      renameSync(temporary, target);
+    } catch (error) {
+      try {
+        unlinkSync(temporary);
+      } catch {
+        // Best-effort cleanup; the original error matters more.
+      }
+      throw error;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Removes one file from `${PLUGIN_DATA}` (best effort).
+ *
+ * Used by the write probe and by explicit index invalidation.
+ */
+export function removePluginDataFile(dataDir: string | null, name: string): boolean {
+  if (dataDir === null) return false;
+  try {
+    unlinkSync(pluginDataPath(dataDir, name));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Proves that `${PLUGIN_DATA}` is writable before the index is trusted.
+ *
+ * Runs on demand only (the first Corpus open), never at startup: it creates
+ * the directory, writes and deletes a tiny probe file. Any failure resolves to
+ * `false` so the caller can fall back to a memory-only scan with a badge.
+ */
+export function probePluginDataWritable(dataDir: string | null): boolean {
+  if (dataDir === null) return false;
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const probe = pluginDataPath(dataDir, INDEX_PROBE_FILE_NAME);
+    writeFileSync(probe, String(Date.now()), "utf8");
+    unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
 }

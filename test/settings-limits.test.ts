@@ -246,3 +246,36 @@ describe("readPositiveInteger ceiling", () => {
     assert.equal(readPositiveInteger("9007199254740991"), Number.MAX_SAFE_INTEGER);
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* v0.6.0 — corpus index setting                                              */
+/* -------------------------------------------------------------------------- */
+
+describe("cacheIndex setting (v0.6.0)", () => {
+  it("defaults to auto and persists off", () => {
+    const directory = makeTempDir();
+    assert.equal(loadSettings(directory).cacheIndex, "auto");
+    assert.equal(DEFAULT_TALLY_SETTINGS.cacheIndex, "auto");
+
+    const saved = saveSettings(directory, { cacheIndex: "off" });
+    assert.equal(saved.cacheIndex, "off");
+    assert.equal(loadSettings(directory).cacheIndex, "off");
+
+    // An unrelated patch keeps the stored value.
+    assert.equal(saveSettings(directory, { language: "ru" }).cacheIndex, "off");
+  });
+
+  it("salvages an invalid on-disk value back to auto", () => {
+    const directory = makeTempDir();
+    writeFileSync(
+      settingsPath(directory),
+      JSON.stringify({ cacheIndex: "sometimes", language: "ru" }),
+      "utf8",
+    );
+
+    const loaded = loadSettings(directory);
+    assert.equal(loaded.cacheIndex, "auto");
+    // Only the bad field is reset, so the valid neighbour survives.
+    assert.equal(loaded.language, "ru");
+  });
+});

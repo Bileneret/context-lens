@@ -21,6 +21,14 @@ export type SurfaceSettings = {
   inline: boolean;
 };
 
+/**
+ * Corpus index policy (S4).
+ *
+ * `auto` writes the index on demand (the first time the Corpus panel opens);
+ * `off` keeps the scan in memory only and never touches `${PLUGIN_DATA}`.
+ */
+export type CacheIndexMode = "auto" | "off";
+
 /** Persistent, user-editable plugin settings. */
 export type TallySettings = {
   language: Language;
@@ -40,6 +48,11 @@ export type TallySettings = {
    * `loadSettings` always fills it from {@link DEFAULT_ALERT_SETTINGS}.
    */
   alerts?: AlertSettings;
+  /**
+   * Corpus index policy; `auto` by default. Optional so settings written
+   * before v0.6.0 keep loading (`loadSettings` fills it with `"auto"`).
+   */
+  cacheIndex?: CacheIndexMode;
 };
 
 /**
@@ -57,6 +70,8 @@ export type TallySettingsPatch = {
   pinnedConversationId?: string | null;
   /** Partial alert update; omitted fields keep their current values. */
   alerts?: Partial<AlertSettings>;
+  /** Corpus index policy; omitted keeps the current value. */
+  cacheIndex?: CacheIndexMode;
 };
 
 /** Recursively makes every property and array element read-only. */
@@ -103,6 +118,7 @@ export const DEFAULT_TALLY_SETTINGS: DeepReadonly<TallySettings> = Object.freeze
   eagerMcpServers: Object.freeze([]),
   pinnedConversationId: null,
   alerts: DEFAULT_ALERT_SETTINGS,
+  cacheIndex: "auto",
 });
 
 /** Shape of the locally stored session log that produced the numbers. */
@@ -170,7 +186,11 @@ export type WarningCode =
   | "db_groups_unmapped"
   | "db_groups_unreadable"
   | "db_groups_untyped"
-  | "db_schema_changed";
+  | "db_schema_changed"
+  /* v0.6.0 — corpus index state (F-0.6.0.1). */
+  | "cache_index_unavailable"
+  | "multi_session_disabled"
+  | "index_stale";
 
 /** Which data path produced the numbers (S12). */
 export type DataMode = "exact_db" | "transcript_fallback";

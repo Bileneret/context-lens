@@ -704,6 +704,7 @@ registerAppTool(
         .optional(),
       eagerMcpServers: z.array(z.string()).optional(),
       pinnedConversationId: z.string().nullable().optional(),
+      cacheIndex: z.enum(["auto", "off"]).optional(),
       alerts: z
         .object({
           enabled: z.boolean().optional(),
@@ -736,6 +737,7 @@ registerAppTool(
       eagerMcpServers: args.eagerMcpServers,
       pinnedConversationId: args.pinnedConversationId,
       alerts: args.alerts,
+      cacheIndex: args.cacheIndex,
     };
 
     const after = saveSettings(dataDir, patch);
