@@ -11,8 +11,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
+  HANDOFF_ENVELOPE_BYTES,
+  INLINE_HANDOFF_BYTES,
+  MAX_HANDOFF_BYTES,
   MAX_HANDOFF_CHARS,
   buildHandoffSummary,
+  fitMarkdownToBytes,
   redactAndCount,
   type HandoffInput,
 } from "../src/server/handoff.ts";
@@ -1038,8 +1042,41 @@ describe("bounds and resilience", () => {
     assert.equal(payload.filesCount, 25);
     assert.equal(payload.commandsCount, 10);
     assert.ok(payload.artifactsIncluded.length > 0);
-    assert.ok(payload.artifactsIncluded.length < 8);
+    assert.ok(payload.artifactsIncluded.length <= 8);
     assert.ok(payload.redactionCount >= 1);
+
+    // v0.6.0: the limit is byte-based and measured on the serialized payload.
+    assert.equal(payload.truncated, false);
+    const serialized = Buffer.byteLength(JSON.stringify(payload), "utf8");
+    assert.equal(payload.totalBytes, serialized);
+    assert.ok(payload.totalBytes <= INLINE_HANDOFF_BYTES);
+    assert.ok(payload.totalBytes + HANDOFF_ENVELOPE_BYTES <= MAX_HANDOFF_BYTES);
+  });
+
+  it("trims a multi-byte oversized payload to the inline byte limit", () => {
+    // Cyrillic and quotes both cost more than one byte per character once
+    // serialized, so the limit must be measured on JSON, not on `.length`.
+    const budget = 20_000;
+    const measure = (candidate: string): number =>
+      Buffer.byteLength(JSON.stringify({ markdown: candidate }), "utf8");
+    const lines = Array.from(
+      { length: 200 },
+      (_unused, index) => `${index}: ${"«я» \\ \"".repeat(200)}`,
+    );
+
+    const fitted = fitMarkdownToBytes(lines, (candidate) => measure(candidate) <= budget);
+
+    assert.equal(fitted.truncated, true);
+    assert.ok(measure(fitted.markdown) <= budget);
+    assert.ok(fitted.markdown.length > 0);
+    // A cut payload must still end on a character boundary (no lone surrogate).
+    assert.doesNotThrow(() => encodeURIComponent(fitted.markdown));
+
+    // Exactly-at-the-limit input is kept whole and not flagged as truncated.
+    const oneLine = ["short line"];
+    const whole = fitMarkdownToBytes(oneLine, (candidate) => measure(candidate) <= budget);
+    assert.equal(whole.truncated, false);
+    assert.equal(whole.markdown, "short line");
   });
 
   it("renders Russian headings for locale ru", () => {

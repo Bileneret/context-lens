@@ -524,7 +524,10 @@ export type HandoffSummaryPayload = {
   conversationId: string | null;
   title: string;
   model: string | null;
-  /** Redacted Markdown handoff, capped at `MAX_HANDOFF_CHARS`. */
+  /**
+   * Redacted Markdown handoff. Trimmed on a line boundary so the **serialized**
+   * payload stays within `INLINE_HANDOFF_BYTES` (F-0.6.0.5).
+   */
   markdown: string;
   estimatedTokens: number;
   /** Number of secret patterns masked while building the summary. */
@@ -533,6 +536,10 @@ export type HandoffSummaryPayload = {
   artifactsIncluded: string[];
   filesCount: number;
   commandsCount: number;
+  /** `byteLength(JSON.stringify(payload))` — the real tool-result cost. */
+  totalBytes: number;
+  /** `true` when at least one line was dropped or cut to fit the limit. */
+  truncated: boolean;
   generatedAt: string;
 };
 

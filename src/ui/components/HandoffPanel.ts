@@ -130,10 +130,13 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
     className: "tally-handoff__badge tally-handoff__badge--redacted",
   });
   setHidden(redactedBadge, true);
+  // Shown only when the byte limit cut the summary (F-0.6.0.5).
+  const truncatedBadge = el("span", { className: "tally-handoff__badge" });
+  setHidden(truncatedBadge, true);
   const meta = el("span", { className: "tally-handoff__meta" });
   const badges = el("div", {
     className: "tally-handoff__badges",
-    children: [tokensBadge, zeroLlmBadge, redactedBadge, meta],
+    children: [tokensBadge, zeroLlmBadge, redactedBadge, truncatedBadge, meta],
   });
   setHidden(badges, true);
 
@@ -234,6 +237,13 @@ export function createHandoffPanel(callbacks: HandoffPanelCallbacks): HandoffPan
         : t(locale, "handoff.redactedBadge", { count: payload.redactionCount }),
     );
     setHidden(redactedBadge, payload === null || payload.redactionCount <= 0);
+    setText(
+      truncatedBadge,
+      payload === null
+        ? ""
+        : t(locale, "handoff.truncatedBadge", { bytes: formatTokens(payload.totalBytes) }),
+    );
+    setHidden(truncatedBadge, payload === null || payload.truncated !== true);
     setText(
       meta,
       payload === null

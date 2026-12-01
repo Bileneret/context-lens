@@ -20,8 +20,28 @@ import { SCHEMA_VERSION } from "../shared/types.ts";
 import { estimateTokensFromChars } from "./tokens.ts";
 import { MAX_ACTIVE_READ_BYTES, unwrapToolArgString } from "./transcript.ts";
 
-/** Hard upper bound for the generated Markdown, in characters. */
-export const MAX_HANDOFF_CHARS = 12_000;
+/**
+ * Hard upper bound for the generated Markdown, in characters.
+ *
+ * A guard against pathological inputs only: the real limit is byte-based
+ * ({@link INLINE_HANDOFF_BYTES}) and is enforced on the serialized payload.
+ */
+export const MAX_HANDOFF_CHARS = 500_000;
+
+/**
+ * Inline limit for the serialized payload (F-0.6.0.5): 1 MiB minus 8 KiB of
+ * JSON-RPC envelope reserved by the host.
+ */
+export const INLINE_HANDOFF_BYTES = 1_040_384;
+
+/** Absolute ceiling for one `CallToolResult` (1 MiB). */
+export const MAX_HANDOFF_BYTES = 1_048_576;
+
+/** Bytes reserved for the JSON-RPC envelope around `structuredContent`. */
+export const HANDOFF_ENVELOPE_BYTES = 8_192;
+
+/** Safety margin for the digits of `totalBytes` itself. */
+const FITS_MARGIN_BYTES = 128;
 
 /** Inputs of {@link buildHandoffSummary}. */
 export type HandoffInput = {
@@ -847,25 +867,44 @@ function joinLinesWithinCap(lines: readonly string[], cap: number): string {
 }
 
 /**
- * Final safety trim: cut at the last newline before the cap and drop a
- * partially written `[redacted]` marker so it is never split.
+ * Fits the section lines into a byte budget, trimming on a line boundary and
+ * falling back to a character cut for a single oversized line.
+ *
+ * `fits` is supplied by the caller and must measure the **serialized** payload
+ * (so JSON escaping of quotes, backslashes and Cyrillic is accounted for).
+ * Exported for the boundary tests.
  */
-function trimToCap(markdown: string, cap: number): string {
-  if (markdown.length <= cap) return markdown;
+export function fitMarkdownToBytes(
+  lines: readonly string[],
+  fits: (candidate: string) => boolean,
+): { markdown: string; truncated: boolean } {
+  const allLines = joinLinesWithinCap(lines, MAX_HANDOFF_CHARS);
+  if (fits(allLines)) return { markdown: allLines, truncated: false };
 
-  const slice = markdown.slice(0, cap);
-  const lastNewline = slice.lastIndexOf("\n");
-  let cut = lastNewline >= 0 ? slice.slice(0, lastNewline) : slice;
-
-  for (let length = REDACTED.length - 1; length > 0; length -= 1) {
-    const tail = cut.slice(-length);
-    if (REDACTED.startsWith(tail)) {
-      cut = cut.slice(0, -length);
-      break;
-    }
+  // Largest prefix of whole lines that fits. Drops trailing sections first.
+  let low = 0;
+  let high = Math.max(0, lines.length - 1);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(lines.slice(0, mid).join("\n"))) low = mid;
+    else high = mid - 1;
   }
 
-  return cut.trimEnd();
+  if (low > 0) {
+    return { markdown: lines.slice(0, low).join("\n"), truncated: true };
+  }
+
+  // Even the first line is too large: cut it by characters. `fits` accounts for
+  // JSON escaping of every candidate, so this is a byte cut in disguise.
+  const first = lines[0] ?? "";
+  let lo = 0;
+  let hi = first.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(first.slice(0, mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  return { markdown: first.slice(0, lo), truncated: true };
 }
 
 /** Strips host prompt wrapper tags from `USER_INPUT` text. */
@@ -1045,26 +1084,65 @@ export function buildHandoffSummary(input: HandoffInput): HandoffSummaryPayload 
   pushSection(copy.latestAssistant, latestAssistant.length > 0 ? [latestAssistant] : []);
   pushSection(copy.nextStep, [copy.nextStepText]);
 
-  const markdown = trimToCap(joinLinesWithinCap(lines, MAX_HANDOFF_CHARS), MAX_HANDOFF_CHARS);
+  const conversationIdValue =
+    typeof input.conversationId === "string" ? input.conversationId : null;
 
-  // The cap can drop trailing rows, so the counts describe what was emitted.
-  const countEmitted = (rows: readonly string[]): number =>
-    rows.reduce((total, row) => total + (markdown.includes(row) ? 1 : 0), 0);
-
-  return {
+  // Assembles the final payload; `totalBytes` is measured on this exact shape.
+  const assemble = (
+    candidate: string,
+    isTruncated: boolean,
+    totalBytes: number,
+  ): HandoffSummaryPayload => ({
     schemaVersion: SCHEMA_VERSION,
     mode,
-    conversationId: typeof input.conversationId === "string" ? input.conversationId : null,
+    conversationId: conversationIdValue,
     title,
     model,
-    markdown,
-    estimatedTokens: estimateTokensFromChars(markdown.length),
+    markdown: candidate,
+    estimatedTokens: estimateTokensFromChars(candidate.length),
     redactionCount: redaction.count,
     artifactsIncluded: artifacts
-      .filter((artifact) => markdown.includes(`- **${artifact.name}**`))
+      .filter((artifact) => candidate.includes(`- **${artifact.name}**`))
       .map((artifact) => artifact.name),
-    filesCount: countEmitted(fileLines),
-    commandsCount: countEmitted(commandLines),
+    filesCount: fileLines.reduce(
+      (total, row) => total + (candidate.includes(row) ? 1 : 0),
+      0,
+    ),
+    commandsCount: commandLines.reduce(
+      (total, row) => total + (candidate.includes(row) ? 1 : 0),
+      0,
+    ),
+    totalBytes,
+    truncated: isTruncated,
     generatedAt,
+  });
+
+  // Measured on the serialized payload: Cyrillic, quotes and backslashes all
+  // cost what the host will actually receive, not their character count.
+  const serializedBytes = (candidate: string, isTruncated: boolean): number =>
+    Buffer.byteLength(JSON.stringify(assemble(candidate, isTruncated, 0)), "utf8");
+
+  const fits = (candidate: string, isTruncated: boolean): boolean => {
+    const bytes = serializedBytes(candidate, isTruncated);
+    return (
+      bytes + FITS_MARGIN_BYTES <= INLINE_HANDOFF_BYTES &&
+      bytes + HANDOFF_ENVELOPE_BYTES + FITS_MARGIN_BYTES <= MAX_HANDOFF_BYTES
+    );
   };
+
+  // The character cap is a guard against pathological inputs; the byte limit
+  // is the contract. `fitMarkdownToBytes` reports whether anything was cut.
+  const fitted = fitMarkdownToBytes(lines, (candidate) => fits(candidate, true));
+  const markdown = fitted.markdown;
+  const truncated = fitted.truncated;
+
+  // `totalBytes` measures the payload with the field already present; one
+  // re-measure settles the digit count.
+  const firstPass = assemble(markdown, truncated, 0);
+  const measured = Buffer.byteLength(JSON.stringify(firstPass), "utf8");
+  const payload = assemble(markdown, truncated, measured);
+  const finalBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  if (finalBytes !== measured) payload.totalBytes = finalBytes;
+
+  return payload;
 }
