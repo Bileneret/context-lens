@@ -7,6 +7,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-01
+
+### Fixed
+
+- **Timeline failed on every chat.** The view sent the panel tab name
+  (`kind: "timeline"`) instead of the payload kind (`kind: "trace"`), so the host
+  rejected the call and the panel showed "could not read the timeline". The
+  tab→kind mapping is now a pure helper with a regression test; Autopsy was not
+  affected.
+- **Hygiene leaked internal identifiers.** Waste rows printed raw `evidence`
+  (`mapped_by_name:2`) and English finding labels (`Tool output`) in the Russian
+  UI. Finding labels and evidence are now localized through
+  `waste.finding.*` / `waste.evidence.*`; unknown evidence falls back to a
+  generic label instead of a machine key.
+
 ## [0.6.0] - 2026-12-01
 
 **Corpus history, on-demand diagnostics and a byte-bounded handoff.**
