@@ -54,6 +54,24 @@ function realOrSelf(candidate: string): string {
   }
 }
 
+/**
+ * Resolves a path whose tail may not exist yet.
+ *
+ * Windows runners use both short 8.3 names and long names for the same
+ * directory. Resolving only an existing root would mix the two forms and make
+ * a child look outside its parent. Walking to the nearest existing ancestor
+ * keeps both sides in the same form while still expanding symlinks/junctions.
+ */
+function realOrSelfDeep(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  const real = realOrSelf(resolved);
+  if (real !== resolved) return real;
+
+  const parent = path.dirname(resolved);
+  if (parent === resolved) return resolved;
+  return path.join(realOrSelfDeep(parent), path.basename(resolved));
+}
+
 /** `true` when `candidate` is the root itself or lives below it. */
 export function isInsideRoot(candidate: string, root: string): boolean {
   const relative = path.relative(root, candidate);
@@ -68,14 +86,12 @@ export function isInsideRoot(candidate: string, root: string): boolean {
  *
  * Use it before writing or deleting inside a directory that may itself be a
  * link: a lexical check would accept `data/handoff` even when it points
- * outside `data`. Both sides are resolved with {@link realOrSelf}, so a path
- * that does not exist yet (a new bundle file) falls back to its lexical form,
- * which is safe once its parent directory has been checked.
+ * outside `data`. A path that does not exist yet is resolved through its
+ * nearest existing ancestor, so a new bundle file and its root stay comparable
+ * even when the filesystem reports short and long Windows names.
  */
 export function isInsideRootReal(candidate: string, root: string): boolean {
-  const resolvedCandidate = path.resolve(candidate);
-  const resolvedRoot = path.resolve(root);
-  return isInsideRoot(realOrSelf(resolvedCandidate), realOrSelf(resolvedRoot));
+  return isInsideRoot(realOrSelfDeep(candidate), realOrSelfDeep(root));
 }
 
 /**

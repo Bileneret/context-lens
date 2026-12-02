@@ -3,7 +3,7 @@
   "name": "context-tally",
   "displayName": "Context Tally",
   "description": "Local context window breakdown and cache hit rate monitor for AI coding sessions.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "license": "MIT",
   "logo": "assets/logo.svg"
 }

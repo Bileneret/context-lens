@@ -7,6 +7,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-03
+
+### Fixed
+
+- **Windows CI rejected a not-yet-created handoff directory.**
+  `isInsideRootReal` resolved only paths that already existed; on Windows runners
+  the short 8.3 temp path and the long real path for the same directory were
+  mixed, so `dataDir/handoff` looked external. The check now resolves through the
+  nearest existing ancestor while still expanding symlinks and junctions.
+
 ## [0.7.0] - 2026-12-03
 
 **Efficiency advisor, group handoff bundles and an explicit quota boundary.**
