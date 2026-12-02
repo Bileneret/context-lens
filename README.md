@@ -347,12 +347,21 @@ Context Tally reads only what is already stored on your machine, in read-only mo
   estimate tool/skill weight).
 
 It makes **zero network calls**, has **no telemetry**, never touches OAuth tokens or
-cookies, and never switches accounts. The only local writes are `settings.json` (and a
-best-effort `settings.json.bak` when salvaging a corrupt settings file) and
-`corpus-index.json` inside `${PLUGIN_DATA}` — the latter only when the **Corpus** panel
-is opened, and it holds counts, model names and token-group numbers, never message
-text. A short-lived `.index-probe` file is written and removed to test that
-`${PLUGIN_DATA}` is writable.
+cookies, and never switches accounts. Local writes are limited to `settings.json` (plus a
+best-effort `settings.json.bak` when salvaging a corrupt settings file) and files inside
+`${PLUGIN_DATA}`:
+
+- `corpus-index.json` — written only when the **Corpus** panel is opened; it holds
+  counts, model names and token-group numbers, never message text;
+- `handoff/*.json` — oversized handoff bundles, written on demand. These files **do
+  contain edited message text**: the redacted per-member summary and transcript.
+  Secret-like patterns (`SECRET_PATTERNS`) are masked before the write, only the five
+  newest bundles are kept (older ones are rotated out), and the widget never reads the
+  files back — the strict `default-src 'none'` CSP forbids it, so the panel only shows
+  and copies the path;
+- a short-lived `.index-probe`, created and removed to test that `${PLUGIN_DATA}` is
+  writable.
+
 Media URI reads are strictly scoped to the conversation/`brain` root (blocking UNC paths
 and symlink escapes). Secret-like patterns (`SECRET_PATTERNS`) are redacted before any
 text leaves the server process. The widget iframe receives counts, shares and redacted

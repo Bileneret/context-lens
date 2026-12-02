@@ -64,6 +64,21 @@ export function isInsideRoot(candidate: string, root: string): boolean {
 }
 
 /**
+ * Like {@link isInsideRoot}, but resolves symlinks/junctions first.
+ *
+ * Use it before writing or deleting inside a directory that may itself be a
+ * link: a lexical check would accept `data/handoff` even when it points
+ * outside `data`. Both sides are resolved with {@link realOrSelf}, so a path
+ * that does not exist yet (a new bundle file) falls back to its lexical form,
+ * which is safe once its parent directory has been checked.
+ */
+export function isInsideRootReal(candidate: string, root: string): boolean {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedRoot = path.resolve(root);
+  return isInsideRoot(realOrSelf(resolvedCandidate), realOrSelf(resolvedRoot));
+}
+
+/**
  * Classifies a path against the known roots.
  *
  * Returns `"external"` for anything that is not an absolute path, is a UNC

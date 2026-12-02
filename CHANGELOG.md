@@ -7,6 +7,63 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-03
+
+**Efficiency advisor, group handoff bundles and an explicit quota boundary.**
+
+### Added
+
+- **Efficiency advisor (`kind:"efficiency"`, app-only).** A new lazy diagnostic
+  answers "is this session efficient?" without prices or quotas. It reports tokens per
+  planner step (`(input + cacheRead) / plannerSteps`, output excluded), session cache
+  share (`cacheRead / (input + cacheRead)`, not the per-step window) and TPS coverage
+  (`n / total` valid pairs, with `0` kept as a valid value and the median exposed
+  separately as `tpsP50`). Confidence is `exact` only for a complete `exact_db`
+  session, otherwise `inferred`; a metric without usable input is `unavailable`, never
+  zero. The verdict is `more_efficient`, the single breached goal's code, `mixed` or
+  `insufficient_data`; TPS is withheld when the schema changed. The panel is
+  localized EN/RU.
+- **Efficiency goals.** `settings.json` accepts `efficiencyGoals` with
+  `tokensPerStepMax` (1..10 000 000 whole tokens), `cacheShareMin` (0..1) and
+  `tpsCoverageMin` (0..1). Every goal defaults to `null`; `null` clears a goal, a
+  partial patch keeps omitted fields, and an invalid or out-of-range value is ignored
+  instead of failing the whole save. With no goals set the advisor falls back to
+  50 000 tokens/step, 30% cache share and 20% TPS coverage.
+- **Group handoff bundle (`scope:"group"`).** The handoff tool can bundle the active
+  conversation and its direct children (up to 25, with `childrenTotal` before the cap)
+  instead of one chat. Each member carries a bounded `summary` (≤ 12 000 chars) and,
+  unless `structural` mode or `includeTranscript:false` is used, a role-tagged
+  `transcript` (≤ 48 000 chars from the `USER_INPUT` / `PLANNER_RESPONSE` tail); raw
+  JSONL never leaves the module. A valid `memberId` narrows the bundle to one member,
+  while an unsafe or foreign id returns an error and no data. Oversized bundles are
+  written as redacted JSON to `${PLUGIN_DATA}/handoff/<bundleId>.json` (atomic write,
+  newest five kept) and the response carries only the path; if storage fails the
+  response degrades to a trimmed inline bundle.
+- **What-If manual baseline.** The panel can simulate against a user-entered baseline
+  instead of the measured prompt: a checkbox enables a whole-token field, an enabled
+  empty field falls back to the measured value, and invalid input leaves the projection
+  unavailable with a hint. The form lives outside the re-rendered body so typing keeps
+  focus and caret position, and Reset now also clears an active manual baseline.
+- **Background chat id after handoff.** After "start new chat", the panel reads
+  `conversationId` from the `_meta` of the `ui/message` result and shows it on a
+  persistent "Background chat: {id}" line. The id is trimmed and rejected if empty,
+  over-long or carrying control characters; it is cleared at the next handoff, and the
+  copy stays neutral because a background chat is not the foreground conversation.
+
+### Fixed
+
+- **Settings payload dropped `cacheIndex`.** The UI settings snapshot used a
+  duplicate `copySettings` that omitted `cacheIndex`; it now imports the storage
+  helper, so the saved corpus-index mode reaches the view again (v0.6.1 regression).
+
+### Not included
+
+- **Quota boundary.** **Quotas are not part of core.** No quota snapshot, runway,
+  price or money field is added: the diagnostics kind list stays at the 12 pre-quota
+  kinds (the 11 pre-advisor kinds plus `efficiency`), `src/server` never reads a quota
+  file and imports neither `http`, `https`, `net` nor `fetch`, and no serialized payload
+  carries a money key or a `$<number>` string. A regression suite enforces all of this.
+
 ## [0.6.1] - 2026-12-01
 
 ### Fixed

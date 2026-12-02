@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { registerAppResource, registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
+import { DIAGNOSTICS_KINDS } from "../shared/diagnostics.ts";
 import {
   APP_RESOURCE_MIME_TYPE,
   APP_RESOURCE_URI,
@@ -38,6 +39,7 @@ import {
   buildCategoryDrilldown,
   buildCompactionAutopsy,
   buildDiagnosticInfo,
+  buildModelEfficiency,
   buildSkillTax,
   buildTaxonomy,
   buildTrace,
@@ -50,6 +52,7 @@ import {
   resolveActiveConversation,
   type ConversationEntry,
 } from "./discovery.ts";
+import { buildHandoffBundle } from "./handoff-bundle.ts";
 import { buildHandoffSummary } from "./handoff.ts";
 import { diagnosticEnvNames, logEvent } from "./log.ts";
 import {
@@ -331,6 +334,7 @@ async function buildSnapshot(conversationId?: string | null): Promise<ContextTal
   const subagents = await buildSubagentTree({
     activeId: conversation?.id ?? null,
     summaries: summaries.status === "ok" ? summaries.rows : [],
+    summariesStatus: summaries.status,
     paths,
     readChildTokens: dbStatus === "ok",
     dbOptions,
@@ -542,6 +546,9 @@ registerAppTool(
       conversationId: z.string().optional(),
       mode: z.enum(["standard", "structural"]).optional(),
       locale: z.enum(["en", "ru"]).optional(),
+      scope: z.enum(["conversation", "group"]).optional(),
+      includeTranscript: z.boolean().optional(),
+      memberId: z.string().optional(),
     },
     _meta: {
       ui: {
@@ -550,9 +557,61 @@ registerAppTool(
       },
     },
   },
-  async ({ conversationId, mode, locale }) => {
+  async ({ conversationId, mode, locale, scope, includeTranscript, memberId }) => {
     const inputs = await loadSnapshotInputs(conversationId);
     const payload = snapshotFromInputs(inputs);
+
+    // The group bundle is classified before the single-conversation handoff;
+    // `scope:"conversation"` (the default) ignores `memberId` entirely.
+    if (scope === "group") {
+      const summaries = await readConversationSummaries(
+        conversationSummariesPath(paths.antigravityDir),
+        dbOptions,
+      );
+      const result = buildHandoffBundle({
+        conversation: inputs.conversation,
+        analysis: {
+          model: inputs.analysis.model,
+          compactionCount: inputs.analysis.compactionCount,
+          detectedWorkspaceDir: inputs.analysis.detectedWorkspaceDir,
+        },
+        db: inputs.db,
+        summaries: summaries.status === "ok" ? summaries.rows : [],
+        summariesStatus: summaries.status,
+        paths,
+        dataDir,
+        mode: mode ?? "standard",
+        includeTranscript,
+        locale: locale ?? inputs.settings.language,
+        memberId,
+        generatedAt: payload.generatedAt,
+        totalPromptTokens: payload.totalPromptTokens,
+        effectiveLimitTokens: payload.effectiveLimitTokens,
+      });
+
+      if (!result.ok) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: "Context Tally handoff: memberId is not part of this conversation group",
+            },
+          ],
+        };
+      }
+
+      const bundle = result.payload;
+      const text =
+        bundle.inline === false
+          ? `Context Tally handoff bundle stored: ${bundle.storedPath ?? "unavailable"}`
+          : `Context Tally handoff bundle (${bundle.members.length} members): ~${bundle.estimatedTokens} tokens`;
+      return {
+        content: [{ type: "text" as const, text }],
+        structuredContent: bundle,
+      };
+    }
+
     const handoff = buildHandoffSummary({
       conversationId: inputs.conversation?.id ?? null,
       title: inputs.conversation?.title ?? "Untitled conversation",
@@ -588,22 +647,10 @@ registerAppTool(
   {
     title: "Context Tally Diagnostics",
     description:
-      "Return lazy data for the selected conversation: category drill-down, prompt-cache drops, the What-If savings catalog, or an anonymized environment dump.",
+      "Return lazy data for the selected conversation: category drill-down, prompt-cache drops, the What-If savings catalog, an efficiency verdict, or an anonymized environment dump.",
     inputSchema: {
       conversationId: z.string().optional(),
-      kind: z.enum([
-        "category",
-        "cache",
-        "what_if",
-        "env",
-        "trace",
-        "autopsy",
-        "cache_dynamics",
-        "waste",
-        "unused",
-        "skill_tax",
-        "taxonomy",
-      ]),
+      kind: z.enum(DIAGNOSTICS_KINDS),
       categoryId: z.enum(CATEGORY_IDS).optional(),
     },
     // App-only: no entrypoints key, so the model never sees this tool and it
@@ -739,6 +786,33 @@ registerAppTool(
       );
     }
 
+    if (kind === "efficiency") {
+      // TPS lives on ordinal generation ↔ step pairs, which only the full-row
+      // read keeps; `loadSnapshotInputs` reads just the latest row, so without
+      // this call `LatencyStats` would always be null. A changed schema
+      // withholds TPS instead of guessing.
+      const rows =
+        inputs.conversation === null
+          ? null
+          : await readConversationRows(
+              conversationDbPath(paths, inputs.conversation.id),
+              dbOptions,
+            );
+      const snapshot = snapshotFromInputs(inputs);
+      const efficiency = buildModelEfficiency({
+        rows: rows?.status === "ok" ? rows.rows : null,
+        schemaChanged: isSchemaChanged(inputs.db?.schema),
+        analysis: inputs.analysis,
+        dataMode: snapshot.dataMode ?? "transcript_fallback",
+        goals: inputs.settings.efficiencyGoals ?? null,
+        conversationId: inputs.conversation?.id ?? null,
+      });
+      return diagnosticsResult(
+        `Context Tally diagnostics: efficiency (${efficiency.advisor.code})`,
+        efficiency,
+      );
+    }
+
     if (kind === "env") {
       const payload = snapshotFromInputs(inputs);
       const dbInfo = await inspectConversationDb(
@@ -869,6 +943,18 @@ registerAppTool(
       eagerMcpServers: z.array(z.string()).optional(),
       pinnedConversationId: z.string().nullable().optional(),
       cacheIndex: z.enum(["auto", "off"]).optional(),
+      /**
+       * Efficiency thresholds. Zod accepts any finite number or `null`; the
+       * ranges (`1..1e7`, `0..1`) are enforced by `storage.ts`, which ignores
+       * invalid values instead of failing the whole save.
+       */
+      efficiencyGoals: z
+        .object({
+          tokensPerStepMax: z.number().nullable().optional(),
+          cacheShareMin: z.number().nullable().optional(),
+          tpsCoverageMin: z.number().nullable().optional(),
+        })
+        .optional(),
       alerts: z
         .object({
           enabled: z.boolean().optional(),
@@ -902,6 +988,7 @@ registerAppTool(
       pinnedConversationId: args.pinnedConversationId,
       alerts: args.alerts,
       cacheIndex: args.cacheIndex,
+      efficiencyGoals: args.efficiencyGoals,
     };
 
     const after = saveSettings(dataDir, patch);

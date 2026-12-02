@@ -37,6 +37,7 @@ import type {
 import {
   CATEGORY_IDS,
   DEFAULT_ALERT_SETTINGS,
+  DEFAULT_EFFICIENCY_GOALS,
   SCHEMA_VERSION,
 } from "../shared/types.ts";
 import type { ConfigScanResult } from "./config_reader.ts";
@@ -52,6 +53,7 @@ import type { ConversationEntry } from "./discovery.ts";
 import { buildLatencyMetrics } from "./latency.ts";
 import { resolveDualCapLimits } from "./models.ts";
 import { isSchemaChanged } from "./schema.ts";
+import { copySettings } from "./storage.ts";
 import { mapExactGroups } from "./taxonomy.ts";
 import type { SummaryRow } from "./summaries.ts";
 import type { TranscriptAnalysis } from "./transcript.ts";
@@ -135,6 +137,7 @@ function sortedLimitKey(record: Record<string, number>): string {
 
 function settingsKey(settings: TallySettings): string {
   const alerts = settings.alerts ?? DEFAULT_ALERT_SETTINGS;
+  const goals = settings.efficiencyGoals ?? DEFAULT_EFFICIENCY_GOALS;
   return [
     settings.language,
     settings.surfaces.auxPane ? "1" : "0",
@@ -152,6 +155,11 @@ function settingsKey(settings: TallySettings): string {
       alerts.brokenCacheHitPercent,
     ].join(":"),
     settings.cacheIndex ?? "auto",
+    [
+      goals.tokensPerStepMax ?? "-",
+      goals.cacheShareMin ?? "-",
+      goals.tpsCoverageMin ?? "-",
+    ].join(":"),
   ].join("|");
 }
 
@@ -613,18 +621,6 @@ function buildConversationList(
   }
 
   return summaries.slice(0, 15);
-}
-
-function copySettings(settings: TallySettings): TallySettings {
-  return {
-    language: settings.language,
-    surfaces: { ...settings.surfaces },
-    windowLimitOverrides: { ...settings.windowLimitOverrides },
-    modelWindowOverrides: { ...settings.modelWindowOverrides },
-    eagerMcpServers: [...settings.eagerMcpServers],
-    pinnedConversationId: settings.pinnedConversationId,
-    alerts: { ...(settings.alerts ?? DEFAULT_ALERT_SETTINGS) },
-  };
 }
 
 function dbUsageTotal(db: DbConversationSnapshot | null): number | null {

@@ -104,3 +104,15 @@ export {
   type TaxonomyInput,
   type ExactGroupMapping,
 } from "./taxonomy.ts";
+
+export {
+  buildModelEfficiency,
+  evaluateGoals,
+  advisorFor,
+  HEURISTIC_TOKENS_PER_STEP_MAX,
+  HEURISTIC_CACHE_SHARE_MIN,
+  HEURISTIC_TPS_COVERAGE_MIN,
+  GOAL_EPSILON,
+  type EfficiencyRows,
+  type ModelEfficiencyInput,
+} from "./efficiency.ts";

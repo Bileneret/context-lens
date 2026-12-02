@@ -46,6 +46,8 @@ export type ControlsBarView = {
   hygieneOpen?: boolean;
   /** The Taxonomy panel is currently open. */
   taxonomyOpen?: boolean;
+  /** The Efficiency panel is currently open. */
+  efficiencyOpen?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -69,6 +71,8 @@ export type ControlsBarOptions = {
   onToggleHygiene?: () => void;
   /** Toggles the eight-row taxonomy view. */
   onToggleTaxonomy?: () => void;
+  /** Toggles the model-efficiency advisor panel. */
+  onToggleEfficiency?: () => void;
 };
 
 export type ControlsBar = {
@@ -89,6 +93,43 @@ export function readPositiveInteger(value: string): number | null {
   const parsed = Number.parseInt(trimmed, 10);
   const safe = Number.isFinite(parsed) && parsed > 0 && parsed <= Number.MAX_SAFE_INTEGER;
   return safe ? parsed : null;
+}
+
+/** Upper bound of `tokensPerStepMax`, matching `storage.ts`. */
+const GOAL_TOKENS_MAX = 10_000_000;
+
+/**
+ * Parses a percent goal field.
+ *
+ * Returns `null` for an empty field (the goal is cleared), `undefined` for an
+ * unusable value, and the persisted ratio (`0..1`) otherwise.
+ */
+export function readGoalPercent(value: string): number | null | undefined {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) return undefined;
+  return parsed / 100;
+}
+
+/**
+ * Parses a tokens-per-step goal field.
+ *
+ * Returns `null` for an empty field (the goal is cleared), `undefined` for an
+ * unusable value, and the token count otherwise.
+ */
+export function readGoalTokens(value: string): number | null | undefined {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  const parsed = readPositiveInteger(trimmed);
+  if (parsed === null || parsed > GOAL_TOKENS_MAX) return undefined;
+  return parsed;
+}
+
+/** Formats a persisted ratio as a percent input value (`0.3` → `30`). */
+function formatGoalPercent(value: number): string {
+  return String(Math.round(value * 10_000) / 100);
 }
 
 /** Splits the comma-separated Eager server field into trimmed names. */
@@ -171,6 +212,9 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const taxonomyButton = createButton("", "tally-button--ghost");
   taxonomyButton.addEventListener("click", () => options.onToggleTaxonomy?.());
 
+  const efficiencyButton = createButton("", "tally-button--ghost");
+  efficiencyButton.addEventListener("click", () => options.onToggleEfficiency?.());
+
   const notice = el("p", {
     className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
@@ -209,6 +253,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       timelineButton,
       hygieneButton,
       taxonomyButton,
+      efficiencyButton,
     ],
   });
 
@@ -480,6 +525,109 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     ],
   });
 
+  /* Efficiency goals ------------------------------------------------------ */
+
+  type GoalField = {
+    group: HTMLElement;
+    input: HTMLInputElement;
+    apply: HTMLButtonElement;
+    clear: HTMLButtonElement;
+    error: HTMLElement;
+    label: HTMLElement;
+  };
+
+  function createGoalField(options: {
+    percent: boolean;
+    onValue: (value: number | null) => void;
+  }): GoalField {
+    const input = el("input", {
+      className: "tally-input",
+      attrs: {
+        type: "number",
+        min: options.percent ? "0" : "1",
+        max: options.percent ? "100" : String(GOAL_TOKENS_MAX),
+        step: options.percent ? "0.1" : "1000",
+        inputmode: options.percent ? "decimal" : "numeric",
+      },
+    });
+    const apply = createButton("");
+    const clear = createButton("", "tally-button--ghost");
+    const error = el("p", { className: "tally-settings__error" });
+    setHidden(error, true);
+    const label = el("span", { className: "tally-settings__alert-label" });
+
+    apply.addEventListener("click", () => {
+      const value = options.percent
+        ? readGoalPercent(input.value)
+        : readGoalTokens(input.value);
+      if (value === undefined) {
+        setHidden(error, false);
+        input.setAttribute("aria-invalid", "true");
+        return;
+      }
+      setHidden(error, true);
+      input.removeAttribute("aria-invalid");
+      options.onValue(value);
+    });
+
+    clear.addEventListener("click", () => {
+      input.value = "";
+      setHidden(error, true);
+      input.removeAttribute("aria-invalid");
+      options.onValue(null);
+    });
+
+    return {
+      group: el("div", {
+        className: "tally-settings__alert-field",
+        children: [
+          el("label", {
+            className: "tally-settings__alert-field",
+            children: [label, input],
+          }),
+          el("div", { className: "tally-settings__inline", children: [apply, clear] }),
+          error,
+        ],
+      }),
+      input,
+      apply,
+      clear,
+      error,
+      label,
+    };
+  }
+
+  const tokensGoal = createGoalField({
+    percent: false,
+    onValue: (value) =>
+      options.onSaveSettings({ efficiencyGoals: { tokensPerStepMax: value } }),
+  });
+  const cacheShareGoal = createGoalField({
+    percent: true,
+    onValue: (value) =>
+      options.onSaveSettings({ efficiencyGoals: { cacheShareMin: value } }),
+  });
+  const tpsCoverageGoal = createGoalField({
+    percent: true,
+    onValue: (value) =>
+      options.onSaveSettings({ efficiencyGoals: { tpsCoverageMin: value } }),
+  });
+  const goalFields = [tokensGoal, cacheShareGoal, tpsCoverageGoal];
+
+  const goalsLegend = el("legend", { className: "tally-settings__legend" });
+  const goalsHint = el("p", { className: "tally-settings__hint" });
+  const goalsGroup = el("fieldset", {
+    className: "tally-settings__group",
+    children: [
+      goalsLegend,
+      el("div", {
+        className: "tally-settings__alerts-grid",
+        children: goalFields.map((field) => field.group),
+      }),
+      goalsHint,
+    ],
+  });
+
   /* Corpus index ---------------------------------------------------------- */
 
   // `auto` is the checked state; unchecking persists `off`, which keeps the
@@ -519,6 +667,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
           modelLimit.group,
           eagerGroup,
           alertsGroup,
+          goalsGroup,
           cacheIndexGroup,
         ],
       }),
@@ -697,6 +846,14 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     taxonomyButton.setAttribute("aria-expanded", taxonomyOpen ? "true" : "false");
     setHidden(taxonomyButton, !view.canRefresh);
 
+    // Efficiency describes one conversation and needs the full DB row read.
+    const efficiencyOpen = Boolean(view.efficiencyOpen);
+    setText(efficiencyButton, t(locale, "controls.efficiency"));
+    setPressed(efficiencyButton, efficiencyOpen);
+    efficiencyButton.setAttribute("aria-expanded", efficiencyOpen ? "true" : "false");
+    efficiencyButton.disabled = payload.conversation === null;
+    setHidden(efficiencyButton, !view.canRefresh);
+
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));
     setPressed(languageEn, locale === "en");
@@ -777,6 +934,35 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     // stay live so alerts can be switched back on.
     for (const field of alertsFields) field.input.disabled = !alerts.enabled;
     alertsApply.disabled = !alerts.enabled;
+
+    // Efficiency goals are stored as `null` ("unset") or a threshold; the two
+    // ratio goals are edited in percent and converted to `0..1` on save.
+    const goals = payload.settings.efficiencyGoals;
+    setText(goalsLegend, t(locale, "controls.goalsTitle"));
+    setText(goalsHint, t(locale, "controls.goalsHint"));
+    setText(tokensGoal.label, t(locale, "efficiency.goal.tokens_per_step_max"));
+    setText(cacheShareGoal.label, t(locale, "efficiency.goal.cache_share_min"));
+    setText(tpsCoverageGoal.label, t(locale, "efficiency.goal.tps_coverage_min"));
+    for (const field of goalFields) {
+      setText(field.apply, t(locale, "controls.apply"));
+      setText(field.clear, t(locale, "controls.clear"));
+      setText(field.error, t(locale, "controls.goalInvalid"));
+    }
+    const tokensPerStepMax = goals?.tokensPerStepMax ?? null;
+    setValueWhenIdle(
+      tokensGoal.input,
+      tokensPerStepMax === null ? "" : String(tokensPerStepMax),
+    );
+    const cacheShareMin = goals?.cacheShareMin ?? null;
+    setValueWhenIdle(
+      cacheShareGoal.input,
+      cacheShareMin === null ? "" : formatGoalPercent(cacheShareMin),
+    );
+    const tpsCoverageMin = goals?.tpsCoverageMin ?? null;
+    setValueWhenIdle(
+      tpsCoverageGoal.input,
+      tpsCoverageMin === null ? "" : formatGoalPercent(tpsCoverageMin),
+    );
 
     setText(cacheIndexLegend, t(locale, "controls.cacheIndex"));
     setText(cacheIndexText, t(locale, "controls.cacheIndex"));

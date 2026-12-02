@@ -257,7 +257,7 @@ function clean(tally: RedactionTally, value: string): string {
 /* -------------------------------------------------------------------------- */
 
 /** Reads at most `length` bytes from `start`; `null` on any failure. */
-function readBytes(filePath: string, start: number, length: number): Buffer | null {
+export function readBytes(filePath: string, start: number, length: number): Buffer | null {
   if (!Number.isFinite(start) || !Number.isFinite(length) || start < 0 || length <= 0) {
     return null;
   }
@@ -289,27 +289,36 @@ function readBytes(filePath: string, start: number, length: number): Buffer | nu
   }
 }
 
+/** Result of a bounded transcript read. */
+export type TranscriptTail = {
+  /** Complete lines, newest tail when the file exceeded the read cap. */
+  lines: string[];
+  /** `true` when the head of the file was dropped to fit the read cap. */
+  tailTrimmed: boolean;
+};
+
 /**
  * Complete lines of `transcript.jsonl`: the whole file when small, a bounded
  * tail otherwise. A tailed window that starts mid-line drops that partial
  * line. Only lines ending in `\n` are returned, except for a small file that
- * is one record without a trailing newline.
+ * is one record without a trailing newline. `tailTrimmed` tells the caller
+ * that the beginning of the file was never read.
  */
-function readTranscriptLines(filePath: string): string[] {
+export function readTranscriptTail(filePath: string): TranscriptTail {
   let size: number;
   try {
     const stats = statSync(filePath);
-    if (!stats.isFile()) return [];
+    if (!stats.isFile()) return { lines: [], tailTrimmed: false };
     size = stats.size;
   } catch {
-    return [];
+    return { lines: [], tailTrimmed: false };
   }
-  if (size <= 0) return [];
+  if (size <= 0) return { lines: [], tailTrimmed: false };
 
   const large = size > MAX_ACTIVE_READ_BYTES;
   const start = large ? size - MAX_ACTIVE_READ_BYTES : 0;
   let buffer = readBytes(filePath, start, size - start);
-  if (buffer === null) return [];
+  if (buffer === null) return { lines: [], tailTrimmed: false };
 
   if (large) {
     const previous = readBytes(filePath, start - 1, 1);
@@ -317,17 +326,27 @@ function readTranscriptLines(filePath: string): string[] {
       previous !== null && previous.length === 1 && previous[0] === 0x0a;
     if (!startsAtLineBoundary) {
       const firstNewline = buffer.indexOf(0x0a);
-      if (firstNewline < 0) return [];
+      if (firstNewline < 0) return { lines: [], tailTrimmed: true };
       buffer = buffer.subarray(firstNewline + 1);
     }
   }
 
   const lastNewline = buffer.lastIndexOf(0x0a);
-  if (lastNewline < 0) return large ? [] : [buffer.toString("utf8")];
+  if (lastNewline < 0) {
+    return {
+      lines: large ? [] : [buffer.toString("utf8")],
+      tailTrimmed: large,
+    };
+  }
 
   const lines = buffer.subarray(0, lastNewline + 1).toString("utf8").split("\n");
   lines.pop(); // The trailing "" after the final newline.
-  return lines;
+  return { lines, tailTrimmed: large };
+}
+
+/** {@link readTranscriptTail} without the trim flag. */
+function readTranscriptLines(filePath: string): string[] {
+  return readTranscriptTail(filePath).lines;
 }
 
 /** Reads at most `maxBytes` from the head of a file; `null` when unreadable. */
@@ -908,7 +927,7 @@ export function fitMarkdownToBytes(
 }
 
 /** Strips host prompt wrapper tags from `USER_INPUT` text. */
-function stripUserWrappers(value: string): string {
+export function stripUserWrappers(value: string): string {
   return value
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/gi, " ")
     .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?(?:<\/USER_SETTINGS_CHANGE>|$)/gi, " ")

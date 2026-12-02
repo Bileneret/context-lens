@@ -10,18 +10,32 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseEagerServers, readPositiveInteger } from "../src/ui/components/ControlsBar.ts";
+import {
+  parseEagerServers,
+  readGoalPercent,
+  readGoalTokens,
+  readPositiveInteger,
+} from "../src/ui/components/ControlsBar.ts";
+import { advisorBadgeClass } from "../src/ui/components/EfficiencyPanel.ts";
 import { sliceWidthPercent } from "../src/ui/components/StackedBar.ts";
+import { parseBaselineInput } from "../src/ui/components/WhatIfPanel.ts";
 import {
   accuracyBadge,
   allocateGridCells,
+  backgroundConversationId,
   buildAiHandoffPrompt,
+  buildHandoffToolArgs,
   classifyToolResult,
   computeSparklinePoints,
   computeWhatIfSavings,
   createEmptyWhatIfSimState,
   DASH,
+  efficiencyAdvisorText,
+  efficiencyDirectionText,
+  efficiencyGoalText,
+  efficiencyStatusText,
   EN_MESSAGES,
+  extractBackgroundConversationId,
   formatContextSummaryText,
   formatDeltaTokens,
   formatPercent,
@@ -32,6 +46,7 @@ import {
   isInlineSurface,
   messagesFor,
   remainingBeforeCompaction,
+  resolveHandoffView,
   RU_MESSAGES,
   scaleLimit,
   sparklineThresholdY,
@@ -705,6 +720,28 @@ describe("settings inputs", () => {
     assert.deepEqual(parseEagerServers("   "), []);
     assert.deepEqual(parseEagerServers("alpha"), ["alpha"]);
   });
+
+  it("converts percent goals to ratios and clears an empty field", () => {
+    assert.equal(readGoalPercent("30"), 0.3);
+    assert.equal(readGoalPercent(" 12.5 "), 0.125);
+    assert.equal(readGoalPercent("0"), 0);
+    assert.equal(readGoalPercent("100"), 1);
+    assert.equal(readGoalPercent(""), null);
+    assert.equal(readGoalPercent("   "), null);
+    for (const invalid of ["101", "-1", "abc", "1e2", "12,5"]) {
+      assert.equal(readGoalPercent(invalid), undefined, `accepted ${invalid}`);
+    }
+  });
+
+  it("parses tokens-per-step goals inside the storage range", () => {
+    assert.equal(readGoalTokens("50000"), 50_000);
+    assert.equal(readGoalTokens("1"), 1);
+    assert.equal(readGoalTokens("10000000"), 10_000_000);
+    assert.equal(readGoalTokens(""), null);
+    for (const invalid of ["0", "-1", "10000001", "12.5", "abc", "1e6"]) {
+      assert.equal(readGoalTokens(invalid), undefined, `accepted ${invalid}`);
+    }
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -1148,6 +1185,11 @@ describe("computeWhatIfSavings", () => {
       mcpModeOverrides: overrides.mcpModeOverrides ?? empty.mcpModeOverrides,
       disabledSkills: overrides.disabledSkills ?? empty.disabledSkills,
       disabledMetaFiles: overrides.disabledMetaFiles ?? empty.disabledMetaFiles,
+      baselineSource: overrides.baselineSource ?? empty.baselineSource,
+      manualBaselineTokens:
+        overrides.manualBaselineTokens === undefined
+          ? empty.manualBaselineTokens
+          : overrides.manualBaselineTokens,
     };
   }
 
@@ -1363,6 +1405,249 @@ describe("computeWhatIfSavings", () => {
     assert.equal(projected, 89_500);
     assert.equal(result.projectedFraction, (projected ?? 0) / 200_000);
   });
+
+  /* v0.7.0 F-0.7.0.6: user-supplied baseline ------------------------------- */
+
+  it("starts in the measured mode with no manual value", () => {
+    const empty = createEmptyWhatIfSimState();
+    assert.equal(empty.baselineSource, "measured");
+    assert.equal(empty.manualBaselineTokens, null);
+
+    // Reset is exactly `createEmptyWhatIfSimState`: it returns to measured.
+    const result = computeWhatIfSavings(makeCatalog(), empty);
+    assert.equal(result.projectedPromptTokens, 100_000);
+  });
+
+  it("replaces the measured baseline only when baselineSource is manual", () => {
+    const manual = computeWhatIfSavings(
+      makeCatalog(),
+      simState({ baselineSource: "manual", manualBaselineTokens: 50_000 }),
+    );
+    assert.equal(manual.projectedPromptTokens, 50_000);
+    assert.equal(manual.projectedFraction, 50_000 / 200_000);
+    assert.equal(manual.savedTokens, 0);
+    assert.equal(manual.activeChangesCount, 0);
+
+    // Savings are subtracted from the manual base, not from the catalog one.
+    const withToggle = computeWhatIfSavings(
+      makeCatalog(),
+      simState({
+        baselineSource: "manual",
+        manualBaselineTokens: 50_000,
+        disabledMcpServers: new Set(["srv-b"]),
+      }),
+    );
+    assert.equal(withToggle.projectedPromptTokens, 42_000);
+
+    // A manual value without the manual source is inert.
+    const measured = computeWhatIfSavings(
+      makeCatalog(),
+      simState({ manualBaselineTokens: 1 }),
+    );
+    assert.equal(measured.projectedPromptTokens, 100_000);
+  });
+
+  it("accepts zero as a manual baseline", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({ baselineSource: "manual", manualBaselineTokens: 0 }),
+    );
+    assert.equal(result.projectedPromptTokens, 0);
+    assert.equal(result.projectedFraction, 0);
+  });
+
+  it("keeps the projection unavailable for unusable manual values", () => {
+    const invalid = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      "50000" as unknown as number,
+      null,
+    ];
+    for (const value of invalid) {
+      const result = computeWhatIfSavings(
+        makeCatalog(),
+        simState({ baselineSource: "manual", manualBaselineTokens: value }),
+      );
+      // An active manual base that cannot be used never silently reverts to
+      // the catalog baseline (the CHANGELOG promises an unavailable projection).
+      assert.equal(result.projectedPromptTokens, null, `value ${String(value)}`);
+      assert.equal(result.projectedFraction, null, `value ${String(value)}`);
+    }
+  });
+
+  it("does not hide the toggle count behind an unavailable manual base", () => {
+    const result = computeWhatIfSavings(
+      makeCatalog(),
+      simState({
+        baselineSource: "manual",
+        manualBaselineTokens: null,
+        disabledMcpServers: new Set(["srv-b"]),
+      }),
+    );
+    assert.equal(result.projectedPromptTokens, null);
+    assert.equal(result.savedTokens, 8_000);
+    assert.equal(result.activeChangesCount, 1);
+  });
+
+  it("projects with a manual base even when the catalog baseline is n/a", () => {
+    const catalog = makeCatalog({ baselinePromptTokens: null });
+
+    const manual = computeWhatIfSavings(
+      catalog,
+      simState({ baselineSource: "manual", manualBaselineTokens: 40_000 }),
+    );
+    assert.equal(manual.projectedPromptTokens, 40_000);
+    assert.equal(manual.projectedFraction, 40_000 / 200_000);
+
+    const broken = computeWhatIfSavings(
+      catalog,
+      simState({ baselineSource: "manual", manualBaselineTokens: Number.NaN }),
+    );
+    assert.equal(broken.projectedPromptTokens, null);
+    assert.equal(broken.projectedFraction, null);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 manual baseline parsing                                             */
+/* -------------------------------------------------------------------------- */
+
+describe("parseBaselineInput", () => {
+  it("accepts whole non-negative token counts", () => {
+    assert.equal(parseBaselineInput("50000"), 50_000);
+    assert.equal(parseBaselineInput(" 0 "), 0);
+    assert.equal(parseBaselineInput(""), null);
+    assert.equal(parseBaselineInput("   "), null);
+  });
+
+  it("rejects exponential, hexadecimal, signed and fractional spellings", () => {
+    for (const raw of ["1e5", "0x10", "-5", "+5", "1.5", "12abc"]) {
+      assert.equal(parseBaselineInput(raw), null, `expected null for ${raw}`);
+    }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 F-0.7.0.7 background chat id                                        */
+/* -------------------------------------------------------------------------- */
+
+describe("extractBackgroundConversationId", () => {
+  const META_KEY = "com.google.antigravity/message";
+
+  function withMeta(meta: unknown): unknown {
+    return { isError: false, _meta: meta };
+  }
+
+  function withId(conversationId: unknown): unknown {
+    return withMeta({ [META_KEY]: { conversationId } });
+  }
+
+  it("reads and trims the id from the Antigravity message meta", () => {
+    assert.equal(extractBackgroundConversationId(withId(" conv-42 ")), "conv-42");
+    assert.equal(extractBackgroundConversationId(withId("conv-42")), "conv-42");
+  });
+
+  it("returns null when the result or _meta is malformed", () => {
+    const broken: unknown[] = [
+      undefined,
+      null,
+      "result",
+      42,
+      {},
+      { isError: false },
+      { isError: false, _meta: null },
+      { isError: false, _meta: "meta" },
+      { isError: false, _meta: [] },
+      withMeta({}),
+      withMeta({ [META_KEY]: null }),
+      withMeta({ [META_KEY]: [] }),
+      // A different key is not the one the host documented.
+      withMeta({ "com.google.antigravity/other": { conversationId: "conv-42" } }),
+      withMeta({ message: { conversationId: "conv-42" } }),
+    ];
+    for (const value of broken) {
+      assert.equal(
+        extractBackgroundConversationId(value),
+        null,
+        `expected null for ${JSON.stringify(value) ?? String(value)}`,
+      );
+    }
+  });
+
+  it("rejects non-string, empty, control-bearing and overlong ids", () => {
+    const invalid = [
+      undefined,
+      null,
+      42,
+      true,
+      "",
+      "   ",
+      "conv\n42",
+      "conv\u000042",
+      "x".repeat(257),
+    ];
+    for (const value of invalid) {
+      assert.equal(
+        extractBackgroundConversationId(withId(value)),
+        null,
+        `expected null for ${String(value)}`,
+      );
+    }
+    // 256 characters is the upper bound and still accepted.
+    const maxLength = "x".repeat(256);
+    assert.equal(extractBackgroundConversationId(withId(maxLength)), maxLength);
+  });
+});
+
+describe("background chat copy", () => {
+  it("does not promise a foreground switch in either locale", () => {
+    const forbidden = /переключ|switch|foreground|передн/i;
+    for (const locale of ["en", "ru"] as const) {
+      const sent = t(locale, "handoff.newChatSent");
+      assert.equal(forbidden.test(sent), false, sent);
+      const withId = t(locale, "handoff.backgroundChatId", { id: "conv-42" });
+      assert.equal(forbidden.test(withId), false, withId);
+      assert.ok(withId.includes("conv-42"));
+    }
+  });
+
+  it("says the handoff went to a background chat", () => {
+    assert.ok(EN_MESSAGES["handoff.newChatSent"].toLowerCase().includes("background"));
+    assert.ok(RU_MESSAGES["handoff.newChatSent"].includes("фонов"));
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 chat switch and F.7 result contract                                 */
+/* -------------------------------------------------------------------------- */
+
+describe("backgroundConversationId (F.7 contract)", () => {
+  const META_KEY = "com.google.antigravity/message";
+
+  it("reads the F.7 top-level conversationId first", () => {
+    assert.equal(backgroundConversationId({ conversationId: " conv-42 " }), "conv-42");
+  });
+
+  it("falls back to the Antigravity _meta conversationId", () => {
+    const withMeta = { _meta: { [META_KEY]: { conversationId: "conv-meta" } } };
+    assert.equal(backgroundConversationId(withMeta), "conv-meta");
+    // An unusable top-level value must not shadow a valid `_meta` one.
+    assert.equal(
+      backgroundConversationId({ conversationId: "   ", ...withMeta }),
+      "conv-meta",
+    );
+  });
+
+  it("returns null for a missing or malformed result", () => {
+    assert.equal(backgroundConversationId(null), null);
+    assert.equal(backgroundConversationId(undefined), null);
+    assert.equal(backgroundConversationId({ conversationId: 42 as unknown as string }), null);
+    assert.equal(backgroundConversationId({ _meta: "nope" }), null);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -1522,6 +1807,9 @@ describe("v0.3.0 i18n coverage", () => {
       "handoff.aiHintRecommended",
       "handoff.aiHintHighFill",
       "handoff.aiPromptFill",
+      "handoff.backgroundChatId",
+      "handoff.membersBadge",
+      "handoff.groupMeta",
       "whatif.savingsPositive",
       "whatif.savingsNegative",
       "whatif.projected",
@@ -1530,6 +1818,7 @@ describe("v0.3.0 i18n coverage", () => {
       "whatif.pluginSummary",
       "whatif.modeToggleAria",
       "whatif.copiedName",
+      "whatif.baseline.measured",
     ];
 
     for (const key of sample) {
@@ -1734,6 +2023,17 @@ describe("classifyToolResult (v0.6.0 kinds)", () => {
       ["unused", { kind: "unused", items: [], coverage: {} }],
       ["skill_tax", { kind: "skill_tax", index: {}, tax: {} }],
       ["taxonomy", { kind: "taxonomy", rows: [], sumCheck: {} }],
+      [
+        "efficiency",
+        {
+          kind: "efficiency",
+          tokensPerStep: {},
+          cacheShare: {},
+          tpsCoverage: {},
+          advisor: {},
+          goals: [],
+        },
+      ],
     ];
 
     for (const [kind, body] of cases) {
@@ -1752,6 +2052,205 @@ describe("classifyToolResult (v0.6.0 kinds)", () => {
       classifyToolResult({ schemaVersion: SCHEMA_VERSION, kind: "autopsy", status: "exact", checkpoints: [] }).kind,
       "unknown",
     );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 efficiency labels                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe("efficiency labels (v0.7.0)", () => {
+  it("localizes every advisor code in both locales", () => {
+    const codes = [
+      "within_goals",
+      "tokens_per_step_high",
+      "cache_share_low",
+      "tps_coverage_low",
+      "mixed",
+      "insufficient_data",
+    ] as const;
+
+    for (const code of codes) {
+      assert.notEqual(efficiencyAdvisorText("en", code), DASH);
+      assert.notEqual(efficiencyAdvisorText("ru", code), DASH);
+      assert.notEqual(efficiencyAdvisorText("ru", code), efficiencyAdvisorText("en", code));
+    }
+    assert.equal(efficiencyAdvisorText("ru", "cache_share_low"), "Низкая доля кэша");
+  });
+
+  it("localizes direction, goals and statuses", () => {
+    assert.equal(efficiencyDirectionText("en", "more_efficient"), "More efficient");
+    assert.equal(efficiencyDirectionText("ru", "less_efficient"), "Менее эффективно");
+    assert.equal(efficiencyGoalText("en", "tokens_per_step_max"), "Max tokens per step");
+    assert.equal(efficiencyGoalText("ru", "tps_coverage_min"), "Мин. покрытие TPS");
+    assert.equal(efficiencyStatusText("en", "breach"), "breach");
+    assert.equal(efficiencyStatusText("ru", "breach"), "нарушено");
+    // A missing metric is displayed as an explicit placeholder, never as 0.
+    assert.equal(efficiencyStatusText("en", "unavailable"), "n/a");
+    assert.equal(efficiencyStatusText("ru", "unavailable"), "н/д");
+  });
+
+  it("maps the neutral verdict to a muted badge, not the danger one", () => {
+    assert.equal(advisorBadgeClass("more_efficient"), "tally-report__badge--ready");
+    assert.equal(advisorBadgeClass("less_efficient"), "tally-report__badge--partial");
+    assert.equal(advisorBadgeClass("neutral"), "tally-report__badge--neutral");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 handoff bundle: classifier, view plan and tool arguments           */
+/* -------------------------------------------------------------------------- */
+
+describe("handoff bundle (v0.7.0)", () => {
+  const generatedAt = new Date(BASE_TIME).toISOString();
+
+  function bundle(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      kind: "handoff_bundle",
+      scope: "group",
+      mode: "standard",
+      conversationId: "conv-root",
+      generatedAt,
+      estimatedTokens: 120,
+      markdown: "# Handoff bundle",
+      members: [],
+      bundleId: "conv-root-1-1-abcd",
+      sections: [],
+      totalBytes: 512,
+      truncated: false,
+      inline: true,
+      storedPath: null,
+      redactionCount: 0,
+      groupSource: "none",
+      childrenTotal: 0,
+      membersTruncated: false,
+      ...overrides,
+    };
+  }
+
+  it("classifies an inline and a stored bundle before the single handoff", () => {
+    const inline = classifyToolResult(bundle());
+    assert.equal(inline.kind, "handoff_bundle");
+    if (inline.kind !== "handoff_bundle") return;
+    assert.equal(inline.payload.inline, true);
+
+    // `markdown:null` + `inline:false` + a path is the stored branch, not an
+    // empty handoff and not the older single-conversation shape.
+    const stored = classifyToolResult(
+      bundle({
+        markdown: null,
+        inline: false,
+        storedPath: "C:/data/handoff/bundle.json",
+      }),
+    );
+    assert.equal(stored.kind, "handoff_bundle");
+    if (stored.kind !== "handoff_bundle") return;
+    assert.equal(stored.payload.markdown, null);
+    assert.equal(stored.payload.inline, false);
+    assert.equal(stored.payload.storedPath, "C:/data/handoff/bundle.json");
+  });
+
+  it("trusts only a matching schemaVersion and a group scope", () => {
+    assert.equal(classifyToolResult(bundle({ schemaVersion: 99 })).kind, "unknown");
+    // A bundle discriminator with a conversation scope is not a bundle; with no
+    // Markdown it is not the older handoff either.
+    assert.equal(
+      classifyToolResult(bundle({ scope: "conversation", markdown: null })).kind,
+      "unknown",
+    );
+    assert.notEqual(
+      classifyToolResult(bundle({ scope: "conversation" })).kind,
+      "handoff_bundle",
+    );
+  });
+
+  it("keeps stored bundles out of the false-empty branch", () => {
+    const stored = resolveHandoffView(
+      bundle({
+        markdown: null,
+        inline: false,
+        storedPath: "C:/data/handoff/bundle.json",
+      }) as unknown as Parameters<typeof resolveHandoffView>[0],
+    );
+    assert.equal(stored.showEmpty, false, "markdown:null must not be reported as empty");
+    assert.equal(stored.showMarkdown, false);
+    assert.equal(stored.showStoredPath, true);
+    assert.equal(stored.storedPath, "C:/data/handoff/bundle.json");
+    assert.equal(stored.markdown, null);
+
+    // The normal inline branch still shows the Markdown and no path.
+    const inline = resolveHandoffView(
+      bundle() as unknown as Parameters<typeof resolveHandoffView>[0],
+    );
+    assert.equal(inline.showEmpty, false);
+    assert.equal(inline.showMarkdown, true);
+    assert.equal(inline.showStoredPath, false);
+    assert.equal(inline.storedPath, null);
+
+    // A single-conversation handoff with an empty string *is* empty.
+    const emptySummary = resolveHandoffView({
+      schemaVersion: SCHEMA_VERSION,
+      mode: "standard",
+      conversationId: "conv-root",
+      title: "t",
+      model: null,
+      markdown: "",
+      estimatedTokens: 0,
+      redactionCount: 0,
+      artifactsIncluded: [],
+      filesCount: 0,
+      commandsCount: 0,
+      totalBytes: 0,
+      truncated: false,
+      generatedAt,
+    });
+    assert.equal(emptySummary.showEmpty, true);
+  });
+
+  it("sends memberId only for a group request", () => {
+    const conversation = buildHandoffToolArgs({
+      mode: "standard",
+      locale: "en",
+      scope: "conversation",
+      conversationId: "conv-root",
+      memberId: "conv-child",
+    });
+    // Read the absent keys before `deepEqual`: its `asserts actual is T`
+    // signature narrows `conversation` to the literal shape below, which has
+    // no `memberId` / `includeTranscript` properties to read afterwards.
+    assert.equal(conversation.memberId, undefined);
+    assert.equal(conversation.includeTranscript, undefined);
+    assert.deepEqual(conversation, {
+      mode: "standard",
+      locale: "en",
+      scope: "conversation",
+      conversationId: "conv-root",
+    });
+
+    const group = buildHandoffToolArgs({
+      mode: "standard",
+      locale: "ru",
+      scope: "group",
+      conversationId: "conv-root",
+      memberId: "  conv-child  ",
+    });
+    assert.equal(group.scope, "group");
+    assert.equal(group.includeTranscript, true);
+    assert.equal(group.memberId, "conv-child");
+    assert.equal(group.locale, "ru");
+
+    // Structural mode never carries transcripts; a blank member id is dropped.
+    const structural = buildHandoffToolArgs({
+      mode: "structural",
+      locale: "en",
+      scope: "group",
+      conversationId: null,
+      memberId: "   ",
+    });
+    assert.equal(structural.includeTranscript, false);
+    assert.equal(structural.memberId, undefined);
+    assert.equal(structural.conversationId, undefined);
   });
 });
 
@@ -1867,6 +2366,24 @@ describe("v0.3.1 contract parity", () => {
           `styles.css has no "${selector}" for category "${id}"`,
         );
       }
+    }
+  });
+
+  it("styles the v0.7.0 What-If baseline and handoff sections", () => {
+    for (const selector of [
+      ".tally-whatif__baseline",
+      ".tally-whatif__baseline-toggle",
+      ".tally-whatif__baseline-input",
+      ".tally-whatif__baseline-hint",
+      ".tally-handoff__background",
+      ".tally-handoff__stored",
+      ".tally-handoff__stored-hint",
+      ".tally-handoff__stored-label",
+      ".tally-handoff__stored-path",
+      ".tally-handoff__members",
+      ".tally-report__badge--neutral",
+    ]) {
+      assert.ok(stylesCss.includes(selector), `styles.css has no "${selector}"`);
     }
   });
 

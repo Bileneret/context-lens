@@ -10,18 +10,30 @@
  * directory).
  */
 
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
+import { isInsideRoot, isInsideRootReal } from "../shared/pathsafe.ts";
 import {
   DEFAULT_ALERT_SETTINGS,
+  DEFAULT_EFFICIENCY_GOALS,
   DEFAULT_TALLY_SETTINGS,
   type AlertSettings,
   type CacheIndexMode,
+  type EfficiencyGoals,
   type Language,
   type TallySettings,
   type TallySettingsPatch,
   type SurfaceSettings,
 } from "../shared/types.ts";
+
+/** Inclusive bounds of `tokensPerStepMax` (F-0.7.0.4). */
+export const TOKENS_PER_STEP_MAX_MIN = 1;
+export const TOKENS_PER_STEP_MAX_MAX = 10_000_000;
+
+/** Inclusive bounds of the two ratio goals (`cacheShareMin`, `tpsCoverageMin`). */
+export const RATIO_GOAL_MIN = 0;
+export const RATIO_GOAL_MAX = 1;
 
 /** File name inside `${PLUGIN_DATA}`. */
 export const SETTINGS_FILE_NAME = "settings.json";
@@ -141,6 +153,14 @@ function cloneAlerts(alerts: AlertSettings): AlertSettings {
   };
 }
 
+function cloneGoals(goals: EfficiencyGoals): EfficiencyGoals {
+  return {
+    tokensPerStepMax: goals.tokensPerStepMax,
+    cacheShareMin: goals.cacheShareMin,
+    tpsCoverageMin: goals.tpsCoverageMin,
+  };
+}
+
 /** Independent copy of the defaults (never hand out the frozen singleton). */
 function cloneDefaults(): TallySettings {
   return {
@@ -152,6 +172,7 @@ function cloneDefaults(): TallySettings {
     pinnedConversationId: DEFAULT_TALLY_SETTINGS.pinnedConversationId,
     alerts: cloneAlerts(DEFAULT_ALERT_SETTINGS),
     cacheIndex: "auto",
+    efficiencyGoals: cloneGoals(DEFAULT_EFFICIENCY_GOALS),
   };
 }
 
@@ -165,6 +186,7 @@ function cloneSettings(settings: TallySettings): TallySettings {
     pinnedConversationId: settings.pinnedConversationId,
     alerts: cloneAlerts(settings.alerts ?? DEFAULT_ALERT_SETTINGS),
     cacheIndex: settings.cacheIndex === "off" ? "off" : "auto",
+    efficiencyGoals: cloneGoals(settings.efficiencyGoals ?? DEFAULT_EFFICIENCY_GOALS),
   };
 }
 
@@ -175,6 +197,81 @@ type LoadedSettings = {
   /** `true` when any field had to be repaired or the JSON was unreadable. */
   hadCorruption: boolean;
 };
+
+/** Validation rule for one efficiency goal. */
+type GoalRule = {
+  min: number;
+  max: number;
+  /** Whole numbers only (`tokensPerStepMax` is a token count). */
+  integer: boolean;
+};
+
+/** Range (and integer-ness) of every goal, matching the UI and CHANGELOG. */
+const GOAL_LIMITS: Record<keyof EfficiencyGoals, GoalRule> = {
+  tokensPerStepMax: {
+    min: TOKENS_PER_STEP_MAX_MIN,
+    max: TOKENS_PER_STEP_MAX_MAX,
+    integer: true,
+  },
+  cacheShareMin: { min: RATIO_GOAL_MIN, max: RATIO_GOAL_MAX, integer: false },
+  tpsCoverageMin: { min: RATIO_GOAL_MIN, max: RATIO_GOAL_MAX, integer: false },
+};
+
+/**
+ * Validates one goal value.
+ *
+ * `null` is a legitimate "goal unset"; `undefined` means "unusable value"
+ * (`NaN`, a string, a boolean, a fraction where a whole token count is
+ * required, or a number outside `min..max`).
+ */
+function validGoalValue(
+  value: unknown,
+  rule: GoalRule,
+): number | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  if (rule.integer && !Number.isInteger(value)) return undefined;
+  if (value < rule.min || value > rule.max) return undefined;
+  return value;
+}
+
+/**
+ * Salvages the optional `efficiencyGoals` object from disk.
+ *
+ * Absence of the field is *not* corruption (that is how files written before
+ * v0.7.0 look). A present but unusable object sets `corrupted` and resets only
+ * the bad fields to `null`, mirroring the per-field salvage of the rest of the
+ * file.
+ */
+function normalizeEfficiencyGoals(raw: unknown): {
+  goals: EfficiencyGoals;
+  corrupted: boolean;
+} {
+  if (!isPlainObject(raw)) {
+    return { goals: cloneGoals(DEFAULT_EFFICIENCY_GOALS), corrupted: true };
+  }
+
+  let corrupted = false;
+  const read = (key: keyof EfficiencyGoals): number | null => {
+    const value = raw[key];
+    if (value === undefined) return null;
+    const valid = validGoalValue(value, GOAL_LIMITS[key]);
+    if (valid === undefined) {
+      corrupted = true;
+      return null;
+    }
+    return valid;
+  };
+
+  return {
+    goals: {
+      tokensPerStepMax: read("tokensPerStepMax"),
+      cacheShareMin: read("cacheShareMin"),
+      tpsCoverageMin: read("tpsCoverageMin"),
+    },
+    corrupted,
+  };
+}
 
 /**
  * Reads `settings.json` and salvages it field by field.
@@ -295,6 +392,16 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
     }
   }
 
+  // Absent `efficiencyGoals` is the normal shape of a pre-v0.7.0 file, so it
+  // gets defaults without flagging corruption. A present but unusable object
+  // or field resets only that part and sets `hadCorruption`.
+  let efficiencyGoals: EfficiencyGoals = cloneGoals(DEFAULT_EFFICIENCY_GOALS);
+  if (parsed.efficiencyGoals !== undefined) {
+    const normalized = normalizeEfficiencyGoals(parsed.efficiencyGoals);
+    efficiencyGoals = normalized.goals;
+    if (normalized.corrupted) hadCorruption = true;
+  }
+
   return {
     settings: {
       language,
@@ -305,6 +412,7 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
       pinnedConversationId,
       alerts,
       cacheIndex,
+      efficiencyGoals,
     },
     rawText,
     hadCorruption,
@@ -390,6 +498,35 @@ function mergeAlerts(
   };
 }
 
+/**
+ * Applies a partial efficiency-goal patch on top of `current`.
+ *
+ * `undefined` keeps the saved value, `null` clears the goal, and an unusable
+ * value (`NaN`, a string, out of range) is ignored so a bad client cannot wipe
+ * a valid threshold. Matches the "ignore the bad value" rule of `surfaces`.
+ */
+function mergeEfficiencyGoals(
+  current: EfficiencyGoals,
+  patch: Partial<EfficiencyGoals> | undefined,
+): EfficiencyGoals {
+  const next = cloneGoals(current);
+  if (patch === undefined || !isPlainObject(patch)) return next;
+  const source: Record<string, unknown> = patch;
+
+  const merge = (key: keyof EfficiencyGoals): number | null => {
+    const raw = source[key];
+    if (raw === undefined) return next[key];
+    const valid = validGoalValue(raw, GOAL_LIMITS[key]);
+    return valid === undefined ? next[key] : valid;
+  };
+
+  return {
+    tokensPerStepMax: merge("tokensPerStepMax"),
+    cacheShareMin: merge("cacheShareMin"),
+    tpsCoverageMin: merge("tpsCoverageMin"),
+  };
+}
+
 function mergeSettings(current: TallySettings, patch: TallySettingsPatch): TallySettings {
   const language =
     patch.language === "en" || patch.language === "ru" ? patch.language : current.language;
@@ -440,6 +577,10 @@ function mergeSettings(current: TallySettings, patch: TallySettingsPatch): Tally
     pinnedConversationId,
     alerts: mergeAlerts(current.alerts ?? DEFAULT_ALERT_SETTINGS, patch.alerts),
     cacheIndex,
+    efficiencyGoals: mergeEfficiencyGoals(
+      current.efficiencyGoals ?? DEFAULT_EFFICIENCY_GOALS,
+      patch.efficiencyGoals,
+    ),
   };
 }
 
@@ -601,4 +742,145 @@ export function probePluginDataWritable(dataDir: string | null): boolean {
   } catch {
     return false;
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Handoff bundles (v0.7.0, F-0.7.0.2)                                        */
+/* -------------------------------------------------------------------------- */
+
+/** Subdirectory of `${PLUGIN_DATA}` that holds oversized handoff bundles. */
+export const HANDOFF_DIR_NAME = "handoff";
+
+/** How many stored handoff bundles survive rotation. */
+export const HANDOFF_KEEP_FILES = 5;
+
+/** Bundle ids become file names, so only boring characters are accepted. */
+const BUNDLE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** Process-monotonic suffix for temp names written in the same millisecond. */
+let bundleTempCounter = 0;
+
+/** `true` for a bundle id that is safe to use as one path segment. */
+export function isSafeBundleId(bundleId: unknown): bundleId is string {
+  return typeof bundleId === "string" && bundleId.length > 0 && bundleId.length <= 200 && BUNDLE_ID_PATTERN.test(bundleId);
+}
+
+/** `${dataDir}/handoff`. */
+export function handoffBundleDir(dataDir: string): string {
+  return path.join(dataDir, HANDOFF_DIR_NAME);
+}
+
+/** `${dataDir}/handoff/<bundleId>.json`. */
+export function handoffBundlePath(dataDir: string, bundleId: string): string {
+  return path.join(handoffBundleDir(dataDir), `${bundleId}.json`);
+}
+
+/**
+ * Deletes all but the newest {@link HANDOFF_KEEP_FILES} `*.json` bundles.
+ *
+ * Sorted by `mtimeMs` descending, then by name descending as a deterministic
+ * tie-breaker (six files written in the same millisecond still leave five).
+ * `protectedName` always sorts first, so a just-written bundle survives even
+ * when the filesystem reports an older or identical timestamp for it; deleting
+ * a file and then returning its path would break the caller's contract.
+ * Temporary files are never touched. Best effort: never throws.
+ */
+function rotateHandoffBundles(directory: string, protectedName?: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return;
+  }
+
+  const entries: Array<{ name: string; mtimeMs: number }> = [];
+  for (const name of names) {
+    if (!name.toLowerCase().endsWith(".json")) continue;
+    try {
+      const stats = statSync(path.join(directory, name));
+      if (!stats.isFile()) continue;
+      entries.push({ name, mtimeMs: stats.mtimeMs });
+    } catch {
+      // A file may vanish between readdir and stat; ignore it.
+    }
+  }
+
+  entries.sort((left, right) => {
+    if (left.name === right.name) return 0;
+    if (protectedName !== undefined) {
+      if (left.name === protectedName) return -1;
+      if (right.name === protectedName) return 1;
+    }
+    if (right.mtimeMs !== left.mtimeMs) return right.mtimeMs - left.mtimeMs;
+    if (left.name < right.name) return 1;
+    if (left.name > right.name) return -1;
+    return 0;
+  });
+
+  for (const stale of entries.slice(HANDOFF_KEEP_FILES)) {
+    const stalePath = path.join(directory, stale.name);
+    // `readdirSync` yields single segments, but a file can still be a symlink
+    // or junction out of the directory; never unlink through one.
+    if (!isInsideRootReal(stalePath, directory)) continue;
+    try {
+      unlinkSync(stalePath);
+    } catch {
+      // Rotation is best effort.
+    }
+  }
+}
+
+/**
+ * Atomically writes one redacted handoff bundle to `${PLUGIN_DATA}/handoff/`.
+ *
+ * Returns the absolute stored path, or `null` when the bundle cannot be
+ * written (`dataDir=null`, unsafe id, read-only disk). The caller degrades to
+ * an inline payload instead of failing the tool call.
+ *
+ * The temp name carries pid, epoch ms, a process counter and four random hex
+ * characters, so two requests in the same millisecond cannot collide. The
+ * target is checked against the root before the rename.
+ */
+export function writeHandoffBundle(
+  dataDir: string | null,
+  bundleId: string,
+  contents: string,
+): string | null {
+  if (dataDir === null || !isSafeBundleId(bundleId)) return null;
+
+  const directory = handoffBundleDir(dataDir);
+  const target = handoffBundlePath(dataDir, bundleId);
+
+  // `handoff/` may not exist yet, and `realpath` needs it to resolve links:
+  // create it first, then reject a directory that resolves outside `dataDir`.
+  try {
+    mkdirSync(directory, { recursive: true });
+  } catch {
+    return null;
+  }
+  if (!isInsideRootReal(directory, dataDir) || !isInsideRoot(target, directory)) return null;
+
+  try {
+    bundleTempCounter += 1;
+    const temporary = path.join(
+      directory,
+      `.${bundleId}.${process.pid}.${Date.now()}.${bundleTempCounter}.${randomBytes(2).toString("hex")}.tmp`,
+    );
+    writeFileSync(temporary, contents, "utf8");
+    try {
+      renameSync(temporary, target);
+    } catch (error) {
+      try {
+        unlinkSync(temporary);
+      } catch {
+        // Best-effort cleanup; the original error matters more.
+      }
+      throw error;
+    }
+  } catch {
+    return null;
+  }
+
+  rotateHandoffBundles(directory, path.basename(target));
+  return target;
 }

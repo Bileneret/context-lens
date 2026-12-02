@@ -30,6 +30,7 @@ import {
   type CategoryId,
   type ContextTallyPayload,
   type HandoffMode,
+  type HandoffScope,
   type Language,
   type TallySettingsPatch,
 } from "../shared/types.ts";
@@ -42,6 +43,7 @@ import { createCategoryList } from "./components/CategoryList.ts";
 import { createContextHeader, type ScaleMode } from "./components/ContextHeader.ts";
 import { createControlsBar } from "./components/ControlsBar.ts";
 import { createCorpusPanel } from "./components/CorpusPanel.ts";
+import { createEfficiencyPanel } from "./components/EfficiencyPanel.ts";
 import { createHandoffPanel } from "./components/HandoffPanel.ts";
 import { createHygienePanel, type HygieneTab } from "./components/HygienePanel.ts";
 import { createSparklineCard } from "./components/SparklineCard.ts";
@@ -51,7 +53,9 @@ import { createTracePanel, type TracePanelTab } from "./components/TracePanel.ts
 import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
 import { el, setHidden, setText } from "./components/dom.ts";
 import {
+  backgroundConversationId,
   buildAiHandoffPrompt,
+  buildHandoffToolArgs,
   classifyToolResult,
   formatContextSummaryText,
   formatRelativeTime,
@@ -99,6 +103,8 @@ let traceLocale: Language = "en";
 let hygieneLocale: Language = "en";
 /** Locale the Taxonomy panel was last localised with. */
 let taxonomyLocale: Language = "en";
+/** Locale the Efficiency panel was last localised with. */
+let efficiencyLocale: Language = "en";
 
 /* -------------------------------------------------------------------------- */
 /* DOM slots                                                                  */
@@ -321,8 +327,22 @@ const handoffPanel = createHandoffPanel({
     handoffMode = mode;
     void requestHandoff();
   },
+  onScopeChange: (scope) => {
+    handoffScope = scope;
+    // A member id belongs to one group extraction; never reuse it for another.
+    handoffMemberId = null;
+    void requestHandoff();
+  },
+  onMemberSelect: (memberId) => {
+    // Only a group bundle has members; a conversation request ignores the id.
+    handoffMemberId = handoffScope === "group" ? memberId : null;
+    void requestHandoff();
+  },
   onCopy: (markdown) => {
     void copyHandoff(markdown);
+  },
+  onCopyPath: (path) => {
+    void copyTextWithNotice(path, t(state.locale, "handoff.pathCopied"));
   },
   onStartNewChat: (markdown) => {
     void startHandoffChat(markdown);
@@ -390,6 +410,13 @@ const taxonomyPanel = createTaxonomyPanel({
   },
 });
 
+const efficiencyPanel = createEfficiencyPanel({
+  onClose: () => closeEfficiencyPanel(),
+  onRefresh: () => {
+    void inspectEfficiency();
+  },
+});
+
 const alertStrip = createAlertStrip({
   onAction: (action) => {
     switch (action) {
@@ -418,6 +445,9 @@ const controls = createControlsBar({
     categoryReqSeq += 1;
     cacheReqSeq += 1;
     whatIfReqSeq += 1;
+    // The simulation belongs to one chat: switching chats returns it to the
+    // measured baseline instead of stitching numbers from two conversations.
+    whatIfPanel.reset();
     traceReqSeq += 1;
     traceLoaded.timeline = false;
     traceLoaded.autopsy = false;
@@ -449,6 +479,11 @@ const controls = createControlsBar({
     if (taxonomyPanel.isOpen()) {
       taxonomyPanel.setState({ status: "loading" });
       void inspectTaxonomy();
+    }
+    efficiencyReqSeq += 1;
+    if (efficiencyPanel.isOpen()) {
+      efficiencyPanel.setState({ status: "loading" });
+      void inspectEfficiency();
     }
     void poll({ force: true });
   },
@@ -495,6 +530,10 @@ const controls = createControlsBar({
     if (taxonomyPanel.isOpen()) closeTaxonomyPanel();
     else openTaxonomyPanel();
   },
+  onToggleEfficiency: () => {
+    if (efficiencyPanel.isOpen()) closeEfficiencyPanel();
+    else openEfficiencyPanel();
+  },
 });
 
 primaryColumn.append(
@@ -514,6 +553,7 @@ secondaryColumn.append(
   corpusPanel.element,
   tracePanel.element,
   hygienePanel.element,
+  efficiencyPanel.element,
 );
 
 function syncControls(): void {
@@ -532,6 +572,7 @@ function syncControls(): void {
     timelineOpen: tracePanel.isOpen(),
     hygieneOpen: hygienePanel.isOpen(),
     taxonomyOpen: taxonomyPanel.isOpen(),
+    efficiencyOpen: efficiencyPanel.isOpen(),
   });
 }
 
@@ -576,6 +617,10 @@ function render(): void {
     taxonomyLocale = state.locale;
     taxonomyPanel.updateLocale(state.locale);
   }
+  if (efficiencyLocale !== state.locale) {
+    efficiencyLocale = state.locale;
+    efficiencyPanel.updateLocale(state.locale);
+  }
   syncControls();
   updateFooter();
 }
@@ -603,13 +648,35 @@ function applyPayload(raw: unknown): boolean {
   // revision or the conversation actually moved.
   const prevRevision = state.payload?.revision ?? null;
   const prevConversationId = state.payload?.conversation?.id ?? null;
+  const nextConversationId = payload.conversation?.id ?? null;
+  const prevGoalsKey = JSON.stringify(state.payload?.settings?.efficiencyGoals ?? null);
 
   state.payload = payload;
-  // The payload's own `surface` marker is the deterministic inline signal.
+  // The payload's own `surface` marker is the deterministic inline signal; it
+  // must be current before a chat switch decides whether to reload the panel.
   syncInlineSurface();
+  // The snapshot's language must be current before the chat-switch branch can
+  // fire `requestHandoff()`, otherwise the request leaves with the old locale.
   state.locale = payload.settings?.language === "ru" ? "ru" : "en";
   // Keep the document language in sync for screen readers and hyphenation.
   document.documentElement.lang = state.locale;
+  // A payload that lands on another chat (auto-follow, host reroute) is just as
+  // much a chat switch as a picker click: the simulation must not leak across.
+  if (prevConversationId !== nextConversationId) {
+    whatIfPanel.reset();
+    // Scope and member selection described the previous chat's group. Dropping
+    // them keeps the next request from carrying the old `memberId`; an open
+    // panel is reloaded against the new chat instead of keeping stale text.
+    handoffReqSeq += 1;
+    handoffScope = "conversation";
+    handoffMemberId = null;
+    handoffPanel.setBackgroundConversationId(null);
+    if (handoffPanel.isOpen()) {
+      void requestHandoff();
+    } else {
+      handoffPanel.setState({ status: "idle" });
+    }
+  }
   // Auto-follow stays on unless the user picked a chat explicitly; the payload
   // itself must never latch the selection.
 
@@ -648,6 +715,21 @@ function applyPayload(raw: unknown): boolean {
     // What-If is catalog-only (no conversation text); a changed config or chat
     // makes the open simulation stale, so it is re-fetched lazily.
     if (whatIfPanel.isOpen()) void inspectWhatIf();
+  }
+
+  // The efficiency verdict depends on the goals and the chat, not on the
+  // snapshot revision alone: a settings save bumps the revision, but so does an
+  // ordinary turn, and only the first two must re-fetch the open panel.
+  const currentConversationId = nextConversationId;
+  const goalsChanged =
+    prevGoalsKey !== JSON.stringify(payload.settings?.efficiencyGoals ?? null);
+  if (
+    !inlineSurface &&
+    canRefresh &&
+    efficiencyPanel.isOpen() &&
+    (goalsChanged || prevConversationId !== currentConversationId)
+  ) {
+    void inspectEfficiency();
   }
 
   return true;
@@ -988,6 +1070,10 @@ async function inspectCache(open: boolean): Promise<void> {
 
 /** Extraction mode the next `build_handoff_summary` call asks for. */
 let handoffMode: HandoffMode = "standard";
+/** One conversation (default) or the active root plus its direct children. */
+let handoffScope: HandoffScope = "conversation";
+/** Optional single-member extraction; only meaningful while `scope:"group"`. */
+let handoffMemberId: string | null = null;
 /** Bumped per request so a reply for an older mode or chat is discarded. */
 let handoffReqSeq = 0;
 
@@ -1017,46 +1103,68 @@ function closeHandoffPanel(): void {
   handoffReqSeq += 1;
   handoffPanel.setOpen(false);
   handoffPanel.setState({ status: "idle" });
+  // Scope and member selection belong to one panel session; the next open
+  // starts from the single-conversation default.
+  handoffScope = "conversation";
+  handoffMemberId = null;
+  // The background chat id describes one handoff; never carry it into the next
+  // conversation the panel is opened from.
+  handoffPanel.setBackgroundConversationId(null);
   syncControls();
 }
 
 async function requestHandoff(): Promise<void> {
   handoffReqSeq += 1;
   const seq = handoffReqSeq;
+  // A background chat id describes the handoff that produced it; a fresh
+  // request must not keep the previous one on screen.
+  handoffPanel.setBackgroundConversationId(null);
 
   if (inlineSurface || !canRefresh) {
-    handoffPanel.setState({ status: "error", mode: handoffMode });
+    handoffPanel.setState({ status: "error", mode: handoffMode, scope: handoffScope });
     return;
   }
 
   const mode = handoffMode;
-  handoffPanel.setState({ status: "loading", mode });
+  const scope = handoffScope;
+  handoffPanel.setState({ status: "loading", mode, scope, memberId: handoffMemberId });
 
   const convId = activeDiagnosticsConversationId();
 
   try {
     const result = await app.callServerTool({
       name: "build_handoff_summary",
-      arguments: {
+      arguments: buildHandoffToolArgs({
         mode,
         locale: state.locale,
-        ...(convId !== null ? { conversationId: convId } : {}),
-      },
+        scope,
+        conversationId: convId,
+        memberId: handoffMemberId,
+      }),
     });
 
     // A newer mode switch, a chat switch or a closed panel wins over this reply.
     if (seq !== handoffReqSeq) return;
 
     const classified = classifyToolResult(result.structuredContent);
-    if (result.isError || classified.kind !== "handoff") {
-      handoffPanel.setState({ status: "error", mode });
+    if (
+      result.isError ||
+      (classified.kind !== "handoff" && classified.kind !== "handoff_bundle")
+    ) {
+      handoffPanel.setState({ status: "error", mode, scope, memberId: handoffMemberId });
       return;
     }
     if (!matchesActiveConversation(classified.payload.conversationId)) return;
 
-    handoffPanel.setState({ status: "ready", payload: classified.payload });
+    handoffPanel.setState({
+      status: "ready",
+      payload: classified.payload,
+      memberId: handoffMemberId,
+    });
   } catch {
-    if (seq === handoffReqSeq) handoffPanel.setState({ status: "error", mode });
+    if (seq === handoffReqSeq) {
+      handoffPanel.setState({ status: "error", mode, scope, memberId: handoffMemberId });
+    }
   }
 }
 
@@ -1087,7 +1195,12 @@ type ChatSendParams = {
   _meta?: Record<string, unknown>;
 };
 
-type ChatSendResult = { isError?: boolean };
+type ChatSendResult = {
+  isError?: boolean;
+  /** F-7 contract: the host may report the background chat id here. */
+  conversationId?: string;
+  _meta?: unknown;
+};
 
 function sendChatMessage(params: ChatSendParams): Promise<ChatSendResult> {
   const send = app.sendMessage.bind(app) as unknown as (
@@ -1100,6 +1213,10 @@ async function startHandoffChat(markdown: string): Promise<void> {
   // Strict capability gate: the `global` surface cannot post messages.
   if (!canSendMessage) return;
 
+  // Until the host confirms the new chat, the previous handoff's id is stale;
+  // this also covers the error and clipboard-fallback paths below.
+  handoffPanel.setBackgroundConversationId(null);
+
   try {
     const result = await sendChatMessage({
       role: "user",
@@ -1107,6 +1224,11 @@ async function startHandoffChat(markdown: string): Promise<void> {
       _meta: { "com.google.antigravity/message": { target: "new" } },
     });
     if (result.isError !== true) {
+      // The host may report the background chat id at the top level or inside
+      // the passthrough `_meta`; keep it in the panel's persistent status (the
+      // toast lasts 4 s).
+      handoffPanel.setBackgroundConversationId(backgroundConversationId(result));
+      // Neutral wording only: a background chat is not the foreground one.
       controls.showNotice(t(state.locale, "handoff.newChatSent"));
       return;
     }
@@ -1514,6 +1636,64 @@ async function inspectTaxonomy(): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Efficiency advisor (three metrics on request)                              */
+/* -------------------------------------------------------------------------- */
+
+let efficiencyReqSeq = 0;
+
+function openEfficiencyPanel(): void {
+  if (inlineSurface) return;
+  efficiencyPanel.setOpen(true);
+  syncControls();
+  void inspectEfficiency();
+  scrollIntoViewSafe(efficiencyPanel.element);
+}
+
+function closeEfficiencyPanel(): void {
+  efficiencyReqSeq += 1;
+  efficiencyPanel.setOpen(false);
+  syncControls();
+}
+
+async function inspectEfficiency(): Promise<void> {
+  efficiencyReqSeq += 1;
+  const seq = efficiencyReqSeq;
+
+  if (inlineSurface || !canRefresh) {
+    efficiencyPanel.setState({ status: "error" });
+    return;
+  }
+
+  efficiencyPanel.setState({ status: "loading" });
+  const convId = activeDiagnosticsConversationId();
+
+  try {
+    const result = await app.callServerTool({
+      name: "get_context_diagnostics",
+      arguments: {
+        kind: "efficiency",
+        ...(convId !== null ? { conversationId: convId } : {}),
+      },
+    });
+
+    if (seq !== efficiencyReqSeq || !efficiencyPanel.isOpen()) return;
+
+    const classified = classifyToolResult(result.structuredContent);
+    if (result.isError || classified.kind !== "efficiency") {
+      efficiencyPanel.setState({ status: "error" });
+      return;
+    }
+
+    // A reply for a chat the user already left must not replace the panel.
+    if (!matchesActiveConversation(classified.payload.conversationId)) return;
+
+    efficiencyPanel.setState({ status: "ready", payload: classified.payload });
+  } catch {
+    if (seq === efficiencyReqSeq) efficiencyPanel.setState({ status: "error" });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Anonymized diagnostic dump                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1667,6 +1847,7 @@ app.ontoolresult = (result) => {
     case "what_if":
     case "env":
     case "handoff":
+    case "handoff_bundle":
     case "corpus":
     case "trace":
     case "autopsy":
@@ -1675,6 +1856,7 @@ app.ontoolresult = (result) => {
     case "unused":
     case "skill_tax":
     case "taxonomy":
+    case "efficiency":
       // Fetched by their own callServerTool flows: never render them here.
       return;
     case "payload":

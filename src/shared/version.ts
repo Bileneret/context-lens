@@ -5,4 +5,4 @@
  * the view footer all read this constant, so a release bump is one edit plus
  * the two manifests (parity is asserted in `test/ui.test.ts`).
  */
-export const APP_VERSION = "0.6.1" as const;
+export const APP_VERSION = "0.7.0" as const;

@@ -551,6 +551,35 @@ function createHandoffFixture(): HandoffFixture {
     "utf8",
   );
 
+  // ---- Group handoff fixture: one direct child reached through a manifest ---
+  // Manifest fallback works on every supported Node version, so the smoke
+  // group test does not depend on `conversation_summaries.db`/`node:sqlite`.
+  const childId = "handoff-child-1";
+  const childLogs = path.join(
+    geminiDir,
+    "antigravity",
+    "brain",
+    childId,
+    ".system_generated",
+    "logs",
+  );
+  mkdirSync(childLogs, { recursive: true });
+  writeFileSync(
+    path.join(childLogs, "transcript.jsonl"),
+    `${JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-01-01T00:00:01.000Z",
+      content: "CHILDUSERMARKER child handoff text",
+    })}\n`,
+    "utf8",
+  );
+  writeFixtureFile(
+    path.join(brainDir, ".system_generated", "subagents", `${childId}.json`),
+    JSON.stringify({ title: "SMOKECHILDTITLE" }),
+  );
+
   const annotations = path.join(geminiDir, "antigravity", "annotations");
   mkdirSync(annotations, { recursive: true });
   writeFileSync(
@@ -744,6 +773,7 @@ describe("dist/server.mjs", () => {
           "cacheIndex",
           "conversationId",
           "eagerMcpServers",
+          "efficiencyGoals",
           "language",
           "modelWindowOverrides",
           "pinnedConversationId",
@@ -863,6 +893,22 @@ describe("dist/server.mjs", () => {
         (languageOnly.structuredContent?.settings as { language: string }).language,
         "ru",
       );
+
+      // Efficiency goals travel through the full JSON-RPC schema, not only
+      // through the unit-level storage helpers.
+      const goalsSaved = await client.request<ToolCallResult>("tools/call", {
+        name: "save_view_settings",
+        arguments: {
+          efficiencyGoals: { tokensPerStepMax: 1234, cacheShareMin: 0.5 },
+        },
+      });
+      const savedGoals = (
+        goalsSaved.structuredContent?.settings as {
+          efficiencyGoals?: { tokensPerStepMax?: number; cacheShareMin?: number };
+        }
+      ).efficiencyGoals;
+      assert.equal(savedGoals?.tokensPerStepMax, 1234);
+      assert.equal(savedGoals?.cacheShareMin, 0.5);
 
       // Enabling inline requires a restart because the host caches tools/list.
       const inlineSaved = await client.request<ToolCallResult>("tools/call", {
@@ -1051,7 +1097,7 @@ describe("dist/server.mjs", () => {
         "get_corpus_overview payload exceeds the 50 KiB cap",
       );
 
-      // Every v0.6.0 diagnostics kind must serve a small, well-formed payload.
+      // Every diagnostics kind must serve a small, well-formed payload.
       for (const kind of [
         "trace",
         "autopsy",
@@ -1060,6 +1106,7 @@ describe("dist/server.mjs", () => {
         "unused",
         "skill_tax",
         "taxonomy",
+        "efficiency",
       ] as const) {
         const diag = await client.request<ToolCallResult>("tools/call", {
           name: "get_context_diagnostics",
@@ -1456,7 +1503,7 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
 
       assert.deepEqual(
         Object.keys(handoff.inputSchema?.properties ?? {}).sort(),
-        ["conversationId", "locale", "mode"],
+        ["conversationId", "includeTranscript", "locale", "memberId", "mode", "scope"],
       );
     } finally {
       await client.close();
@@ -1503,6 +1550,36 @@ describe("v0.3.0 handoff and diagnostics tools", () => {
 
       assert.equal(payload.estimatedTokens, Math.ceil(markdown.length / 4));
       assert.ok(markdown.length <= 12_000, `markdown length was ${markdown.length}`);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("builds a group bundle from the direct-child manifest and rejects a foreign memberId", async () => {
+    const fixture = createHandoffFixture();
+    const client = await connectClient(clientOptions(fixture));
+    try {
+      const result = await client.request<ToolCallResult>("tools/call", {
+        name: "build_handoff_summary",
+        arguments: { scope: "group", mode: "standard" },
+      });
+      assert.notEqual(result.isError, true, "group handoff reported an error");
+      const payload = result.structuredContent ?? {};
+      assert.equal(payload.kind, "handoff_bundle");
+      assert.equal(payload.scope, "group");
+      assert.equal(payload.groupSource, "manifests");
+      const members = payload.members as Array<{ conversationId?: string }>;
+      assert.equal(members.length, 2, "root plus the manifest child");
+      assert.ok(
+        (payload.markdown as string).includes("CHILDUSERMARKER"),
+        "the child transcript is missing from the group markdown",
+      );
+
+      const foreign = await client.request<ToolCallResult>("tools/call", {
+        name: "build_handoff_summary",
+        arguments: { scope: "group", memberId: "not-in-this-group" },
+      });
+      assert.equal(foreign.isError, true, "a foreign memberId must be rejected");
     } finally {
       await client.close();
     }

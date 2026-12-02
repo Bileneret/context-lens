@@ -29,6 +29,21 @@ export type SurfaceSettings = {
  */
 export type CacheIndexMode = "auto" | "off";
 
+/**
+ * Model-efficiency goals persisted in `settings.json` (v0.7.0).
+ *
+ * `null` means "goal not set". Ranges are enforced by `storage.ts`, not by the
+ * Zod schema, so the server can salvage field by field.
+ */
+export type EfficiencyGoals = {
+  /** Upper bound of `(input + cacheRead) / plannerSteps`, in tokens (1..1e7). */
+  tokensPerStepMax: number | null;
+  /** Lower bound of `cacheRead / (input + cacheRead)` (0..1). */
+  cacheShareMin: number | null;
+  /** Lower bound of the TPS coverage ratio `n / total` (0..1). */
+  tpsCoverageMin: number | null;
+};
+
 /** Persistent, user-editable plugin settings. */
 export type TallySettings = {
   language: Language;
@@ -53,6 +68,11 @@ export type TallySettings = {
    * before v0.6.0 keep loading (`loadSettings` fills it with `"auto"`).
    */
   cacheIndex?: CacheIndexMode;
+  /**
+   * Model-efficiency thresholds; optional so settings written before v0.7.0
+   * keep loading (`loadSettings` fills it with all `null` goals).
+   */
+  efficiencyGoals?: EfficiencyGoals;
 };
 
 /**
@@ -72,6 +92,11 @@ export type TallySettingsPatch = {
   alerts?: Partial<AlertSettings>;
   /** Corpus index policy; omitted keeps the current value. */
   cacheIndex?: CacheIndexMode;
+  /**
+   * Partial efficiency-goal update. Omitted fields keep their current values,
+   * `null` clears a goal, and invalid values are ignored by `storage.ts`.
+   */
+  efficiencyGoals?: Partial<EfficiencyGoals>;
 };
 
 /** Recursively makes every property and array element read-only. */
@@ -104,6 +129,13 @@ export const DEFAULT_ALERT_SETTINGS: DeepReadonly<AlertSettings> = Object.freeze
   brokenCacheHitPercent: 30,
 });
 
+/** Efficiency-goal defaults: every threshold unset. */
+export const DEFAULT_EFFICIENCY_GOALS: DeepReadonly<EfficiencyGoals> = Object.freeze({
+  tokensPerStepMax: null,
+  cacheShareMin: null,
+  tpsCoverageMin: null,
+});
+
 /**
  * Settings used before `${PLUGIN_DATA}/settings.json` exists.
  *
@@ -119,6 +151,7 @@ export const DEFAULT_TALLY_SETTINGS: DeepReadonly<TallySettings> = Object.freeze
   pinnedConversationId: null,
   alerts: DEFAULT_ALERT_SETTINGS,
   cacheIndex: "auto",
+  efficiencyGoals: DEFAULT_EFFICIENCY_GOALS,
 });
 
 /** Shape of the locally stored session log that produced the numbers. */
@@ -543,6 +576,75 @@ export type HandoffSummaryPayload = {
   generatedAt: string;
 };
 
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 — Group handoff bundle (F-0.7.0.1 / F-0.7.0.2)                      */
+/* -------------------------------------------------------------------------- */
+
+/** Handoff subject: one conversation (default) or the active root plus children. */
+export type HandoffScope = "conversation" | "group";
+
+/** Where the member list of a group handoff came from. */
+export type HandoffGroupSource = "summaries" | "manifests" | "none";
+
+/** One bounded block of a group-handoff member. */
+export type HandoffMemberSection = {
+  id: "summary" | "transcript";
+  /** Length in UTF-16 code units of the block that was actually kept. */
+  chars: number;
+  /** `true` when the block had to be cut at its character limit. */
+  truncated: boolean;
+};
+
+/** One conversation participating in a group handoff. */
+export type HandoffMember = {
+  conversationId: string;
+  role: "root" | "child";
+  title: string;
+  model: string | null;
+  killed: boolean;
+  titleSource: "summaries" | "manifest" | "none";
+  /** `transcript` when a readable transcript supplied the summary. */
+  summarySource: "transcript" | "none";
+  transcriptIncluded: boolean;
+  /** Redacted member text, or `null` when nothing could be read / stored mode. */
+  markdown: string | null;
+  sections: HandoffMemberSection[];
+};
+
+/**
+ * Group handoff payload (`kind:"handoff_bundle"`).
+ *
+ * `markdown` is present only for an inline response. When the bundle had to be
+ * persisted, `inline` is `false`, `markdown` is `null` and `storedPath` points
+ * inside `${PLUGIN_DATA}/handoff/`; the member `markdown` fields are `null` too,
+ * so the response stays small (the file keeps the redacted text).
+ */
+export type HandoffBundlePayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "handoff_bundle";
+  scope: "group";
+  mode: HandoffMode;
+  conversationId: string | null;
+  generatedAt: string;
+  estimatedTokens: number;
+  markdown: string | null;
+  members: HandoffMember[];
+  bundleId: string;
+  sections: HandoffMemberSection[];
+  /** `byteLength(JSON.stringify(payload))` — the real tool-result cost. */
+  totalBytes: number;
+  /** `true` when at least one section was cut or the inline fallback trimmed. */
+  truncated: boolean;
+  inline: boolean;
+  storedPath: string | null;
+  redactionCount: number;
+  groupSource: HandoffGroupSource;
+  /** Valid direct children before the 25-member cap. */
+  childrenTotal: number;
+  /** `true` when a member summary/transcript hit its own character limit. */
+  membersTruncated: boolean;
+};
+
 /** One enabled plugin contributing skills and/or MCP servers (What-If view). */
 export type WhatIfPluginGroup = {
   name: string;
@@ -650,7 +752,8 @@ export type ContextDiagnosticsPayload =
   | WastePayload
   | UnusedPayload
   | SkillTaxPayload
-  | TaxonomyPayload;
+  | TaxonomyPayload
+  | ModelEfficiencyPayload;
 
 /* -------------------------------------------------------------------------- */
 /* v0.6.0 — Corpus, trace, autopsy, cache dynamics, waste, hygiene, taxonomy   */
@@ -892,6 +995,73 @@ export type TaxonomyPayload = {
   sumCheck: { partsSum: number; totalPromptTokens: number | null; ok: boolean };
   coverage: { mappedGroups: number; totalGroups: number };
   generatedAt: string;
+};
+
+/** How trustworthy one efficiency metric is. */
+export type EfficiencyConfidence = "exact" | "inferred" | "unavailable";
+
+/**
+ * One model-efficiency metric (v0.7.0, F-0.7.0.3).
+ *
+ * Unlike {@link Metric} the value is not a median: it is a ratio or a
+ * tokens-per-step quotient. `coverage` is `null` unless the metric is a
+ * fraction with a known denominator (only TPS coverage).
+ */
+export type EfficiencyMetric = {
+  /** Computed value, or `null` when the inputs cannot form one. */
+  value: number | null;
+  unit: "tokens/step" | "ratio";
+  coverage: { n: number; total: number } | null;
+  confidence: EfficiencyConfidence;
+};
+
+/** Stable ids of the three efficiency goals (v0.7.0). */
+export type EfficiencyGoalId =
+  | "tokens_per_step_max"
+  | "cache_share_min"
+  | "tps_coverage_min";
+
+/** Result of one goal against the observed metric. */
+export type EfficiencyGoalResult = {
+  id: EfficiencyGoalId;
+  threshold: number | null;
+  observed: number | null;
+  status: "ok" | "warn" | "breach" | "unset" | "unavailable";
+};
+
+/** Advisor codes the server can return for an efficiency window. */
+export type AdvisorCode =
+  | "within_goals"
+  | "tokens_per_step_high"
+  | "cache_share_low"
+  | "tps_coverage_low"
+  | "mixed"
+  | "insufficient_data";
+
+/** Verdict shown above the three metrics. */
+export type EfficiencyAdvisor = {
+  code: AdvisorCode;
+  direction: "more_efficient" | "less_efficient" | "neutral";
+  confidence: "inferred";
+};
+
+/** `kind:"efficiency"` payload: three metrics, a verdict and the goals. */
+export type ModelEfficiencyPayload = {
+  schemaVersion: typeof SCHEMA_VERSION;
+  kind: "efficiency";
+  conversationId?: string | null;
+  generatedAt: string;
+  /** Only the session window is defined; a post-checkpoint window is not. */
+  window: "session";
+  /** `true` when the session accumulators are a floor, not a full total. */
+  partial: boolean;
+  tokensPerStep: EfficiencyMetric;
+  cacheShare: EfficiencyMetric;
+  tpsCoverage: EfficiencyMetric;
+  /** Median tokens per second from the latency block; display only. */
+  tpsP50: number | null;
+  advisor: EfficiencyAdvisor;
+  goals: EfficiencyGoalResult[];
 };
 
 /** Everything the view needs to render a single snapshot. */

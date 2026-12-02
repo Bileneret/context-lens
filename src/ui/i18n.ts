@@ -12,6 +12,7 @@
 
 import { SCHEMA_VERSION } from "../shared/types.ts";
 import type {
+  AdvisorCode,
   AutopsyPayload,
   BreakdownCategory,
   BreakdownSource,
@@ -25,8 +26,13 @@ import type {
   CorpusPayload,
   DiagnosticInfoPayload,
   EffectiveLimitSource,
+  EfficiencyGoalId,
+  HandoffBundlePayload,
+  HandoffMode,
+  HandoffScope,
   HandoffSummaryPayload,
   Language,
+  ModelEfficiencyPayload,
   Provenance,
   SkillTaxPayload,
   TaxonomyPayload,
@@ -179,6 +185,9 @@ export const EN_MESSAGES = {
   "controls.eagerHint": "Comma-separated names whose full schemas count toward the prompt",
   "controls.saved": "Saved",
   "controls.invalidLimit": "Enter a positive number of tokens",
+  "controls.goalsTitle": "Efficiency goals",
+  "controls.goalsHint": "Percent fields accept 0–100; leave a field empty to unset it. Changes are saved with Apply.",
+  "controls.goalInvalid": "Enter a number in the allowed range",
 
   "summary.title": "Context Tally",
   "summary.state": "State",
@@ -386,6 +395,43 @@ export const EN_MESSAGES = {
   "taxonomy.row.chat_messages": "Chat messages",
   "taxonomy.row.plugins": "Plugins",
 
+  "controls.efficiency": "Efficiency",
+  "efficiency.title": "Model efficiency",
+  "efficiency.close": "Close",
+  "efficiency.refresh": "Refresh",
+  "efficiency.loading": "Reading efficiency data…",
+  "efficiency.error": "Could not read efficiency data.",
+  "efficiency.partial": "Partial session data: the values are a floor (inferred).",
+  "efficiency.tokensPerStep": "Tokens per planner step",
+  "efficiency.cacheShare": "Cache share",
+  "efficiency.tpsCoverage": "TPS coverage",
+  "efficiency.tpsP50": "Median TPS: {value}",
+  "efficiency.coverage": "{n} of {total} pairs",
+  "efficiency.confidence.exact": "exact",
+  "efficiency.confidence.inferred": "inferred",
+  "efficiency.confidence.unavailable": "n/a",
+  "efficiency.advisor.more_efficient": "More efficient",
+  "efficiency.advisor.less_efficient": "Less efficient",
+  "efficiency.advisor.neutral": "Within range",
+  "efficiency.code.within_goals": "Within goals",
+  "efficiency.code.tokens_per_step_high": "High tokens per step",
+  "efficiency.code.cache_share_low": "Low cache share",
+  "efficiency.code.tps_coverage_low": "Low TPS coverage",
+  "efficiency.code.mixed": "Several goals breached",
+  "efficiency.code.insufficient_data": "Not enough data",
+  "efficiency.goal.tokens_per_step_max": "Max tokens per step",
+  "efficiency.goal.cache_share_min": "Min cache share",
+  "efficiency.goal.tps_coverage_min": "Min TPS coverage",
+  "efficiency.status.ok": "ok",
+  "efficiency.status.warn": "warn",
+  "efficiency.status.breach": "breach",
+  "efficiency.status.unset": "not set",
+  "efficiency.status.unavailable": "n/a",
+  "efficiency.goalRow": "{observed} · limit {threshold}",
+  "efficiency.goalRowUnset": "{observed} · not set",
+  "efficiency.defaults":
+    "No goals set: default thresholds are 50K tokens/step, 30% cache share and 20% TPS coverage.",
+
   "corpus.title": "Corpus overview",
   "corpus.close": "Close",
   "corpus.refresh": "Refresh",
@@ -413,6 +459,9 @@ export const EN_MESSAGES = {
   "handoff.modeLabel": "Mode",
   "handoff.mode.standard": "Standard",
   "handoff.mode.structural": "Structural (no quotes)",
+  "handoff.scopeLabel": "Scope",
+  "handoff.scope.conversation": "Conversation",
+  "handoff.scope.group": "Group",
   "handoff.loading": "Building the handoff summary…",
   "handoff.error": "Could not build the handoff summary.",
   "handoff.empty": "No handoff content recorded for this conversation yet.",
@@ -421,11 +470,24 @@ export const EN_MESSAGES = {
   "handoff.redactedBadge": "Redacted {count} secrets",
   "handoff.truncatedBadge": "Trimmed to fit 1 MiB ({bytes} bytes)",
   "handoff.metaCounts": "{files} files · {commands} commands · {artifacts} artifacts",
+  "handoff.membersBadge": "{count} members",
+  "handoff.groupMeta": "{children} direct children · source: {source}",
+  "handoff.groupSource.summaries": "summaries",
+  "handoff.groupSource.manifests": "manifests",
+  "handoff.groupSource.none": "none",
+  "handoff.storedPathLabel": "Bundle file",
+  "handoff.copyPath": "Copy path",
+  "handoff.pathCopied": "Bundle path copied to clipboard",
+  "handoff.storedHint":
+    "The group bundle exceeds the inline limit. The redacted JSON was written inside the plugin data directory; copy the path below to open it.",
+  "handoff.memberAll": "All members",
+  "handoff.memberSelectAria": "Handoff only this member",
   "handoff.copy": "Copy Handoff",
   "handoff.copied": "Handoff copied to clipboard",
   "handoff.copyFailed": "Clipboard blocked — copy from the preview field instead",
   "handoff.startNewChat": "Start new chat",
   "handoff.newChatSent": "Handoff sent to a background chat",
+  "handoff.backgroundChatId": "Background chat: {id}",
   "handoff.newChatFallback": "Could not open a new chat — the handoff is copied instead",
   "handoff.askAiSummary": "Ask chat for AI summary",
   "handoff.aiSummarySent": "Summary request sent to this chat",
@@ -438,8 +500,13 @@ export const EN_MESSAGES = {
 
   "whatif.title": "What-If optimizer",
   "whatif.close": "Close",
-  "whatif.disclaimer": "Read-only simulation · local estimates (not savings)",
+  "whatif.disclaimer": "Read-only simulation · projected numbers are estimates, not savings",
   "whatif.reset": "Reset",
+  "whatif.baseline.manual": "Custom baseline",
+  "whatif.baseline.measured": "Measured baseline: {tokens}",
+  "whatif.baseline.aria": "Baseline prompt tokens",
+  "whatif.baseline.invalid": "Enter a whole number of tokens (0 or more)",
+  "whatif.baseline.none": "Measured baseline unavailable",
   "whatif.loading": "Loading the configuration catalog…",
   "whatif.error": "Could not load the What-If catalog.",
   "whatif.empty": "Nothing to simulate: no plugins, MCP servers, skills or rule files found.",
@@ -635,6 +702,9 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "controls.eagerHint": "Имена через запятую, чьи полные схемы учитываются в промпте",
   "controls.saved": "Сохранено",
   "controls.invalidLimit": "Введите положительное число токенов",
+  "controls.goalsTitle": "Цели эффективности",
+  "controls.goalsHint": "Поля процентов принимают 0–100; пустое поле снимает цель. Изменения сохраняются кнопкой «Применить».",
+  "controls.goalInvalid": "Введите число в допустимом диапазоне",
 
   "summary.title": "Context Tally",
   "summary.state": "Состояние",
@@ -842,6 +912,43 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "taxonomy.row.chat_messages": "Сообщения чата",
   "taxonomy.row.plugins": "Плагины",
 
+  "controls.efficiency": "Эффективность",
+  "efficiency.title": "Эффективность модели",
+  "efficiency.close": "Закрыть",
+  "efficiency.refresh": "Обновить",
+  "efficiency.loading": "Чтение данных об эффективности…",
+  "efficiency.error": "Не удалось прочитать данные об эффективности.",
+  "efficiency.partial": "Неполные данные сессии: значения — нижняя оценка (inferred).",
+  "efficiency.tokensPerStep": "Токенов на шаг планировщика",
+  "efficiency.cacheShare": "Доля кэша",
+  "efficiency.tpsCoverage": "Покрытие TPS",
+  "efficiency.tpsP50": "Медиана TPS: {value}",
+  "efficiency.coverage": "{n} из {total} пар",
+  "efficiency.confidence.exact": "точно",
+  "efficiency.confidence.inferred": "оценка",
+  "efficiency.confidence.unavailable": "н/д",
+  "efficiency.advisor.more_efficient": "Эффективнее",
+  "efficiency.advisor.less_efficient": "Менее эффективно",
+  "efficiency.advisor.neutral": "В пределах нормы",
+  "efficiency.code.within_goals": "В рамках целей",
+  "efficiency.code.tokens_per_step_high": "Много токенов на шаг",
+  "efficiency.code.cache_share_low": "Низкая доля кэша",
+  "efficiency.code.tps_coverage_low": "Низкое покрытие TPS",
+  "efficiency.code.mixed": "Нарушено несколько целей",
+  "efficiency.code.insufficient_data": "Недостаточно данных",
+  "efficiency.goal.tokens_per_step_max": "Макс. токенов на шаг",
+  "efficiency.goal.cache_share_min": "Мин. доля кэша",
+  "efficiency.goal.tps_coverage_min": "Мин. покрытие TPS",
+  "efficiency.status.ok": "норма",
+  "efficiency.status.warn": "внимание",
+  "efficiency.status.breach": "нарушено",
+  "efficiency.status.unset": "не задано",
+  "efficiency.status.unavailable": "н/д",
+  "efficiency.goalRow": "{observed} · порог {threshold}",
+  "efficiency.goalRowUnset": "{observed} · порог не задан",
+  "efficiency.defaults":
+    "Цели не заданы: по умолчанию 50K токенов/шаг, 30% доли кэша и 20% покрытия TPS.",
+
   "corpus.title": "Обзор корпуса",
   "corpus.close": "Закрыть",
   "corpus.refresh": "Обновить",
@@ -869,6 +976,9 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "handoff.modeLabel": "Режим",
   "handoff.mode.standard": "Стандартный",
   "handoff.mode.structural": "Структурный (без цитат)",
+  "handoff.scopeLabel": "Охват",
+  "handoff.scope.conversation": "Беседа",
+  "handoff.scope.group": "Группа",
   "handoff.loading": "Сборка сводки для переноса…",
   "handoff.error": "Не удалось собрать сводку для переноса.",
   "handoff.empty": "Для этого диалога пока нет содержимого для переноса.",
@@ -877,11 +987,24 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
   "handoff.redactedBadge": "Скрыто секретов: {count}",
   "handoff.truncatedBadge": "Обрезано до 1 МиБ ({bytes} байт)",
   "handoff.metaCounts": "{files} файлов · {commands} команд · {artifacts} артефактов",
+  "handoff.membersBadge": "Участников: {count}",
+  "handoff.groupMeta": "Прямых детей: {children} · источник: {source}",
+  "handoff.groupSource.summaries": "сводки",
+  "handoff.groupSource.manifests": "манифесты",
+  "handoff.groupSource.none": "нет",
+  "handoff.storedPathLabel": "Файл бандла",
+  "handoff.copyPath": "Копировать путь",
+  "handoff.pathCopied": "Путь к бандлу скопирован в буфер",
+  "handoff.storedHint":
+    "Групповой бандл превышает инлайн-лимит. Отредактированный JSON записан в каталог данных плагина; скопируйте путь ниже, чтобы открыть его.",
+  "handoff.memberAll": "Все участники",
+  "handoff.memberSelectAria": "Handoff только этого участника",
   "handoff.copy": "Копировать handoff",
   "handoff.copied": "Handoff скопирован в буфер",
   "handoff.copyFailed": "Буфер недоступен — скопируйте из поля предпросмотра",
   "handoff.startNewChat": "Новый чат",
   "handoff.newChatSent": "Handoff отправлен в фоновый чат",
+  "handoff.backgroundChatId": "Фоновая беседа: {id}",
   "handoff.newChatFallback": "Не удалось открыть новый чат — handoff скопирован в буфер",
   "handoff.askAiSummary": "Попросить ИИ о сводке",
   "handoff.aiSummarySent": "Запрос сводки отправлен в этот чат",
@@ -894,8 +1017,13 @@ export const RU_MESSAGES: Record<MessageKey, string> = {
 
   "whatif.title": "Оптимизатор What-If",
   "whatif.close": "Закрыть",
-  "whatif.disclaimer": "Симуляция только для чтения · локальные оценки, не экономия",
+  "whatif.disclaimer": "Симуляция только для чтения · прогноз — оценка, а не экономия",
   "whatif.reset": "Сброс",
+  "whatif.baseline.manual": "Своя база сравнения",
+  "whatif.baseline.measured": "Измеренная база: {tokens}",
+  "whatif.baseline.aria": "Токены базового промпта",
+  "whatif.baseline.invalid": "Целое число токенов, 0 или больше",
+  "whatif.baseline.none": "Измеренная база недоступна",
   "whatif.loading": "Загрузка каталога конфигурации…",
   "whatif.error": "Не удалось загрузить каталог What-If.",
   "whatif.empty": "Нечего симулировать: плагины, MCP-серверы, навыки и файлы правил не найдены.",
@@ -1001,6 +1129,74 @@ export function isInlineSurface(
 }
 
 /* -------------------------------------------------------------------------- */
+/* Background chat result metadata                                            */
+/* -------------------------------------------------------------------------- */
+
+/** `_meta` key Antigravity uses for the `ui/message` routing hints. */
+const ANTIGRAVITY_MESSAGE_META = "com.google.antigravity/message";
+
+/** Ids are opaque; anything longer than this is a host bug, not an id. */
+const MAX_CONVERSATION_ID_LENGTH = 256;
+
+/**
+ * Pulls the background conversation id out of a `ui/message` result.
+ *
+ * The SDK result schema is passthrough, so a host may return the id under
+ * `_meta["com.google.antigravity/message"].conversationId`. Anything else
+ * (missing, malformed, control characters, an unreasonable length) yields
+ * `null` and the caller keeps its neutral "sent to a background chat" text.
+ * Pure and DOM-free: unit-testable without a browser.
+ */
+export function extractBackgroundConversationId(result: unknown): string | null {
+  if (!isPlainObject(result)) return null;
+
+  const meta = result["_meta"];
+  if (!isPlainObject(meta)) return null;
+
+  const message = meta[ANTIGRAVITY_MESSAGE_META];
+  if (!isPlainObject(message)) return null;
+
+  const raw = message["conversationId"];
+  if (typeof raw !== "string") return null;
+
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_CONVERSATION_ID_LENGTH) return null;
+  // Control characters (including newlines and NUL) never belong in an id and
+  // would make the status line hard to read or copy.
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+
+  return trimmed;
+}
+
+/** Minimal shape of a `ui/message` result the F.7 helper reads. */
+export type BackgroundChatResult = {
+  /** F-7 contract: the host may report the chat id at the top level. */
+  conversationId?: string;
+  _meta?: unknown;
+};
+
+/**
+ * Background chat id from a `ui/message` result (F.7).
+ *
+ * Prefers the top-level `conversationId` the contract allows and falls back to
+ * the documented `_meta["com.google.antigravity/message"].conversationId`.
+ * Both candidates go through {@link extractBackgroundConversationId}, so
+ * trimming, control-character and length rules stay in one place.
+ */
+export function backgroundConversationId(
+  result: BackgroundChatResult | null | undefined,
+): string | null {
+  if (result === null || result === undefined) return null;
+  if (typeof result.conversationId === "string") {
+    const direct = extractBackgroundConversationId({
+      _meta: { [ANTIGRAVITY_MESSAGE_META]: { conversationId: result.conversationId } },
+    });
+    if (direct !== null) return direct;
+  }
+  return extractBackgroundConversationId(result);
+}
+
+/* -------------------------------------------------------------------------- */
 /* Structured tool results                                                    */
 /* -------------------------------------------------------------------------- */
 
@@ -1045,6 +1241,7 @@ export type ClassifiedToolResult =
   | { kind: "what_if"; payload: WhatIfCatalogPayload }
   | { kind: "env"; payload: DiagnosticInfoPayload }
   | { kind: "handoff"; payload: HandoffSummaryPayload }
+  | { kind: "handoff_bundle"; payload: HandoffBundlePayload }
   | { kind: "corpus"; payload: CorpusPayload }
   | { kind: "trace"; payload: TracePayload }
   | { kind: "autopsy"; payload: AutopsyPayload }
@@ -1053,6 +1250,7 @@ export type ClassifiedToolResult =
   | { kind: "unused"; payload: UnusedPayload }
   | { kind: "skill_tax"; payload: SkillTaxPayload }
   | { kind: "taxonomy"; payload: TaxonomyPayload }
+  | { kind: "efficiency"; payload: ModelEfficiencyPayload }
   | { kind: "unknown" };
 
 /**
@@ -1101,6 +1299,20 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
 
   if (schemaMatches && value.kind === "env" && typeof value.text === "string") {
     return { kind: "env", payload: value as unknown as DiagnosticInfoPayload };
+  }
+
+  // The group bundle is matched **before** the single-conversation handoff:
+  // both carry `mode`, and an inline bundle also carries a Markdown string.
+  if (
+    schemaMatches &&
+    value.kind === "handoff_bundle" &&
+    value.scope === "group" &&
+    Array.isArray(value.members) &&
+    Array.isArray(value.sections) &&
+    typeof value.inline === "boolean" &&
+    (value.markdown === null || typeof value.markdown === "string")
+  ) {
+    return { kind: "handoff_bundle", payload: value as unknown as HandoffBundlePayload };
   }
 
   if (
@@ -1177,6 +1389,18 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
   }
 
   if (
+    schemaMatches &&
+    value.kind === "efficiency" &&
+    isPlainObject(value.tokensPerStep) &&
+    isPlainObject(value.cacheShare) &&
+    isPlainObject(value.tpsCoverage) &&
+    isPlainObject(value.advisor) &&
+    Array.isArray(value.goals)
+  ) {
+    return { kind: "efficiency", payload: value as unknown as ModelEfficiencyPayload };
+  }
+
+  if (
     typeof schemaVersion === "number" &&
     typeof value.status === "string" &&
     Array.isArray(value.categories)
@@ -1185,6 +1409,119 @@ export function classifyToolResult(value: unknown): ClassifiedToolResult {
   }
 
   return { kind: "unknown" };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Handoff request and view helpers                                           */
+/* -------------------------------------------------------------------------- */
+
+/** Inputs of one `build_handoff_summary` call. */
+export type HandoffToolArgsInput = {
+  mode: HandoffMode;
+  locale: Language;
+  scope: HandoffScope;
+  conversationId?: string | null;
+  includeTranscript?: boolean;
+  memberId?: string | null;
+};
+
+/**
+ * Builds the arguments for `build_handoff_summary`.
+ *
+ * `memberId` and `includeTranscript` are group-only: the server ignores them
+ * for a single conversation, so the caller never sends them there. Structural
+ * mode forces transcripts off, matching the server contract.
+ */
+export function buildHandoffToolArgs(input: HandoffToolArgsInput): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    mode: input.mode,
+    locale: input.locale,
+    scope: input.scope,
+  };
+
+  const conversationId = input.conversationId?.trim() ?? "";
+  if (conversationId.length > 0) args.conversationId = conversationId;
+
+  if (input.scope === "group") {
+    args.includeTranscript =
+      input.mode === "structural" ? false : input.includeTranscript !== false;
+    const memberId = input.memberId?.trim() ?? "";
+    if (memberId.length > 0) args.memberId = memberId;
+  }
+
+  return args;
+}
+
+/** How the panel should present one handoff payload (DOM-free). */
+export type HandoffViewPlan = {
+  /** Textarea value / copy source, or `null` when nothing is inline. */
+  markdown: string | null;
+  /** Absolute path of the stored bundle inside the plugin data directory. */
+  storedPath: string | null;
+  showMarkdown: boolean;
+  showEmpty: boolean;
+  showStoredPath: boolean;
+};
+
+/**
+ * Splits "payload has text", "payload was stored on disk" and "payload is
+ * really empty".
+ *
+ * A bundle persisted because it exceeded the inline limit has `markdown:null`;
+ * that is a normal outcome, so it must not surface as `handoff.empty`.
+ */
+export function resolveHandoffView(
+  payload: HandoffSummaryPayload | HandoffBundlePayload,
+): HandoffViewPlan {
+  const bundle = "kind" in payload && payload.kind === "handoff_bundle" ? payload : null;
+  const markdown = payload.markdown;
+  const storedPath = bundle?.storedPath ?? null;
+  const hasText = typeof markdown === "string" && markdown.trim().length > 0;
+
+  return {
+    markdown,
+    storedPath,
+    showMarkdown: hasText,
+    // Only an inline payload can be empty; `null` means stored mode.
+    showEmpty: markdown !== null && !hasText,
+    showStoredPath: storedPath !== null && storedPath.length > 0,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Efficiency labels                                                          */
+/* -------------------------------------------------------------------------- */
+
+/** Localised verdict code ("Low cache share", "Mixed", ...). */
+export function efficiencyAdvisorText(
+  locale: Language | string | null | undefined,
+  code: AdvisorCode,
+): string {
+  return t(locale, `efficiency.code.${code}` as MessageKey);
+}
+
+/** Localised direction of the verdict. */
+export function efficiencyDirectionText(
+  locale: Language | string | null | undefined,
+  direction: "more_efficient" | "less_efficient" | "neutral",
+): string {
+  return t(locale, `efficiency.advisor.${direction}` as MessageKey);
+}
+
+/** Localised goal name. */
+export function efficiencyGoalText(
+  locale: Language | string | null | undefined,
+  id: EfficiencyGoalId,
+): string {
+  return t(locale, `efficiency.goal.${id}` as MessageKey);
+}
+
+/** Localised goal status (`ok`, `warn`, `breach`, `unset`, `unavailable`). */
+export function efficiencyStatusText(
+  locale: Language | string | null | undefined,
+  status: "ok" | "warn" | "breach" | "unset" | "unavailable",
+): string {
+  return t(locale, `efficiency.status.${status}` as MessageKey);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1806,6 +2143,9 @@ export function breakdownSourceLabel(
 /** Simulated loading mode of one MCP server. */
 export type WhatIfMcpMode = "lazy" | "eager";
 
+/** Where the prompt baseline of the projection comes from. */
+export type WhatIfBaselineSource = "measured" | "manual";
+
 /**
  * Everything the user has toggled in the What-If panel.
  *
@@ -1819,6 +2159,14 @@ export type WhatIfSimState = {
   mcpModeOverrides: ReadonlyMap<string, WhatIfMcpMode>;
   disabledSkills: ReadonlySet<string>;
   disabledMetaFiles: ReadonlySet<string>;
+  /**
+   * `measured` keeps the catalog's own prompt baseline; `manual` substitutes
+   * {@link WhatIfSimState.manualBaselineTokens}. Optional so older literals keep
+   * their meaning (absent = measured).
+   */
+  baselineSource?: WhatIfBaselineSource;
+  /** User-entered baseline in the manual mode; ignored unless valid. */
+  manualBaselineTokens?: number | null;
 };
 
 /** Outcome of one simulation pass over the catalog. */
@@ -1844,6 +2192,8 @@ export function createEmptyWhatIfSimState(): {
   mcpModeOverrides: Map<string, WhatIfMcpMode>;
   disabledSkills: Set<string>;
   disabledMetaFiles: Set<string>;
+  baselineSource: WhatIfBaselineSource;
+  manualBaselineTokens: number | null;
 } {
   return {
     disabledPlugins: new Set<string>(),
@@ -1851,7 +2201,21 @@ export function createEmptyWhatIfSimState(): {
     mcpModeOverrides: new Map<string, WhatIfMcpMode>(),
     disabledSkills: new Set<string>(),
     disabledMetaFiles: new Set<string>(),
+    baselineSource: "measured",
+    manualBaselineTokens: null,
   };
+}
+
+/**
+ * Returns the manual baseline only when it is a whole, non-negative, safe
+ * token count; anything else (negative, fractional, NaN, Infinity, a string)
+ * degrades to `null`, which the caller renders as an unavailable projection.
+ */
+export function validManualBaselineTokens(value: unknown): number | null {
+  if (typeof value !== "number") return null;
+  if (!Number.isInteger(value)) return null;
+  if (value < 0 || value > Number.MAX_SAFE_INTEGER) return null;
+  return value;
 }
 
 /**
@@ -1960,11 +2324,17 @@ export function computeWhatIfSavings(
     if ((override === "eager") !== server.eager) activeChangesCount += 1;
   }
 
-  const baselinePromptTokens =
+  const catalogBaselineTokens =
     catalog.baselinePromptTokens !== null &&
     Number.isFinite(catalog.baselinePromptTokens)
       ? catalog.baselinePromptTokens
       : null;
+  // The manual base is a user estimate. While it is active an unusable value
+  // keeps the projection unavailable instead of silently reverting to the
+  // catalog, so the banner never contradicts the input hint.
+  const manualBaselineTokens = validManualBaselineTokens(sim.manualBaselineTokens);
+  const baselinePromptTokens =
+    sim.baselineSource === "manual" ? manualBaselineTokens : catalogBaselineTokens;
   const projectedPromptTokens =
     baselinePromptTokens === null
       ? null

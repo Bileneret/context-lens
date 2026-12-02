@@ -64,6 +64,11 @@ function rawPatch(value: unknown): TallySettingsPatch {
   return { windowLimitOverrides: { "chat-a": value } } as unknown as TallySettingsPatch;
 }
 
+/** Goal patch with a raw value, bypassing the typed `EfficiencyGoals` shape. */
+function rawGoals(value: unknown): TallySettingsPatch {
+  return { efficiencyGoals: value } as unknown as TallySettingsPatch;
+}
+
 describe("limit override patches (applyLimitPatch via saveSettings)", () => {
   it("keeps the existing override for 0 < raw < 1 instead of deleting it", () => {
     for (const raw of [0.5, 0.9, 0.001]) {
@@ -277,5 +282,135 @@ describe("cacheIndex setting (v0.6.0)", () => {
     assert.equal(loaded.cacheIndex, "auto");
     // Only the bad field is reset, so the valid neighbour survives.
     assert.equal(loaded.language, "ru");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* v0.7.0 — efficiency goals                                                  */
+/* -------------------------------------------------------------------------- */
+
+describe("efficiencyGoals setting (v0.7.0)", () => {
+  it("defaults to all-null goals", () => {
+    const directory = makeTempDir();
+    assert.deepEqual(loadSettings(directory).efficiencyGoals, {
+      tokensPerStepMax: null,
+      cacheShareMin: null,
+      tpsCoverageMin: null,
+    });
+    assert.deepEqual(DEFAULT_TALLY_SETTINGS.efficiencyGoals, {
+      tokensPerStepMax: null,
+      cacheShareMin: null,
+      tpsCoverageMin: null,
+    });
+  });
+
+  it("treats an absent field as defaults without backing up the file", () => {
+    const directory = makeTempDir();
+    // This is the exact shape of a pre-v0.7.0 settings.json.
+    writeFileSync(settingsPath(directory), JSON.stringify({ language: "ru" }), "utf8");
+
+    const saved = saveSettings(directory, { eagerMcpServers: ["context7"] });
+    assert.equal(saved.language, "ru");
+    assert.deepEqual(saved.efficiencyGoals, {
+      tokensPerStepMax: null,
+      cacheShareMin: null,
+      tpsCoverageMin: null,
+    });
+    // Absent goals are not corruption, so no `.bak` is written.
+    assert.equal(existsSync(`${settingsPath(directory)}.bak`), false);
+  });
+
+  it("salvages an invalid on-disk value and keeps valid neighbours", () => {
+    const directory = makeTempDir();
+    writeFileSync(
+      settingsPath(directory),
+      JSON.stringify({
+        language: "ru",
+        efficiencyGoals: {
+          tokensPerStepMax: "high",
+          cacheShareMin: 5,
+          tpsCoverageMin: -1,
+        },
+      }),
+      "utf8",
+    );
+
+    const loaded = loadSettings(directory);
+    assert.deepEqual(loaded.efficiencyGoals, {
+      tokensPerStepMax: null,
+      cacheShareMin: null,
+      tpsCoverageMin: null,
+    });
+    assert.equal(loaded.language, "ru");
+    // The corruption is real, so the original text is preserved before the save.
+    saveSettings(directory, {});
+    assert.equal(existsSync(`${settingsPath(directory)}.bak`), true);
+  });
+
+  it("salvages only the bad goal field", () => {
+    const directory = makeTempDir();
+    writeFileSync(
+      settingsPath(directory),
+      JSON.stringify({
+        efficiencyGoals: {
+          tokensPerStepMax: 50_000,
+          cacheShareMin: 0.3,
+          tpsCoverageMin: 2,
+        },
+      }),
+      "utf8",
+    );
+
+    assert.deepEqual(loadSettings(directory).efficiencyGoals, {
+      tokensPerStepMax: 50_000,
+      cacheShareMin: 0.3,
+      tpsCoverageMin: null,
+    });
+  });
+
+  it("resets a non-object goals field to defaults", () => {
+    const directory = makeTempDir();
+    writeFileSync(
+      settingsPath(directory),
+      JSON.stringify({ efficiencyGoals: "none" }),
+      "utf8",
+    );
+
+    assert.deepEqual(loadSettings(directory).efficiencyGoals, {
+      tokensPerStepMax: null,
+      cacheShareMin: null,
+      tpsCoverageMin: null,
+    });
+  });
+
+  it("rejects a fractional tokensPerStepMax from disk and from a patch", () => {
+    const directory = makeTempDir();
+    writeFileSync(
+      settingsPath(directory),
+      JSON.stringify({
+        efficiencyGoals: { tokensPerStepMax: 1500.5, cacheShareMin: 0.5 },
+      }),
+      "utf8",
+    );
+
+    // The fraction is corruption, so only that field resets to null.
+    assert.deepEqual(loadSettings(directory).efficiencyGoals, {
+      tokensPerStepMax: null,
+      cacheShareMin: 0.5,
+      tpsCoverageMin: null,
+    });
+
+    // A valid whole value must survive a fractional patch.
+    saveSettings(directory, { efficiencyGoals: { tokensPerStepMax: 5_000 } });
+    const merged = saveSettings(directory, rawGoals({ tokensPerStepMax: 1500.5 }));
+    assert.deepEqual(merged.efficiencyGoals, {
+      tokensPerStepMax: 5_000,
+      cacheShareMin: 0.5,
+      tpsCoverageMin: null,
+    });
+
+    // `null` keeps meaning "goal unset".
+    const cleared = saveSettings(directory, rawGoals({ tokensPerStepMax: null }));
+    assert.equal(cleared.efficiencyGoals?.tokensPerStepMax, null);
   });
 });

@@ -12,7 +12,8 @@
 
 import type { Language, WhatIfCatalogPayload, WhatIfMcpServer, WhatIfMetaFile } from "../../shared/types.ts";
 import {
-  computeWhatIfSavings, createEmptyWhatIfSimState, formatPercent, formatTokens, t, whatIfMetaKey,
+  computeWhatIfSavings, createEmptyWhatIfSimState, formatPercent, formatTokens, t,
+  validManualBaselineTokens, whatIfMetaKey,
 } from "../i18n.ts";
 import { clear, el, setHidden, setPressed, setText } from "./dom.ts";
 
@@ -57,6 +58,18 @@ function isCatalogEmpty(catalog: WhatIfCatalogPayload): boolean {
   );
 }
 
+/**
+ * Whole tokens only; an empty or partially typed field means "no manual base
+ * yet". The `/^\d+$/` gate mirrors `ControlsBar` and keeps `Number()` from
+ * accepting exponential (`1e5`), hexadecimal (`0x10`) or signed spellings.
+ */
+export function parseBaselineInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (!/^\d+$/.test(trimmed)) return null;
+  return validManualBaselineTokens(Number(trimmed));
+}
+
 export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelView {
   /* -------------------------------------------------------------- structure */
 
@@ -91,6 +104,26 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     children: [savingsValue, projected, changes],
   });
 
+  // The baseline form lives *outside* `body` on purpose: `renderBody` clears its
+  // container on every toggle, which would destroy the focused input and the
+  // caret position mid-typing.
+  const baselineName = el("span", {
+    className: "tally-whatif__name", text: t("en", "whatif.baseline.manual"),
+  });
+  const baselineToggle = el("input", { attrs: { type: "checkbox" } });
+  const baselineLabel = el("label", {
+    className: "tally-whatif__baseline-toggle", children: [baselineToggle, baselineName],
+  });
+  const baselineInput = el("input", {
+    className: "tally-input tally-whatif__baseline-input",
+    attrs: { type: "number", min: "0", step: "1", inputmode: "numeric" },
+  });
+  const baselineHint = el("span", { className: "tally-whatif__baseline-hint" });
+  const baselineForm = el("div", {
+    className: "tally-whatif__baseline",
+    children: [baselineLabel, baselineInput, baselineHint],
+  });
+
   const statusLine = el("p", {
     className: "tally-whatif__status", attrs: { role: "status" },
   });
@@ -100,7 +133,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
   const element = el("section", {
     className: "tally-whatif",
     attrs: { "aria-labelledby": TITLE_ID },
-    children: [header, savingsBanner, disclaimer, statusLine, body],
+    children: [header, savingsBanner, baselineForm, disclaimer, statusLine, body],
   });
   setHidden(element, true);
 
@@ -149,6 +182,42 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
 
   function tokenSpan(tokens: number): HTMLElement {
     return el("span", { className: "tally-whatif__tokens", text: formatTokens(tokens) });
+  }
+
+  function measuredBaselineTokens(): number | null {
+    if (state.status !== "ready") return null;
+    const value = state.catalog.baselinePromptTokens;
+    return value !== null && Number.isFinite(value) ? value : null;
+  }
+
+  /** Re-labels and re-syncs the persistent baseline form (never inside `body`). */
+  function renderBaseline(): void {
+    const manual = sim.baselineSource === "manual";
+    baselineToggle.checked = manual;
+    baselineInput.disabled = !manual;
+    setText(baselineName, t(locale, "whatif.baseline.manual"));
+    baselineInput.setAttribute("aria-label", t(locale, "whatif.baseline.aria"));
+
+    // Never fight the caret: a re-render while the user types must not rewrite
+    // the field. The value is only pushed when focus lives elsewhere.
+    if (document.activeElement !== baselineInput) {
+      const nextValue =
+        manual && sim.manualBaselineTokens !== null ? String(sim.manualBaselineTokens) : "";
+      if (baselineInput.value !== nextValue) baselineInput.value = nextValue;
+    }
+
+    const measured = measuredBaselineTokens();
+    let hint: string;
+    if (manual && sim.manualBaselineTokens === null) {
+      // The active manual base has no usable value: the projection is
+      // unavailable, so the hint asks for one instead of quoting the catalog.
+      hint = t(locale, "whatif.baseline.invalid");
+    } else if (measured === null) {
+      hint = t(locale, "whatif.baseline.none");
+    } else {
+      hint = t(locale, "whatif.baseline.measured", { tokens: formatTokens(measured) });
+    }
+    setText(baselineHint, hint);
   }
 
   /* ------------------------------------------------------------------- rows */
@@ -373,7 +442,9 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
       // One simulation pass feeds the banner, the Reset button and the rows.
       const savings = computeWhatIfSavings(state.catalog, sim);
       renderBanner(savings);
-      resetButton.disabled = savings.activeChangesCount === 0;
+      renderBaseline();
+      resetButton.disabled =
+        savings.activeChangesCount === 0 && sim.baselineSource !== "manual";
       renderStatus();
       // The status line already explains an empty catalog; four empty sections
       // would only repeat it.
@@ -383,6 +454,7 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
     }
 
     renderBanner(null);
+    renderBaseline();
     resetButton.disabled = true;
     renderStatus();
     clear(body);
@@ -392,6 +464,27 @@ export function createWhatIfPanel(callbacks: WhatIfPanelCallbacks): WhatIfPanelV
 
   resetButton.addEventListener("click", () => {
     sim = createEmptyWhatIfSimState();
+    render();
+  });
+  baselineToggle.addEventListener("change", () => {
+    if (baselineToggle.checked) {
+      sim.baselineSource = "manual";
+      // Enabling with an empty field prefills it with the measured value so the
+      // projection never silently jumps to "n/a".
+      if (sim.manualBaselineTokens === null) {
+        const parsed = parseBaselineInput(baselineInput.value);
+        const measured = measuredBaselineTokens();
+        sim.manualBaselineTokens =
+          parsed ?? (measured !== null ? Math.round(measured) : null);
+      }
+    } else {
+      sim.baselineSource = "measured";
+    }
+    render();
+  });
+  baselineInput.addEventListener("input", () => {
+    sim.baselineSource = "manual";
+    sim.manualBaselineTokens = parseBaselineInput(baselineInput.value);
     render();
   });
   closeButton.addEventListener("click", () => callbacks.onClose());

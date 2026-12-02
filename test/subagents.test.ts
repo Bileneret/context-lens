@@ -8,6 +8,7 @@ import { resolveGeminiPaths } from "../src/server/paths.ts";
 import {
   buildSubagentTree,
   MAX_DIRECT_CHILDREN,
+  resolveDirectChildren,
   subagentManifestPath,
 } from "../src/server/subagents.ts";
 import type { SummaryRow } from "../src/server/summaries.ts";
@@ -154,6 +155,34 @@ describe("buildSubagentTree", () => {
     assert.equal(stub.opens.length, 2);
   });
 
+  it("skips unsafe summary ids before any manifest or child-db path", async () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    mkdirSync(root.conversationsDir, { recursive: true });
+    writeFileSync(path.join(root.conversationsDir, "child-1.db"), "");
+
+    const stub = makeSqliteStub(genBlob(10, 5));
+    const tree = await buildSubagentTree({
+      activeId: "active",
+      summaries: [
+        summary({ id: "active" }),
+        // A summary row is untrusted input; this id must never reach a path.
+        summary({ id: "../escape", parentId: "active", nestingDepth: 1 }),
+        summary({ id: "child-1", parentId: "active", nestingDepth: 1 }),
+      ],
+      paths: root,
+      readChildTokens: true,
+      dbOptions: { loadSqlite: async () => stub.sqlite },
+    });
+
+    assert.ok(tree);
+    assert.deepEqual(tree.nodes.map((node) => node.id), ["child-1"]);
+    // Only the safe child's database was opened, inside the conversations dir.
+    assert.deepEqual(stub.opens, [path.join(root.conversationsDir, "child-1.db")]);
+    // The unsafe row is not counted as a known or missing manifest either.
+    assert.equal(tree.manifestsKnown, 0);
+    assert.equal(tree.manifestsMissing, 1);
+  });
+
   it("caps the direct children at MAX_DIRECT_CHILDREN", async () => {
     const root = resolveGeminiPaths(makeTempDir());
     mkdirSync(root.conversationsDir, { recursive: true });
@@ -213,5 +242,112 @@ describe("buildSubagentTree", () => {
       await buildSubagentTree({ activeId: "active", summaries: [], paths: root }),
       null,
     );
+  });
+
+  it("does not mix stale manifests into an empty summaries database", async () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    writeManifest(root, "active", "stale-child");
+
+    const tree = await buildSubagentTree({
+      activeId: "active",
+      summaries: [],
+      summariesStatus: "empty",
+      paths: root,
+      readChildTokens: false,
+    });
+
+    assert.equal(tree, null);
+  });
+});
+
+describe("resolveDirectChildren", () => {
+  it("filters unsafe ids, deduplicates, drops self-parents and counts before the cap", () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    const summaries = [
+      summary({ id: "active" }),
+      summary({ id: "child-1", parentId: "active", nestingDepth: 1 }),
+      // Duplicate row: counted once, killed is OR-ed.
+      summary({ id: "child-1", parentId: "active", nestingDepth: 1, killed: true }),
+      summary({ id: "child-2", parentId: "active", nestingDepth: 1, killed: true }),
+      // Self-parent must never become a child.
+      summary({ id: "active", parentId: "active", nestingDepth: 1 }),
+      // Not path-safe.
+      summary({ id: "bad id", parentId: "active", nestingDepth: 1 }),
+      summary({ id: "grandchild", parentId: "child-1", nestingDepth: 2 }),
+      summary({ id: "other-root" }),
+    ];
+
+    const children = resolveDirectChildren({ activeId: "active", summaries, paths: root });
+
+    assert.equal(children.groupSource, "summaries");
+    assert.deepEqual(children.ids, ["child-1", "child-2"]);
+    assert.equal(children.childrenTotal, 2);
+    assert.equal(children.skippedUnsafe, 1);
+    assert.equal(children.killed.get("child-1"), true);
+    assert.equal(children.killed.get("child-2"), true);
+  });
+
+  it("caps ids at 25 but reports the pre-cap total", () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    const summaries = [
+      summary({ id: "active" }),
+      ...Array.from({ length: 30 }, (_, index) =>
+        summary({ id: `child-${index}`, parentId: "active", nestingDepth: 1 }),
+      ),
+    ];
+
+    const children = resolveDirectChildren({ activeId: "active", summaries, paths: root });
+
+    assert.equal(MAX_DIRECT_CHILDREN, 25);
+    assert.equal(children.ids.length, 25);
+    assert.equal(children.childrenTotal, 30);
+    assert.equal(children.groupSource, "summaries");
+  });
+
+  it("falls back to manifests when summaries are absent", () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    writeManifest(root, "active", "child-1");
+    writeManifest(root, "active", "child-2");
+    // Unsafe manifest stem is skipped and counted, not read.
+    const directory = path.join(root.brainDir, "active", ".system_generated", "subagents");
+    writeFileSync(path.join(directory, "bad id.json"), "{}", "utf8");
+
+    const children = resolveDirectChildren({ activeId: "active", summaries: [], paths: root });
+
+    assert.equal(children.groupSource, "manifests");
+    assert.deepEqual(children.ids, ["child-1", "child-2"]);
+    assert.equal(children.childrenTotal, 2);
+    assert.equal(children.skippedUnsafe, 1);
+    assert.equal(children.killed.get("child-1"), false);
+  });
+
+  it("does not fall back to manifests when the summaries database is empty", () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    writeManifest(root, "active", "stale-child");
+
+    const children = resolveDirectChildren({
+      activeId: "active",
+      summaries: [],
+      summariesStatus: "empty",
+      paths: root,
+    });
+
+    assert.deepEqual(children.ids, []);
+    assert.equal(children.groupSource, "none");
+  });
+
+  it("returns an empty group with source none when there is no evidence", () => {
+    const root = resolveGeminiPaths(makeTempDir());
+    assert.deepEqual(resolveDirectChildren({ activeId: null, summaries: [], paths: root }), {
+      ids: [],
+      childrenTotal: 0,
+      groupSource: "none",
+      killed: new Map<string, boolean>(),
+      skippedUnsafe: 0,
+    });
+
+    const empty = resolveDirectChildren({ activeId: "active", summaries: [], paths: root });
+    assert.deepEqual(empty.ids, []);
+    assert.equal(empty.groupSource, "none");
   });
 });
