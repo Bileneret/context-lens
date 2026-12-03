@@ -542,7 +542,6 @@ function ensureWin32Controller(): Win32MiniController {
   if (miniWin32Controller === null) {
     miniWin32Controller = createWin32MiniController({
       initialMode: "smart",
-      initialFrameless: true,
     });
   }
   return miniWin32Controller;
@@ -564,8 +563,8 @@ function ensureMiniServer(): Promise<MiniServer> {
       dispatchTool: dispatchSharedTool,
       alwaysOnTopSupported: winSupported,
       initialOnTopMode: winSupported ? "smart" : "off",
-      framelessSupported: winSupported,
-      initialFrameless: winSupported,
+      framelessSupported: false,
+      initialFrameless: false,
       setOnTopMode: async (mode) => {
         if (!winSupported) return { ok: false, supported: false, mode: "off", error: "unsupported_platform" };
         const ctrl = ensureWin32Controller();
@@ -582,14 +581,12 @@ function ensureMiniServer(): Promise<MiniServer> {
         if (!winSupported) return { ok: false, error: "unsupported_platform" };
         const ctrl = ensureWin32Controller();
         if (req.action === "drag") return { ok: ctrl.startDrag() };
-        if (req.action === "resize") return { ok: ctrl.startResize() };
         if (req.action === "close") {
           const ok = ctrl.closeWindow();
           if (ok) miniWindowOwned = false;
           return { ok };
         }
-        const nextFrameless = req.frameless === true;
-        return { ok: ctrl.setFrameless(nextFrameless), frameless: nextFrameless };
+        return { ok: false, error: "unsupported_action" };
       },
     }).catch((error) => {
       miniServerPromise = null;
@@ -1246,7 +1243,7 @@ registerAppTool(
         restartWin32Controller();
       }
       miniServer.setOnTopModeState(process.platform === "win32" ? "smart" : "off");
-      miniServer.setFramelessState(process.platform === "win32");
+      miniServer.setFramelessState(false);
     }
     logEvent("mini_window", {
       mode: result.mode,
@@ -1306,7 +1303,7 @@ if (miniCli.enabled) {
         restartWin32Controller();
       }
       miniServer.setOnTopModeState(process.platform === "win32" ? "smart" : "off");
-      miniServer.setFramelessState(process.platform === "win32");
+      miniServer.setFramelessState(false);
     }
     logEvent("mini_window", {
       mode: result.mode,

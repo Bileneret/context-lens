@@ -1022,9 +1022,18 @@ export function prepareMiniProfileDir(
     const curEff = isPlainObject(existing.efficiency_mode) ? existing.efficiency_mode : {};
     const curBrowser = isPlainObject(existing.browser) ? existing.browser : {};
     const curProfile = isPlainObject(existing.profile) ? existing.profile : {};
+    const placementKeys = [
+      "app_window_placement",
+      "window_placement",
+      "window_placement_popup",
+    ] as const;
+    const hasWindowPlacement = placementKeys.some(
+      (key) => key in curBrowser || key in existing,
+    );
 
     const needsWrite =
       !hadFile ||
+      hasWindowPlacement ||
       curBg.enabled !== false ||
       curSleep.enabled !== false ||
       curEff.enabled !== 0 ||
@@ -1033,12 +1042,18 @@ export function prepareMiniProfileDir(
       curProfile.exited_cleanly !== true;
 
     if (needsWrite) {
+      const cleanExisting: Record<string, unknown> = { ...existing };
+      const cleanBrowser: Record<string, unknown> = { ...curBrowser, has_seen_welcome_page: true };
+      for (const key of placementKeys) {
+        delete cleanExisting[key];
+        delete cleanBrowser[key];
+      }
       const merged = {
-        ...existing,
+        ...cleanExisting,
         background_mode: { ...curBg, enabled: false },
         sleeping_tabs: { ...curSleep, enabled: false },
         efficiency_mode: { ...curEff, enabled: 0 },
-        browser: { ...curBrowser, has_seen_welcome_page: true },
+        browser: cleanBrowser,
         profile: { ...curProfile, exit_type: "Normal", exited_cleanly: true },
       };
       bundleTempCounter += 1;

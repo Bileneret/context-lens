@@ -330,8 +330,6 @@ body {
   min-height: 100vh;
   background: var(--cl-bg);
   color: var(--cl-fg);
-  border: 1px solid var(--cl-border);
-  border-radius: 8px;
   user-select: none;
   cursor: grab;
 }

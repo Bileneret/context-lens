@@ -71,7 +71,20 @@ describe("prepareMiniProfileDir", () => {
     const defaultDir = path.join(dataDir, "mini-profile", "chrome", "Default");
     mkdirSync(defaultDir, { recursive: true });
     const prefsPath = path.join(defaultDir, "Preferences");
-    writeFileSync(prefsPath, JSON.stringify({ custom: { keep: 42 } }), "utf8");
+    writeFileSync(
+      prefsPath,
+      JSON.stringify({
+        custom: { keep: 42 },
+        window_placement: { bottom: 900, right: 900 },
+        browser: {
+          has_seen_welcome_page: true,
+          app_window_placement: { "127": { "0": { "0": { "1_/": { right: 900 } } } } },
+          window_placement: { right: 900 },
+          window_placement_popup: { right: 900 },
+        },
+      }),
+      "utf8",
+    );
 
     const merged = prepareMiniProfileDir(dataDir, "chrome");
     assert.equal(merged.ok, true);
@@ -79,6 +92,8 @@ describe("prepareMiniProfileDir", () => {
     assert.equal(merged.wrotePrefs, true);
     const after = JSON.parse(readFileSync(prefsPath, "utf8")) as Record<string, unknown>;
     assert.deepEqual(after.custom, { keep: 42 });
+    assert.equal("window_placement" in after, false);
+    assert.deepEqual(after.browser, { has_seen_welcome_page: true });
 
     writeFileSync(prefsPath, "{not valid json", "utf8");
     const intact = prepareMiniProfileDir(dataDir, "chrome");
@@ -158,7 +173,7 @@ describe("mini-window launcher and Win32 controller", () => {
 
   it("clamps window bounds and builds Chromium --app launch spec", () => {
     assert.deepEqual(clampMiniDimensions(100, 50), { width: 260, height: 160 });
-    assert.deepEqual(clampMiniDimensions(340, 360), { width: 340, height: 360 });
+    assert.deepEqual(clampMiniDimensions(360, 420), { width: 360, height: 420 });
 
     const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     const spec = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini&token=abc", {
@@ -172,7 +187,7 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(spec.browser, "edge");
     assert.equal(spec.cmd, edgePath);
     assert.ok(spec.args.includes("--app=http://127.0.0.1:41234/?surface=mini&token=abc"));
-    assert.ok(spec.args.includes("--window-size=340,360"));
+    assert.ok(spec.args.includes("--window-size=360,420"));
     assert.ok(spec.args.includes("--user-data-dir=C:\\tmp\\mini-profile\\edge"));
     for (const flag of MINI_ANTI_THROTTLE_ARGS) {
       assert.ok(spec.args.includes(flag), `missing anti-throttle flag ${flag}`);
@@ -404,20 +419,17 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.match(pinFail.error ?? "", /^[a-z0-9_]+$/);
   });
 
-  it("drives smart on-top, frameless, drag, resize, and close via persistent Win32 controller", () => {
+  it("drives smart on-top, drag, and close via persistent Win32 controller", () => {
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("GetForegroundWindow"));
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("antigravity"));
-    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("SetWindowRgn"));
-    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("Chrome_RenderWidgetHostHWND"));
-    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("EnumChildWindows"));
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("GetAsyncKeyState"));
+    assert.equal(WIN32_MINI_CONTROLLER_PS.includes("SetWindowRgn"), false);
 
     const written: string[] = [];
     let killed = false;
     const ctrl = createWin32MiniController({
       platform: "win32",
       initialMode: "smart",
-      initialFrameless: true,
       spawnFn: (_cmd, _args, opts) => {
         assert.equal(opts.shell, false);
         assert.equal(opts.windowsHide, true);
@@ -443,18 +455,14 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(ctrl.start(), true);
     assert.equal(ctrl.setOnTopMode("always"), true);
     assert.equal(ctrl.setOnTopMode("smart"), true);
-    assert.equal(ctrl.setFrameless(false), true);
     assert.equal(ctrl.startDrag(), true);
-    assert.equal(ctrl.startResize(), true);
     assert.equal(ctrl.closeWindow(), true);
     ctrl.stop();
 
     assert.deepEqual(written, [
       "mode:always\n",
       "mode:smart\n",
-      "frameless:0\n",
       "drag\n",
-      "resize\n",
       "close\n",
     ]);
     assert.equal(killed, true);
