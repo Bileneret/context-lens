@@ -417,6 +417,8 @@ describe("src/server has no quota or network code", () => {
       /\bfrom\s+["'](?:node:)?(?:http|https|net)["']|\brequire\(\s*["'](?:node:)?(?:http|https|net)["']\s*\)|\bimport\(\s*["'](?:node:)?(?:http|https|net)["']\s*\)|\bfetch\s*\(/;
     const outboundNetworkImport =
       /\bfrom\s+["'](?:node:)?(?:https|net)["']|\brequire\(\s*["'](?:node:)?(?:https|net)["']\s*\)|\bimport\(\s*["'](?:node:)?(?:https|net)["']\s*\)|\bfetch\s*\(/;
+    const httpClientCall =
+      /\bhttp\s*\.\s*(?:request|get|Agent|globalAgent)\b|\bnew\s+(?:http\.)?Agent\s*\(/;
 
     for (const file of serverFiles()) {
       const relative = path.relative(REPO_ROOT, file).split(path.sep).join("/");
@@ -429,6 +431,9 @@ describe("src/server has no quota or network code", () => {
         rule,
         `${relative} uses the network`,
       );
+      if (relative === "src/server/mini-server.ts") {
+        assert.doesNotMatch(text, httpClientCall, `${relative} uses an outbound http client`);
+      }
     }
   });
 });

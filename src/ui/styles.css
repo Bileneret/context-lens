@@ -469,11 +469,6 @@ body {
   color: var(--cl-fg);
 }
 
-.tally-mini__close:hover {
-  background: var(--cl-danger-bg);
-  color: var(--cl-danger-fg);
-}
-
 .tally-mini__page {
   display: flex;
   flex-direction: column;
@@ -703,31 +698,6 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.tally-mini__resize {
-  position: fixed;
-  right: 2px;
-  bottom: 2px;
-  width: 14px;
-  height: 14px;
-  cursor: nwse-resize;
-  opacity: 0.45;
-  background: linear-gradient(
-    135deg,
-    transparent 50%,
-    var(--cl-border-strong) 50%,
-    var(--cl-border-strong) 62%,
-    transparent 62%,
-    transparent 74%,
-    var(--cl-border-strong) 74%,
-    var(--cl-border-strong) 86%,
-    transparent 86%
-  );
-}
-
-.tally-mini__resize:hover {
-  opacity: 0.9;
-}
-
 /* Adapted upstream Cache/Compaction/Session card & Top-5 heaviest steps for mini. */
 .tally-mini .tally-cache {
   padding: 8px 10px;
@@ -793,6 +763,8 @@ body {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  cursor: default;
+  user-select: text;
 }
 
 .tally-mini__tools .tally-controls {

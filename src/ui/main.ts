@@ -308,6 +308,14 @@ function syncMiniView(): void {
   });
 }
 
+function showNotice(text: string): void {
+  if (miniSurface) {
+    miniView?.showNotice(text);
+    return;
+  }
+  controls.showNotice(text);
+}
+
 /**
  * Latched `true` once the frame is known to be the inline chat card.
  *
@@ -883,7 +891,7 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
 
     if (result.isError) {
       if (options.force) {
-        controls.showNotice(t(state.locale, "status.error"));
+        showNotice(t(state.locale, "status.error"));
       } else {
         // A failing background poll backs off instead of hammering the host.
         backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
@@ -915,7 +923,7 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
       syncMiniView();
     }
     if (options.force) {
-      controls.showNotice(t(state.locale, "status.waiting"));
+      showNotice(t(state.locale, "status.waiting"));
     } else {
       // Transport failure: same backoff as a reported error.
       backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
@@ -963,7 +971,7 @@ function togglePin(): void {
 
 async function saveSettings(patch: TallySettingsPatch): Promise<void> {
   if (!canRefresh) {
-    controls.showNotice(t(state.locale, "status.disconnected"));
+    showNotice(t(state.locale, "status.disconnected"));
     return;
   }
 
@@ -977,7 +985,7 @@ async function saveSettings(patch: TallySettingsPatch): Promise<void> {
     });
 
     if (result.isError) {
-      controls.showNotice(t(state.locale, "status.error"));
+      showNotice(t(state.locale, "status.error"));
       return;
     }
 
@@ -993,11 +1001,11 @@ async function saveSettings(patch: TallySettingsPatch): Promise<void> {
     if (applyPayload(classified.payload)) {
       currentRevision = state.payload?.revision ?? null;
       backoffMs = POLL_START_MS;
-      controls.showNotice(t(state.locale, "controls.saved"));
+      showNotice(t(state.locale, "controls.saved"));
       schedulePoll(backoffMs);
     }
   } catch {
-    controls.showNotice(t(state.locale, "status.error"));
+    showNotice(t(state.locale, "status.error"));
   }
 }
 
@@ -1038,12 +1046,12 @@ async function copyContextReport(): Promise<void> {
   const text = formatContextSummaryText(payload, state.locale);
   if (await writeClipboard(text)) {
     controls.showFallbackText(null);
-    controls.showNotice(t(state.locale, "controls.copyDone"));
+    showNotice(t(state.locale, "controls.copyDone"));
     return;
   }
 
   // Everything was blocked: leave the report selected for a manual copy.
-  controls.showNotice(t(state.locale, "controls.copyFailed"));
+  showNotice(t(state.locale, "controls.copyFailed"));
   controls.showFallbackText(text);
 }
 
@@ -1058,9 +1066,9 @@ async function attachSummary(): Promise<void> {
   const text = formatContextSummaryText(payload, state.locale);
   try {
     await app.updateModelContext({ content: [{ type: "text", text }] });
-    controls.showNotice(t(state.locale, "controls.attached"));
+    showNotice(t(state.locale, "controls.attached"));
   } catch {
-    controls.showNotice(t(state.locale, "controls.attachFailed"));
+    showNotice(t(state.locale, "controls.attachFailed"));
   }
 }
 
@@ -1303,12 +1311,12 @@ async function requestHandoff(): Promise<void> {
 async function copyHandoff(markdown: string): Promise<void> {
   if (await writeClipboard(markdown)) {
     controls.showFallbackText(null);
-    controls.showNotice(t(state.locale, "handoff.copied"));
+    showNotice(t(state.locale, "handoff.copied"));
     return;
   }
 
   // Everything was blocked: leave the text selected for a manual copy.
-  controls.showNotice(t(state.locale, "handoff.copyFailed"));
+  showNotice(t(state.locale, "handoff.copyFailed"));
   controls.showFallbackText(markdown);
 }
 
@@ -1361,7 +1369,7 @@ async function startHandoffChat(markdown: string): Promise<void> {
       // toast lasts 4 s).
       handoffPanel.setBackgroundConversationId(backgroundConversationId(result));
       // Neutral wording only: a background chat is not the foreground one.
-      controls.showNotice(t(state.locale, "handoff.newChatSent"));
+      showNotice(t(state.locale, "handoff.newChatSent"));
       return;
     }
   } catch {
@@ -1369,11 +1377,11 @@ async function startHandoffChat(markdown: string): Promise<void> {
   }
 
   if (await writeClipboard(markdown)) {
-    controls.showNotice(t(state.locale, "handoff.newChatFallback"));
+    showNotice(t(state.locale, "handoff.newChatFallback"));
     return;
   }
 
-  controls.showNotice(t(state.locale, "handoff.copyFailed"));
+  showNotice(t(state.locale, "handoff.copyFailed"));
   controls.showFallbackText(markdown);
 }
 
@@ -1401,14 +1409,14 @@ async function askAiForSummary(): Promise<void> {
       role: "user",
       content: [{ type: "text", text: buildAiHandoffPrompt(payload, state.locale) }],
     });
-    controls.showNotice(
+    showNotice(
       t(
         state.locale,
         result.isError === true ? "handoff.aiSummaryFailed" : "handoff.aiSummarySent",
       ),
     );
   } catch {
-    controls.showNotice(t(state.locale, "handoff.aiSummaryFailed"));
+    showNotice(t(state.locale, "handoff.aiSummaryFailed"));
   }
 }
 
@@ -1472,11 +1480,11 @@ async function inspectWhatIf(): Promise<void> {
 async function copyTextWithNotice(text: string, notice: string): Promise<void> {
   if (await writeClipboard(text)) {
     controls.showFallbackText(null);
-    controls.showNotice(notice);
+    showNotice(notice);
     return;
   }
 
-  controls.showNotice(t(state.locale, "controls.copyFailed"));
+  showNotice(t(state.locale, "controls.copyFailed"));
   controls.showFallbackText(text);
 }
 
@@ -1845,7 +1853,7 @@ async function copyDiagnosticInfo(): Promise<void> {
 
     const classified = classifyToolResult(result.structuredContent);
     if (result.isError || classified.kind !== "env") {
-      controls.showNotice(t(state.locale, "footer.diagFailed"));
+      showNotice(t(state.locale, "footer.diagFailed"));
       return;
     }
 
@@ -1855,14 +1863,14 @@ async function copyDiagnosticInfo(): Promise<void> {
     const text = appendHostCapabilities(classified.payload.text, capabilities);
     if (await writeClipboard(text)) {
       controls.showFallbackText(null);
-      controls.showNotice(t(state.locale, "footer.diagCopied"));
+      showNotice(t(state.locale, "footer.diagCopied"));
       return;
     }
 
-    controls.showNotice(t(state.locale, "footer.diagFailed"));
+    showNotice(t(state.locale, "footer.diagFailed"));
     controls.showFallbackText(text);
   } catch {
-    controls.showNotice(t(state.locale, "footer.diagFailed"));
+    showNotice(t(state.locale, "footer.diagFailed"));
   }
 }
 
@@ -1927,11 +1935,11 @@ async function openLocalFile(fileUri: string): Promise<void> {
   }
 
   if (await writeClipboard(displayPath)) {
-    controls.showNotice(t(state.locale, "drilldown.pathCopied"));
+    showNotice(t(state.locale, "drilldown.pathCopied"));
     return;
   }
 
-  controls.showNotice(t(state.locale, "controls.copyFailed"));
+  showNotice(t(state.locale, "controls.copyFailed"));
   controls.showFallbackText(displayPath);
 }
 
@@ -1957,17 +1965,17 @@ async function openMiniWindowAction(): Promise<void> {
   syncControls();
   try {
     const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    const args: Record<string, unknown> = { theme, alwaysOnTop: true };
+    const args: Record<string, unknown> = { theme };
     if (selectedConversationId !== null) args.conversationId = selectedConversationId;
     const result = await app.callServerTool({
       name: "open_mini_window",
       arguments: args,
     });
     if (result.isError) {
-      controls.showNotice(t(state.locale, "controls.miniFailed"));
+      showNotice(t(state.locale, "controls.miniFailed"));
     }
   } catch {
-    controls.showNotice(t(state.locale, "controls.miniFailed"));
+    showNotice(t(state.locale, "controls.miniFailed"));
   } finally {
     miniOpening = false;
     syncControls();
@@ -2172,7 +2180,25 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
   canSendMessage = false;
   setText(connectionStatus, t(state.locale, "status.connected"));
 
+  const initialState = await bridge.getMiniState();
+  let configuredBounds: MiniBounds = initialState?.bounds ?? { width: 360, height: 420 };
+  if (initialState !== null) {
+    miniAlwaysOnTopSupported = initialState.alwaysOnTopSupported;
+    miniOnTopMode = initialState.onTopMode;
+    miniHideBorderSupported = initialState.hideBorderSupported;
+    miniHideBorder = initialState.hideBorder;
+    lastMiniRequestSeq = initialState.requestSeq;
+  }
+  let lastSentPrefs = JSON.stringify(initialState?.prefs ?? null);
+
   miniView = createMiniView({
+    initialPrefs: initialState?.prefs,
+    onPrefsChange: (prefs) => {
+      const key = JSON.stringify(prefs);
+      if (key === lastSentPrefs) return;
+      lastSentPrefs = key;
+      void bridge.saveMiniPrefs(prefs);
+    },
     onScaleChange: (scale) => {
       state.scale = scale;
       syncMiniView();
@@ -2221,15 +2247,6 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
     efficiencyPanel.element,
   );
 
-  const initialState = await bridge.getMiniState();
-  let configuredBounds: MiniBounds = initialState?.bounds ?? { width: 360, height: 420 };
-  if (initialState !== null) {
-    miniAlwaysOnTopSupported = initialState.alwaysOnTopSupported;
-    miniOnTopMode = initialState.onTopMode;
-    miniHideBorderSupported = initialState.hideBorderSupported;
-    miniHideBorder = initialState.hideBorder;
-    lastMiniRequestSeq = initialState.requestSeq;
-  }
   syncMiniView();
 
   // Persist user-chosen mini-window dimensions across reopens on all OSes.
@@ -2287,6 +2304,11 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
         miniOnTopMode = nextState.onTopMode;
         miniHideBorderSupported = nextState.hideBorderSupported;
         miniHideBorder = nextState.hideBorder;
+        const prefsKey = JSON.stringify(nextState.prefs);
+        if (prefsKey !== lastSentPrefs) {
+          lastSentPrefs = prefsKey;
+          miniView?.setPrefs(nextState.prefs);
+        }
         syncMiniView();
         if (nextState.requestSeq > lastMiniRequestSeq) {
           lastMiniRequestSeq = nextState.requestSeq;

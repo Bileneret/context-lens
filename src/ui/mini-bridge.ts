@@ -9,7 +9,20 @@
  * - Bounds every request with an AbortController timeout so polling cannot wedge.
  */
 
+import {
+  DEFAULT_MINI_PREFS,
+  MINI_MAX_HEIGHT,
+  MINI_MAX_WIDTH,
+  MINI_MIN_HEIGHT,
+  MINI_MIN_WIDTH,
+  sanitizeMiniPrefs,
+  type MiniOnTopMode,
+  type MiniPrefs,
+} from "../shared/mini.ts";
+
 export const MINI_FETCH_TIMEOUT_MS = 6_500;
+
+export type { MiniOnTopMode, MiniPrefs };
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
@@ -19,8 +32,6 @@ export type MiniLaunchParams = {
   theme: "light" | "dark" | null;
   conversationId: string | null;
 };
-
-export type MiniOnTopMode = "smart" | "always" | "off";
 
 export type MiniWindowAction = "drag" | "close" | "border" | "bounds";
 
@@ -36,6 +47,7 @@ export type MiniState = {
   hideBorder: boolean;
   hideBorderSupported: boolean;
   bounds: MiniBounds | null;
+  prefs: MiniPrefs;
   requestedConversationId: string | null;
   requestSeq: number;
 };
@@ -56,6 +68,7 @@ export type MiniBridge = {
     hideBorder?: boolean,
   ): Promise<{ ok: boolean; hideBorder?: boolean }>;
   saveWindowBounds(bounds: MiniBounds): Promise<{ ok: boolean; bounds?: MiniBounds }>;
+  saveMiniPrefs(prefs: MiniPrefs): Promise<{ ok: boolean; prefs?: MiniPrefs }>;
   startHeartbeat(onTick: (now: number) => void, intervalMs?: number): () => void;
 };
 
@@ -82,8 +95,8 @@ export function computeNextMiniBounds(opts: {
   const dh = Math.round(currentViewport.height - baselineViewport.height);
   if (Math.abs(dw) < 2 && Math.abs(dh) < 2) return null;
   return {
-    width: Math.min(900, Math.max(260, Math.round(configured.width + dw))),
-    height: Math.min(900, Math.max(160, Math.round(configured.height + dh))),
+    width: Math.min(MINI_MAX_WIDTH, Math.max(MINI_MIN_WIDTH, Math.round(configured.width + dw))),
+    height: Math.min(MINI_MAX_HEIGHT, Math.max(MINI_MIN_HEIGHT, Math.round(configured.height + dh))),
   };
 }
 
@@ -147,7 +160,7 @@ export function createMiniBridge(
       : MINI_FETCH_TIMEOUT_MS;
 
   async function requestEndpoint(
-    endpoint: "/api/tool" | "/api/mini/state" | "/api/mini/pin" | "/api/mini/window",
+    endpoint: "/api/tool" | "/api/mini/state" | "/api/mini/pin" | "/api/mini/window" | "/api/mini/prefs",
     init: RequestInit,
   ): Promise<Response> {
     const controller = new AbortController();
@@ -168,6 +181,7 @@ export function createMiniBridge(
       if (endpoint === "/api/tool") return await fetch("/api/tool", reqInit);
       if (endpoint === "/api/mini/pin") return await fetch("/api/mini/pin", reqInit);
       if (endpoint === "/api/mini/window") return await fetch("/api/mini/window", reqInit);
+      if (endpoint === "/api/mini/prefs") return await fetch("/api/mini/prefs", reqInit);
       return await fetch("/api/mini/state", reqInit);
     } finally {
       globalThis.clearTimeout(timer);
@@ -226,6 +240,7 @@ export function createMiniBridge(
           hideBorder: data.hideBorder === true,
           hideBorderSupported: data.hideBorderSupported === true,
           bounds: parsedBounds,
+          prefs: sanitizeMiniPrefs(data.prefs) ?? { ...DEFAULT_MINI_PREFS },
           requestedConversationId:
             typeof data.requestedConversationId === "string" ? data.requestedConversationId : null,
           requestSeq: typeof data.requestSeq === "number" ? data.requestSeq : 0,
@@ -322,6 +337,25 @@ export function createMiniBridge(
         return {
           ok: data.ok === true,
           ...(saved ? { bounds: saved } : {}),
+        };
+      } catch {
+        return { ok: false };
+      }
+    },
+
+    async saveMiniPrefs(prefs: MiniPrefs): Promise<{ ok: boolean; prefs?: MiniPrefs }> {
+      try {
+        const response = await requestEndpoint("/api/mini/prefs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prefs }),
+        });
+        if (!response.ok) return { ok: false };
+        const data = (await response.json()) as { ok?: boolean; prefs?: unknown };
+        const saved = sanitizeMiniPrefs(data.prefs);
+        return {
+          ok: data.ok === true,
+          ...(saved ? { prefs: saved } : {}),
         };
       } catch {
         return { ok: false };

@@ -193,12 +193,9 @@ describe("mini surface UI adaptation", () => {
       "controls.miniWindow",
       "controls.miniOpening",
       "controls.miniFailed",
-      "mini.pinOnTop",
-      "mini.unpinOnTop",
       "mini.pinFailed",
       "mini.settings",
       "mini.back",
-      "mini.close",
       "mini.usedPercent",
       "mini.sectionsTitle",
       "mini.section.bar",
@@ -301,7 +298,6 @@ describe("mini surface UI adaptation", () => {
     assert.ok(css.includes(".tally-mini .tally-cache"), "styles.css must style compact mini cache details");
     assert.ok(css.includes(".tally-mini__heavy"), "styles.css must style compact mini heavy steps");
     assert.ok(css.includes(".tally-mini__tools"), "styles.css must style optional mini tools & settings slot");
-    assert.ok(css.includes(".tally-mini__resize"), "styles.css must style frameless resize grip");
     assert.ok(
       css.includes(':root:not([data-surface="mini"])'),
       "short-height media query must not override mini surface",
@@ -312,6 +308,20 @@ describe("mini surface UI adaptation", () => {
       mainTs.includes("if (miniSurface) return;"),
       "main.ts must guard interactive panel drawers in mini mode",
     );
+    const miniViewTs = readFileSync(
+      path.join(projectRoot, "src", "ui", "components", "MiniView.ts"),
+      "utf8",
+    );
+    for (const needle of [
+      'barTrack.setAttribute("aria-label"',
+      'gridTrack.setAttribute("aria-label"',
+      'convSelect.setAttribute("aria-label"',
+      'scaleGroup.setAttribute("aria-label"',
+      'barStyleGroup.setAttribute("aria-label"',
+      'onTopGroup.setAttribute("aria-label"',
+    ]) {
+      assert.ok(miniViewTs.includes(needle), `MiniView is missing ${needle}`);
+    }
     assert.ok(
       mainTs.includes('setText(connectionStatus, t(state.locale, "status.disconnected"))'),
       "main.ts must reflect disconnected status on mini poll failures",

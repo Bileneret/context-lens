@@ -22,13 +22,18 @@ import {
 } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  clampMiniDimensions,
+  DEFAULT_MINI_HEIGHT,
+  DEFAULT_MINI_WIDTH,
+  type MiniOnTopMode,
+} from "../shared/mini.ts";
 import { prepareMiniProfileDir } from "./storage.ts";
 
-export const MINI_WINDOW_TITLE = "Context Tally Mini";
-export const DEFAULT_MINI_WIDTH = 360;
-export const DEFAULT_MINI_HEIGHT = 420;
+export { clampMiniDimensions, DEFAULT_MINI_HEIGHT, DEFAULT_MINI_WIDTH };
+export type { MiniOnTopMode };
 
-export type MiniOnTopMode = "smart" | "always" | "off";
+export const MINI_WINDOW_TITLE = "Context Tally Mini";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
@@ -108,19 +113,6 @@ export function isMiniLaunchSuppressed(env: NodeJS.ProcessEnv = process.env): bo
   );
 }
 
-export function clampMiniDimensions(
-  width = DEFAULT_MINI_WIDTH,
-  height = DEFAULT_MINI_HEIGHT,
-): { width: number; height: number } {
-  const safeW = Number.isFinite(Number(width))
-    ? Math.min(960, Math.max(260, Math.floor(Number(width))))
-    : DEFAULT_MINI_WIDTH;
-  const safeH = Number.isFinite(Number(height))
-    ? Math.min(1200, Math.max(160, Math.floor(Number(height))))
-    : DEFAULT_MINI_HEIGHT;
-  return { width: safeW, height: safeH };
-}
-
 export function findChromiumAppBrowser(opts: {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -145,6 +137,35 @@ export function findChromiumAppBrowser(opts: {
       { kind: "chrome", file: path.win32.join(pf86, "Google", "Chrome", "Application", "chrome.exe") },
       ...(localApp
         ? [{ kind: "chrome", file: path.win32.join(localApp, "Google", "Chrome", "Application", "chrome.exe") }]
+        : []),
+      { kind: "brave", file: path.win32.join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") },
+      { kind: "brave", file: path.win32.join(pf86, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") },
+      ...(localApp
+        ? [
+            {
+              kind: "brave",
+              file: path.win32.join(localApp, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+            },
+          ]
+        : []),
+      { kind: "chromium", file: path.win32.join(pf, "Chromium", "Application", "chrome.exe") },
+      ...(localApp
+        ? [
+            {
+              kind: "chromium",
+              file: path.win32.join(localApp, "Chromium", "Application", "chrome.exe"),
+            },
+          ]
+        : []),
+      { kind: "vivaldi", file: path.win32.join(pf, "Vivaldi", "Application", "vivaldi.exe") },
+      ...(localApp
+        ? [
+            {
+              kind: "vivaldi",
+              file: path.win32.join(localApp, "Vivaldi", "Application", "vivaldi.exe"),
+            },
+            { kind: "opera", file: path.win32.join(localApp, "Programs", "Opera", "opera.exe") },
+          ]
         : []),
     );
   } else if (platform === "darwin") {
@@ -244,10 +265,10 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "$exactOnly = $env:CONTEXT_TALLY_MINI_EXACT_ONLY -eq '1'",
   "$excludeRaw = $env:CONTEXT_TALLY_MINI_EXCLUDE_HWNDS",
   "$reqW = 360; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_WIDTH, [ref]$reqW)",
-  "$reqH = 290; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_HEIGHT, [ref]$reqH)",
+  "$reqH = 420; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_HEIGHT, [ref]$reqH)",
   "$waitMs = 0; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_WAIT_MS, [ref]$waitMs)",
-  "if ($reqW -lt 320) { $reqW = 320 }",
-  "if ($reqH -lt 180) { $reqH = 180 }",
+  "if ($reqW -lt 260) { $reqW = 260 }",
+  "if ($reqH -lt 160) { $reqH = 160 }",
   "if ($waitMs -lt 0) { $waitMs = 0 }",
   "if ($waitMs -gt 10000) { $waitMs = 10000 }",
   "if ([string]::IsNullOrWhiteSpace($targetTitle)) { Write-Output 'NOT_FOUND'; exit 0 }",
@@ -441,6 +462,7 @@ function runWin32MiniHelper(opts: {
   width?: number;
   height?: number;
   alwaysOnTop?: boolean;
+  hideBorder?: boolean;
   waitMs?: number;
   dedupe?: boolean;
   exactTitleOnly?: boolean;
@@ -466,6 +488,7 @@ function runWin32MiniHelper(opts: {
     CONTEXT_TALLY_MINI_TITLE: opts.title ?? MINI_WINDOW_TITLE,
     CONTEXT_TALLY_MINI_WIN_ACTION: opts.action,
     CONTEXT_TALLY_MINI_PIN: opts.alwaysOnTop ? "1" : "0",
+    CONTEXT_TALLY_MINI_HIDE_BORDER: opts.hideBorder === false ? "0" : "1",
     CONTEXT_TALLY_MINI_DEDUPE: opts.dedupe ? "1" : "0",
     CONTEXT_TALLY_MINI_EXACT_ONLY: opts.exactTitleOnly ? "1" : "0",
     CONTEXT_TALLY_MINI_EXCLUDE_HWNDS: (opts.excludeHwnds ?? []).join(","),
@@ -510,6 +533,7 @@ function runWin32MiniHelper(opts: {
 export async function focusExistingMiniWindow(opts: {
   title?: string;
   alwaysOnTop?: boolean;
+  hideBorder?: boolean;
   platform?: NodeJS.Platform;
   execFileFn?: MiniExecFileFn;
   env?: NodeJS.ProcessEnv;
@@ -560,6 +584,7 @@ export async function configureMiniWindow(opts: {
   width?: number;
   height?: number;
   alwaysOnTop?: boolean;
+  hideBorder?: boolean;
   excludeHwnds?: readonly string[];
   dedupe?: boolean;
   exactTitleOnly?: boolean;
@@ -614,14 +639,18 @@ export async function openMiniWindow(
     width?: number;
     height?: number;
     alwaysOnTop?: boolean;
+    hideBorder?: boolean;
     focusExisting?: boolean;
     closeStale?: boolean;
+    awaitConfigure?: boolean;
     title?: string;
     platform?: NodeJS.Platform;
     env?: NodeJS.ProcessEnv;
     existsSync?: (p: string) => boolean;
     spawnFn?: MiniSpawnFn;
     execFileFn?: MiniExecFileFn;
+    onSpawn?: (child: ChildProcess) => void;
+    onExit?: () => void;
   } = {},
 ): Promise<MiniWindowResult> {
   const platform = opts.platform ?? process.platform;
@@ -662,6 +691,7 @@ export async function openMiniWindow(
     const existing = await focusExistingMiniWindow({
       title,
       alwaysOnTop: wantPin,
+      hideBorder: opts.hideBorder,
       platform,
       execFileFn: opts.execFileFn,
       env,
@@ -726,23 +756,28 @@ export async function openMiniWindow(
 
   const spawnFn = opts.spawnFn ?? (spawn as unknown as MiniSpawnFn);
   try {
-    const child = spawnFn(spec.cmd, spec.args, {
+    const childProcess = spawnFn(spec.cmd, spec.args, {
       detached: true,
       stdio: "ignore",
       windowsHide: spec.mode !== "app",
       shell: false,
     });
-    child?.on?.("error", () => {});
-    child?.unref?.();
+    childProcess?.on?.("error", () => {});
+    if (spec.mode === "app" && profileDir !== null && opts.onExit) {
+      childProcess?.once?.("exit", () => opts.onExit?.());
+    }
+    opts.onSpawn?.(childProcess);
+    childProcess?.unref?.();
 
     let configured = false;
     let appliedPin = false;
     if (alwaysOnTopSupported) {
-      const cfg = await configureMiniWindow({
+      const configurePromise = configureMiniWindow({
         title,
         width: safeW,
         height: safeH,
         alwaysOnTop: wantPin,
+        hideBorder: opts.hideBorder,
         excludeHwnds,
         dedupe: true,
         exactTitleOnly: spec.mode === "app",
@@ -750,8 +785,13 @@ export async function openMiniWindow(
         execFileFn: opts.execFileFn,
         env,
       });
-      configured = cfg.ok;
-      appliedPin = cfg.ok && cfg.pinned;
+      if (opts.awaitConfigure === true) {
+        const cfg = await configurePromise;
+        configured = cfg.ok;
+        appliedPin = cfg.ok && cfg.pinned;
+      } else {
+        void configurePromise.catch(() => {});
+      }
     }
 
     return {
@@ -921,6 +961,7 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "      }",
   "      Thread.Sleep(110);",
   "    }",
+  "    if (stdinClosed && IsWindow(hWnd)) { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); }",
   "  }",
   "}",
   "'@",
@@ -934,6 +975,7 @@ export type Win32MiniController = {
   setHideBorder(hide: boolean): boolean;
   startDrag(): boolean;
   closeWindow(): boolean;
+  closeAndStop(timeoutMs?: number): Promise<void>;
   stop(): void;
 };
 
@@ -944,6 +986,7 @@ export function createWin32MiniController(opts: {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   spawnFn?: MiniSpawnFn;
+  onExit?: () => void;
 } = {}): Win32MiniController {
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
@@ -952,11 +995,23 @@ export function createWin32MiniController(opts: {
   let currentMode: MiniOnTopMode = opts.initialMode ?? "smart";
   let currentHideBorder = opts.initialHideBorder !== false;
   let child: ChildProcess | null = null;
+  let exitNotified = false;
+  let stopping = false;
+
+  function notifyExit(): void {
+    if (exitNotified) return;
+    exitNotified = true;
+    opts.onExit?.();
+  }
+
+  function isAlive(): boolean {
+    return child !== null && Boolean(child.stdin?.writable) && child.stdin?.destroyed !== true;
+  }
 
   function ensureStarted(): boolean {
     if (!supported) return false;
     if (!opts.spawnFn && isMiniLaunchSuppressed(env)) return false;
-    if (child !== null && child.stdin?.writable) return true;
+    if (isAlive()) return true;
 
     const spawnFn = opts.spawnFn ?? (spawn as unknown as MiniSpawnFn);
     try {
@@ -976,12 +1031,15 @@ export function createWin32MiniController(opts: {
           },
         },
       );
-      next?.on?.("exit", () => {
+      exitNotified = false;
+      stopping = false;
+      const handleExit = (): void => {
         if (child === next) child = null;
-      });
-      next?.on?.("error", () => {
-        if (child === next) child = null;
-      });
+        if (!stopping) notifyExit();
+      };
+      next?.on?.("exit", handleExit);
+      next?.on?.("error", handleExit);
+      next?.stdin?.on?.("error", handleExit);
       next?.unref?.();
       child = next;
       return true;
@@ -993,11 +1051,15 @@ export function createWin32MiniController(opts: {
 
   function sendCommand(line: string): boolean {
     if (!ensureStarted()) return false;
+    const active = child;
+    if (!active?.stdin || active.stdin.destroyed || !active.stdin.writable) return false;
     try {
-      if (child?.stdin?.writable) {
-        child.stdin.write(`${line}\n`);
-        return true;
-      }
+      active.stdin.write(`${line}\n`, (error) => {
+        if (!error) return;
+        if (child === active) child = null;
+        notifyExit();
+      });
+      return true;
     } catch {
       // Ignore broken pipe; next call will respawn if window is still open.
     }
@@ -1023,7 +1085,48 @@ export function createWin32MiniController(opts: {
     closeWindow(): boolean {
       return sendCommand("close");
     },
+    async closeAndStop(timeoutMs = 500): Promise<void> {
+      stopping = true;
+      const active = child;
+      if (!active) return;
+      try {
+        if (active.stdin && active.stdin.destroyed !== true && active.stdin.writable) {
+          active.stdin.write("close\n");
+        }
+      } catch {
+        // Best-effort graceful close.
+      }
+      try {
+        active.stdin?.end?.();
+      } catch {
+        // Best-effort close.
+      }
+      await new Promise<void>((resolve) => {
+        if (typeof active.exitCode === "number" || typeof active.signalCode === "string") {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          try {
+            active.kill?.();
+          } catch {
+            // Process already gone.
+          }
+          finish();
+        }, timeoutMs);
+        active.once("exit", finish);
+      });
+      if (child === active) child = null;
+    },
     stop(): void {
+      stopping = true;
       const active = child;
       child = null;
       if (!active) return;
@@ -1215,8 +1318,15 @@ export const MAC_MINI_WINDOW_JXA = [
   "$.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(delegate, 'onStdinRead:', $.NSFileHandleDataAvailableNotification, stdinHandle);",
   "stdinHandle.waitForDataInBackgroundAndNotifyForModes(stdinModes);",
   "$.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.25, delegate, 'onTick:', null, true);",
+  "function emitReady() {",
+  "  try {",
+  "    var out = $.NSFileHandle.fileHandleWithStandardOutput;",
+  "    out.writeData($.NSString.stringWithString('READY\\n').dataUsingEncoding($.NSUTF8StringEncoding));",
+  "  } catch (e) {}",
+  "}",
   "applyLevel();",
   "win.makeKeyAndOrderFront(null);",
+  "emitReady();",
   "app.activateIgnoringOtherApps(true);",
   "app.run;",
 ].join("\n");
@@ -1227,10 +1337,11 @@ export type MacMiniController = {
   openOrFocus(
     url: string,
     opts?: { width?: number; height?: number; theme?: "light" | "dark" },
-  ): MiniWindowResult;
+  ): Promise<MiniWindowResult>;
   setOnTopMode(mode: MiniOnTopMode): boolean;
   startDrag(): boolean;
   closeWindow(): boolean;
+  closeAndStop(timeoutMs?: number): Promise<void>;
   stop(): void;
 };
 
@@ -1241,6 +1352,7 @@ export function createMacMiniController(opts: {
   env?: NodeJS.ProcessEnv;
   existsSync?: (p: string) => boolean;
   spawnFn?: MiniSpawnFn;
+  onExit?: () => void;
 } = {}): MacMiniController {
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
@@ -1250,19 +1362,62 @@ export function createMacMiniController(opts: {
   const title = opts.title ?? MINI_WINDOW_TITLE;
   let currentMode: MiniOnTopMode = opts.initialMode ?? "smart";
   let child: ChildProcess | null = null;
+  let exitNotified = false;
+  let readyForExit = false;
+  let stopping = false;
+
+  function notifyExit(): void {
+    if (exitNotified) return;
+    exitNotified = true;
+    opts.onExit?.();
+  }
 
   function isAlive(): boolean {
-    return child !== null && Boolean(child.stdin?.writable);
+    return child !== null && Boolean(child.stdin?.writable) && child.stdin?.destroyed !== true;
   }
 
   function sendCommand(line: string): boolean {
     if (!isAlive()) return false;
+    const active = child;
+    if (!active?.stdin || active.stdin.destroyed || !active.stdin.writable) return false;
     try {
-      child?.stdin?.write(`${line}\n`);
+      active.stdin.write(`${line}\n`, (error) => {
+        if (!error) return;
+        if (child === active) child = null;
+        if (readyForExit && !stopping) notifyExit();
+      });
       return true;
     } catch {
       return false;
     }
+  }
+
+  function waitForReady(active: ChildProcess, timeoutMs: number): Promise<boolean> {
+    const stdout = active.stdout;
+    if (!stdout) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let buffer = "";
+      const finish = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        stdout.off?.("data", onData);
+        active.off?.("exit", onExit);
+        active.off?.("error", onError);
+        resolve(ok);
+      };
+      const onData = (chunk: Buffer | string): void => {
+        buffer += String(chunk);
+        if (buffer.includes("READY")) finish(true);
+      };
+      const onExit = (): void => finish(false);
+      const onError = (): void => finish(false);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      stdout.on?.("data", onData);
+      active.once?.("exit", onExit);
+      active.once?.("error", onError);
+    });
   }
 
   return {
@@ -1270,7 +1425,7 @@ export function createMacMiniController(opts: {
     isRunning(): boolean {
       return isAlive();
     },
-    openOrFocus(url, openOpts = {}): MiniWindowResult {
+    async openOrFocus(url, openOpts = {}): Promise<MiniWindowResult> {
       if (!supported) {
         return {
           ok: false,
@@ -1326,7 +1481,7 @@ export function createMacMiniController(opts: {
           osascriptPath,
           ["-l", "JavaScript", "-e", MAC_MINI_WINDOW_JXA],
           {
-            stdio: ["pipe", "ignore", "ignore"],
+            stdio: ["pipe", "pipe", "ignore"],
             shell: false,
             env: {
               ...env,
@@ -1339,14 +1494,39 @@ export function createMacMiniController(opts: {
             },
           },
         );
-        next?.on?.("exit", () => {
+        exitNotified = false;
+        readyForExit = false;
+        stopping = false;
+        const handleExit = (): void => {
           if (child === next) child = null;
-        });
-        next?.on?.("error", () => {
-          if (child === next) child = null;
-        });
+          if (readyForExit && !stopping) notifyExit();
+        };
+        next?.on?.("exit", handleExit);
+        next?.on?.("error", handleExit);
+        next?.stdin?.on?.("error", handleExit);
         next?.unref?.();
         child = next;
+
+        const ready = await waitForReady(next, 2_500);
+        if (!ready) {
+          if (child === next) child = null;
+          try {
+            next.kill?.();
+          } catch {
+            // Process already gone.
+          }
+          return {
+            ok: false,
+            launched: false,
+            focusedExisting: false,
+            mode: "none",
+            browser: "none",
+            alwaysOnTopSupported: true,
+            alwaysOnTop: false,
+            error: "macos_jxa_not_ready",
+          };
+        }
+        readyForExit = true;
         return {
           ok: true,
           launched: true,
@@ -1380,7 +1560,48 @@ export function createMacMiniController(opts: {
     closeWindow(): boolean {
       return sendCommand("close");
     },
+    async closeAndStop(timeoutMs = 500): Promise<void> {
+      stopping = true;
+      const active = child;
+      if (!active) return;
+      try {
+        if (active.stdin && active.stdin.destroyed !== true && active.stdin.writable) {
+          active.stdin.write("close\n");
+        }
+      } catch {
+        // Best-effort graceful close.
+      }
+      try {
+        active.stdin?.end?.();
+      } catch {
+        // Best-effort close.
+      }
+      await new Promise<void>((resolve) => {
+        if (typeof active.exitCode === "number" || typeof active.signalCode === "string") {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          try {
+            active.kill?.();
+          } catch {
+            // Process already gone.
+          }
+          finish();
+        }, timeoutMs);
+        active.once("exit", finish);
+      });
+      if (child === active) child = null;
+    },
     stop(): void {
+      stopping = true;
       const active = child;
       child = null;
       if (!active) return;

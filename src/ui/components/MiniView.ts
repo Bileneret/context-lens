@@ -6,7 +6,7 @@
  * - Page 1: context summary, Compaction/Native switch, stacked bar, 5-category
  *   breakdown, compact cache line, alerts, and conversation selector/pin;
  * - Page 2: per-section visibility toggles, Smart/Always/Off On-Top mode, and
- *   frameless toggle (persisted in localStorage).
+ *   frameless toggle (persisted server-side; localStorage is a fallback).
  */
 
 import {
@@ -16,6 +16,12 @@ import {
   type ContextTallyPayload,
   type Language,
 } from "../../shared/types.ts";
+import {
+  DEFAULT_MINI_PREFS,
+  MINI_BOOLEAN_PREF_KEYS,
+  type MiniBooleanPrefKey,
+  type MiniPrefs,
+} from "../../shared/mini.ts";
 import {
   allocateGridCells,
   categoryLabel,
@@ -36,56 +42,10 @@ import { createSparklineCard } from "./SparklineCard.ts";
 import { sliceWidthPercent, type BarView } from "./StackedBar.ts";
 import { clear, el, setHidden, setPressed, setText } from "./dom.ts";
 
-export type MiniPrefs = {
-  showBar: boolean;
-  barStyle: BarView;
-  showGrowth: boolean;
-  showCategories: boolean;
-  showBadges: boolean;
-  showScaleSwitch: boolean;
-  showCache: boolean;
-  showCacheDetails: boolean;
-  showHeavySteps: boolean;
-  showAlerts: boolean;
-  showControls: boolean;
-  showToolsPanel: boolean;
-  showFullSettings: boolean;
-};
-
-export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
-  showBar: true,
-  barStyle: "bar",
-  showGrowth: false,
-  showCategories: true,
-  showBadges: true,
-  showScaleSwitch: true,
-  showCache: true,
-  showCacheDetails: false,
-  showHeavySteps: false,
-  showAlerts: true,
-  showControls: true,
-  showToolsPanel: false,
-  showFullSettings: false,
-});
+export { DEFAULT_MINI_PREFS };
+export type { MiniBooleanPrefKey, MiniPrefs };
 
 const PREFS_STORAGE_KEY = "context-tally:mini-prefs-v1";
-
-type MiniBooleanPrefKey = Exclude<keyof MiniPrefs, "barStyle">;
-
-const BOOLEAN_PREF_KEYS: readonly MiniBooleanPrefKey[] = [
-  "showBar",
-  "showGrowth",
-  "showCategories",
-  "showBadges",
-  "showScaleSwitch",
-  "showCache",
-  "showCacheDetails",
-  "showHeavySteps",
-  "showAlerts",
-  "showControls",
-  "showToolsPanel",
-  "showFullSettings",
-];
 
 export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPrefs {
   const defaults: MiniPrefs = { ...DEFAULT_MINI_PREFS };
@@ -95,7 +55,7 @@ export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPr
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<Record<keyof MiniPrefs, unknown>>;
     if (!parsed || typeof parsed !== "object") return defaults;
-    for (const key of BOOLEAN_PREF_KEYS) {
+    for (const key of MINI_BOOLEAN_PREF_KEYS) {
       if (typeof parsed[key] === "boolean") defaults[key] = parsed[key];
     }
     if (parsed.barStyle === "bar" || parsed.barStyle === "grid") {
@@ -120,6 +80,8 @@ export function saveMiniPrefs(
 }
 
 export type MiniViewOptions = {
+  initialPrefs?: MiniPrefs;
+  onPrefsChange?: (prefs: MiniPrefs) => void;
   onScaleChange: (scale: ScaleMode) => void;
   onSelectConversation: (conversationId: string | null) => void;
   onTogglePinChat: () => void;
@@ -145,6 +107,7 @@ export type MiniView = {
   element: HTMLElement;
   toolsSlot: HTMLElement;
   update(view: MiniViewState): void;
+  setPrefs(prefs: MiniPrefs): void;
   showNotice(text: string | null): void;
 };
 
@@ -183,10 +146,21 @@ export function formatMiniWindowTitle(chatTitle: string | null | undefined): str
 }
 
 export function createMiniView(options: MiniViewOptions): MiniView {
-  let prefs = loadMiniPrefs(typeof window !== "undefined" ? window.localStorage : null);
+  const storedPrefs =
+    options.initialPrefs !== undefined
+      ? { ...DEFAULT_MINI_PREFS, ...options.initialPrefs }
+      : loadMiniPrefs(typeof window !== "undefined" ? window.localStorage : null);
+  let prefs: MiniPrefs = storedPrefs;
   let settingsOpen = false;
   let lastView: MiniViewState | null = null;
   let lastConversationKey = "";
+
+  function applyPrefs(next: MiniPrefs): void {
+    prefs = { ...DEFAULT_MINI_PREFS, ...next };
+    saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
+    options.onPrefsChange?.(prefs);
+    if (lastView) renderView(lastView);
+  }
 
   /* --------------------------------------------------------------- top bar */
 
@@ -377,20 +351,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     children: [backBtn, settingsHeading],
   });
 
-  const sectionKeys: ReadonlyArray<MiniBooleanPrefKey> = [
-    "showBar",
-    "showGrowth",
-    "showCategories",
-    "showBadges",
-    "showScaleSwitch",
-    "showCache",
-    "showCacheDetails",
-    "showHeavySteps",
-    "showAlerts",
-    "showControls",
-    "showToolsPanel",
-    "showFullSettings",
-  ];
+  const sectionKeys: ReadonlyArray<MiniBooleanPrefKey> = MINI_BOOLEAN_PREF_KEYS;
   const sectionCheckboxes = new Map<
     MiniBooleanPrefKey,
     { input: HTMLInputElement; text: HTMLElement }
@@ -402,9 +363,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     const input = el("input", { attrs: { type: "checkbox" } });
     input.checked = prefs[key];
     input.addEventListener("change", () => {
-      prefs = { ...prefs, [key]: input.checked };
-      saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
-      if (lastView) renderView(lastView);
+      applyPrefs({ ...prefs, [key]: input.checked });
     });
     const text = el("span", { className: "tally-check__text" });
     sectionCheckboxes.set(key, { input, text });
@@ -421,22 +380,18 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     attrs: { type: "button", "aria-pressed": "false" },
   });
   const setBarStyle = (next: BarView): void => {
-    prefs = { ...prefs, barStyle: next };
-    saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
-    if (lastView) renderView(lastView);
+    applyPrefs({ ...prefs, barStyle: next });
   };
   barStyleBarBtn.addEventListener("click", () => setBarStyle("bar"));
   barStyleGridBtn.addEventListener("click", () => setBarStyle("grid"));
+  const barStyleGroup = el("div", {
+    className: "tally-segmented tally-segmented--compact",
+    attrs: { role: "group" },
+    children: [barStyleBarBtn, barStyleGridBtn],
+  });
   const barStyleRow = el("div", {
     className: "tally-mini__setting-row",
-    children: [
-      barStyleLabel,
-      el("div", {
-        className: "tally-segmented tally-segmented--compact",
-        attrs: { role: "group" },
-        children: [barStyleBarBtn, barStyleGridBtn],
-      }),
-    ],
+    children: [barStyleLabel, barStyleGroup],
   });
 
   const sectionsGroup = el("fieldset", {
@@ -498,7 +453,14 @@ export function createMiniView(options: MiniViewOptions): MiniView {
   element.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     const target = ev.target as Element | null;
-    if (target && target.closest(INTERACTIVE_SELECTOR)) return;
+    if (
+      target &&
+      target.closest(
+        `${INTERACTIVE_SELECTOR}, .tally-mini__tools, pre, code, [contenteditable="true"]`,
+      )
+    ) {
+      return;
+    }
     ev.preventDefault();
     options.onWindowAction("drag");
   });
@@ -541,6 +503,10 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     setPressed(settingsBtn, settingsOpen);
     settingsBtn.title = t(locale, "mini.settings");
     settingsBtn.setAttribute("aria-label", t(locale, "mini.settings"));
+    scaleGroup.setAttribute("aria-label", t(locale, "mini.section.scale"));
+    barTrack.setAttribute("aria-label", t(locale, "mini.section.bar"));
+    gridTrack.setAttribute("aria-label", t(locale, "mini.section.bar"));
+    convSelect.setAttribute("aria-label", t(locale, "mini.section.controls"));
 
     setHidden(mainPage, settingsOpen);
     setHidden(settingsPage, !settingsOpen);
@@ -582,6 +548,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       setText(pair.text, t(locale, labelKeys[key]));
     }
     setText(barStyleLabel, t(locale, "mini.barStyle"));
+    barStyleGroup.setAttribute("aria-label", t(locale, "mini.barStyle"));
+    onTopGroup.setAttribute("aria-label", t(locale, "mini.onTopLabel"));
     setText(barStyleBarBtn, t(locale, "bar.view.bar"));
     setText(barStyleGridBtn, t(locale, "bar.view.grid"));
     setPressed(barStyleBarBtn, prefs.barStyle === "bar");
@@ -827,6 +795,13 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     update(view: MiniViewState): void {
       lastView = view;
       renderView(view);
+    },
+    setPrefs(next: MiniPrefs): void {
+      const merged = { ...DEFAULT_MINI_PREFS, ...next };
+      if (JSON.stringify(merged) === JSON.stringify(prefs)) return;
+      prefs = merged;
+      saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
+      if (lastView) renderView(lastView);
     },
     showNotice(text: string | null): void {
       if (noticeTimer !== null) {

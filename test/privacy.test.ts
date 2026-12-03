@@ -223,15 +223,31 @@ function scanSource(relative: string, text: string): Violation[] {
     relative.startsWith("src/server/") || relative.startsWith("bin/");
   const isStorage = relative === "src/server/storage.ts";
   const isLogger = relative === "src/server/log.ts";
-  const isMiniServer = relative === "src/server/mini-server.ts";
-  const isMiniWindow = relative === "src/server/mini-window.ts";
   const isMiniBridge = relative === "src/ui/mini-bridge.ts";
   const violations: Violation[] = [];
 
-  const isAllowedModule = (name: string): boolean => {
-    if (isMiniServer && name === "node:http") return true;
-    if (isMiniWindow && name === "node:child_process") return true;
-    return false;
+  const isAllowedNetworkImport = (node: ts.ImportDeclaration): boolean => {
+    const allowed =
+      relative === "src/server/mini-server.ts"
+        ? node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) &&
+          node.moduleSpecifier.text === "node:http"
+          ? new Set(["createServer"])
+          : null
+        : relative === "src/server/mini-window.ts"
+          ? node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) &&
+            node.moduleSpecifier.text === "node:child_process"
+            ? new Set(["spawn", "execFile"])
+            : null
+          : null;
+    if (allowed === null) return false;
+    const clause = node.importClause;
+    if (!clause) return false;
+    if (clause.isTypeOnly) return true;
+    if (clause.name) return false;
+    if (!clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) return false;
+    return clause.namedBindings.elements.every(
+      (specifier) => specifier.isTypeOnly || allowed.has(specifier.name.text),
+    );
   };
 
   const isAllowedMiniApiFetch = (node: ts.CallExpression): boolean => {
@@ -248,7 +264,11 @@ function scanSource(relative: string, text: string): Violation[] {
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const name = moduleName(node);
-      if (name !== null && NETWORK_MODULES.has(name) && !isAllowedModule(name)) {
+      if (
+        name !== null &&
+        NETWORK_MODULES.has(name) &&
+        !(ts.isImportDeclaration(node) && isAllowedNetworkImport(node))
+      ) {
         report(node, `imports a network/process module: ${name}`);
       }
       if (name !== null && FS_MODULES.has(name) && relative.startsWith("src/") && !isStorage) {
@@ -263,7 +283,7 @@ function scanSource(relative: string, text: string): Violation[] {
       ts.isStringLiteral(node.arguments[0])
     ) {
       const name = node.arguments[0].text;
-      if (NETWORK_MODULES.has(name) && !isAllowedModule(name)) {
+      if (NETWORK_MODULES.has(name)) {
         report(node, `dynamically imports a network/process module: ${name}`);
       }
       if (FS_MODULES.has(name) && relative.startsWith("src/") && !isStorage) {
@@ -286,7 +306,7 @@ function scanSource(relative: string, text: string): Violation[] {
         ts.isStringLiteral(node.arguments[0])
       ) {
         const required = node.arguments[0].text;
-        if (NETWORK_MODULES.has(required) && !isAllowedModule(required)) {
+        if (NETWORK_MODULES.has(required)) {
           report(node, `requires a network module: ${required}`);
         }
         if (FS_MODULES.has(required) && relative.startsWith("src/") && !isStorage) {
@@ -361,6 +381,30 @@ describe("static source scan", () => {
     );
     assert.ok(
       scanSource("src/server/mini-window.ts", 'import http from "node:http";').length === 1,
+    );
+    assert.ok(
+      scanSource("src/server/mini-server.ts", 'import { createServer } from "node:http";').length ===
+        0,
+    );
+    assert.ok(
+      scanSource("src/server/mini-server.ts", 'import { request } from "node:http";').length === 1,
+    );
+    assert.ok(
+      scanSource("src/server/mini-server.ts", 'import * as http from "node:http";').length === 1,
+    );
+    assert.ok(
+      scanSource("src/server/mini-window.ts", 'import { spawn, execFile } from "node:child_process";')
+        .length === 0,
+    );
+    assert.ok(
+      scanSource("src/server/mini-window.ts", 'import { exec } from "node:child_process";').length ===
+        1,
+    );
+    assert.ok(
+      scanSource("src/server/mini-server.ts", 'require("node:http");').length === 1,
+    );
+    assert.ok(
+      scanSource("src/ui/mini-bridge.ts", 'fetch("//evil.example/api");').length === 1,
     );
 
     // Comments and the SVG namespace string are not calls or imports.

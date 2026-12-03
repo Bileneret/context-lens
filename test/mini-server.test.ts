@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createMiniServer, MINI_ALLOWED_TOOLS, type MiniServer } from "../src/server/mini-server.ts";
+import { DEFAULT_MINI_PREFS } from "../src/shared/mini.ts";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverBundlePath = path.join(projectRoot, "dist", "server.mjs");
@@ -207,6 +208,7 @@ describe("mini loopback HTTP server", () => {
       body: "a".repeat(70 * 1024),
     });
     assert.equal(huge.status, 413);
+    assert.equal(huge.headers["connection"], "close");
 
     // Malformed JSON -> 400.
     const badJson = await rawRequest({
@@ -249,6 +251,7 @@ describe("mini loopback HTTP server", () => {
       alwaysOnTopSupported: true,
       hideBorder: false,
       hideBorderSupported: false,
+      prefs: { ...DEFAULT_MINI_PREFS },
       requestedConversationId: "chat-next",
       requestSeq: 1,
     });
@@ -271,6 +274,77 @@ describe("mini loopback HTTP server", () => {
       alwaysOnTopSupported: true,
     });
     assert.deepEqual(pinCalls, [false]);
+  });
+
+  it("persists mini section preferences through /api/mini/prefs", async () => {
+    const seen: unknown[] = [];
+    const server = await createMiniServer({
+      loadHtml: () => "<html></html>",
+      dispatchTool: async () => ({ structuredContent: {} }),
+      initialPrefs: { ...DEFAULT_MINI_PREFS, showCache: false },
+      setOnPrefs: async (prefs) => {
+        seen.push(prefs);
+        return { ok: true, prefs };
+      },
+    });
+    activeServers.push(server);
+
+    const state = await rawRequest({
+      port: server.port,
+      path: "/api/mini/state",
+      headers: { "X-Context-Tally-Token": server.token },
+    });
+    assert.equal((JSON.parse(state.body) as { prefs: { showCache: boolean } }).prefs.showCache, false);
+
+    const validPrefs = { ...DEFAULT_MINI_PREFS, showGrowth: true, barStyle: "grid" };
+    const valid = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/prefs",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Context-Tally-Token": server.token,
+      },
+      body: JSON.stringify({ prefs: validPrefs }),
+    });
+    assert.equal(valid.status, 200);
+    assert.equal(seen.length, 1);
+    const after = await rawRequest({
+      port: server.port,
+      path: "/api/mini/state",
+      headers: { "X-Context-Tally-Token": server.token },
+    });
+    assert.deepEqual(
+      (JSON.parse(after.body) as { prefs: unknown }).prefs,
+      validPrefs,
+    );
+
+    for (const badPayload of [
+      { prefs: { showBar: "yes" } },
+      { prefs: { ...DEFAULT_MINI_PREFS, unknownKey: true } },
+      { prefs: { ...DEFAULT_MINI_PREFS, barStyle: "dots" } },
+    ]) {
+      const bad = await rawRequest({
+        port: server.port,
+        method: "POST",
+        path: "/api/mini/prefs",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Context-Tally-Token": server.token,
+        },
+        body: JSON.stringify(badPayload),
+      });
+      assert.equal(bad.status, 400, `expected 400 for ${JSON.stringify(badPayload)}`);
+    }
+
+    const unauth = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/prefs",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prefs: validPrefs }),
+    });
+    assert.equal(unauth.status, 403);
   });
 
   it("handles /api/mini/pin modes (smart/always/off) and /api/mini/window actions", async () => {
@@ -619,4 +693,39 @@ describe("MCP open_mini_window tool and --mini CLI mode", () => {
       });
     }
   });
+
+  it(
+    "exits cleanly on SIGTERM in stdio MCP mode",
+    { skip: process.platform === "win32" },
+    async () => {
+      const root = mkdtempSync(path.join(tmpdir(), "context-tally-mini-sigterm-"));
+      tempDirs.push(root);
+      const child = spawn(process.execPath, [serverBundlePath, `--data-dir=${path.join(root, "data")}`], {
+        cwd: projectRoot,
+        env: {
+          ...process.env,
+          CONTEXT_TALLY_GEMINI_DIR: path.join(root, "gemini"),
+          CONTEXT_TALLY_DISABLE_OS_POPOUT: "1",
+        },
+        stdio: ["pipe", "ignore", "pipe"],
+      });
+      const exited = new Promise<number | null>((resolve) => {
+        child.once("exit", (code) => resolve(code));
+      });
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      child.kill("SIGTERM");
+      const code = await Promise.race([
+        exited,
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 3_000)),
+      ]);
+      if (code === "timeout") {
+        try {
+          child.kill();
+        } catch {
+          // Already gone.
+        }
+      }
+      assert.equal(code, 0);
+    },
+  );
 });
