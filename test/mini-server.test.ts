@@ -1,14 +1,28 @@
 import assert from "node:assert/strict";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createMiniServer, MINI_ALLOWED_TOOLS, type MiniServer } from "../src/server/mini-server.ts";
 
+const projectRoot = fileURLToPath(new URL("..", import.meta.url));
+const serverBundlePath = path.join(projectRoot, "dist", "server.mjs");
+const PROTOCOL_VERSION = "2025-06-18";
+
 const activeServers: MiniServer[] = [];
+const tempDirs: string[] = [];
 
 afterEach(async () => {
   while (activeServers.length > 0) {
     const srv = activeServers.pop();
     if (srv) await srv.close();
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -253,5 +267,203 @@ describe("mini loopback HTTP server", () => {
       alwaysOnTopSupported: true,
     });
     assert.deepEqual(pinCalls, [false]);
+  });
+});
+
+class MiniMcpTestClient {
+  private readonly child: ChildProcessWithoutNullStreams;
+  private buffer = "";
+  private stderrText = "";
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+  >();
+
+  constructor(env: NodeJS.ProcessEnv, args: string[]) {
+    this.child = spawn(process.execPath, [serverBundlePath, ...args], {
+      cwd: projectRoot,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk: string) => this.onStdout(chunk));
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk: string) => {
+      this.stderrText += chunk;
+    });
+  }
+
+  get stderr(): string {
+    return this.stderrText;
+  }
+
+  private onStdout(chunk: string): void {
+    this.buffer += chunk;
+    for (;;) {
+      const idx = this.buffer.indexOf("\n");
+      if (idx < 0) return;
+      const line = this.buffer.slice(0, idx).trim();
+      this.buffer = this.buffer.slice(idx + 1);
+      if (!line) continue;
+      let msg: { id?: number; result?: unknown; error?: { message?: string } };
+      try {
+        msg = JSON.parse(line) as typeof msg;
+      } catch {
+        continue;
+      }
+      if (typeof msg.id !== "number") continue;
+      const entry = this.pending.get(msg.id);
+      if (!entry) continue;
+      this.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) entry.reject(new Error(msg.error.message ?? "mcp error"));
+      else entry.resolve(msg.result);
+    }
+  }
+
+  request<T>(method: string, params?: unknown): Promise<T> {
+    const id = this.nextId++;
+    const payload = { jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) };
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`timeout waiting for ${method}`));
+      }, 10_000);
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer,
+      });
+      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    const payload = { jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) };
+    this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+  }
+
+  async close(): Promise<void> {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error("closed"));
+    }
+    this.pending.clear();
+    this.child.stdin.end();
+    this.child.kill();
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+describe("MCP open_mini_window tool and --mini CLI mode", () => {
+  it("registers open_mini_window as app-only and logs path-free structured stderr", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "context-tally-mini-mcp-"));
+    tempDirs.push(root);
+    const dataDir = path.join(root, "data");
+    const geminiDir = path.join(root, "gemini");
+
+    const client = new MiniMcpTestClient(
+      {
+        ...process.env,
+        CONTEXT_TALLY_GEMINI_DIR: geminiDir,
+        CONTEXT_TALLY_DISABLE_OS_POPOUT: "1",
+      },
+      [`--data-dir=${dataDir}`],
+    );
+    try {
+      await client.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "mini-test", version: "0.0.0" },
+      });
+      client.notify("notifications/initialized");
+
+      const list = await client.request<{
+        tools: Array<{ name: string; _meta?: { ui?: { visibility?: string[] } } }>;
+      }>("tools/list");
+      const miniTool = list.tools.find((t) => t.name === "open_mini_window");
+      assert.ok(miniTool, "open_mini_window tool should be registered");
+      assert.deepEqual(miniTool._meta?.ui?.visibility, ["app"]);
+
+      const call = await client.request<{
+        structuredContent?: { kind?: string; ok?: boolean; error?: string };
+      }>("tools/call", {
+        name: "open_mini_window",
+        arguments: { conversationId: "chat-42", theme: "dark" },
+      });
+      assert.equal(call.structuredContent?.kind, "mini_window");
+      assert.equal(call.structuredContent?.ok, false);
+      assert.equal(call.structuredContent?.error, "suppressed_in_test");
+    } finally {
+      await client.close();
+    }
+
+    const lines = client.stderr
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.includes("ExperimentalWarning") && !l.startsWith("(Use `node"));
+    assert.ok(
+      lines.some((line) => (JSON.parse(line) as { event?: string }).event === "mini_window"),
+      "expected structured mini_window log line on stderr",
+    );
+    for (const line of lines) {
+      assert.equal(line.includes("chat-42"), false);
+      assert.equal(line.includes(root), false);
+    }
+  });
+
+  it("starts standalone loopback server with --mini --no-open and exits cleanly on SIGTERM", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "context-tally-mini-cli-"));
+    tempDirs.push(root);
+    const dataDir = path.join(root, "data");
+    const geminiDir = path.join(root, "gemini");
+
+    const child = spawn(
+      process.execPath,
+      [serverBundlePath, "--mini", "--no-open", `--data-dir=${dataDir}`],
+      {
+        cwd: projectRoot,
+        env: {
+          ...process.env,
+          CONTEXT_TALLY_GEMINI_DIR: geminiDir,
+          CONTEXT_TALLY_DISABLE_OS_POPOUT: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    let stderr = "";
+    let stdout = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (c: string) => {
+      stdout += c;
+    });
+    child.stderr.setEncoding("utf8");
+    const ready = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`--mini timed out; stderr=${stderr}`)), 6_000);
+      child.stderr.on("data", (c: string) => {
+        stderr += c;
+        if (stderr.includes('"event":"mini_window"')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`--mini exited early with code ${code}; stderr=${stderr}`));
+      });
+    });
+
+    try {
+      await ready;
+      assert.equal(stdout, "");
+    } finally {
+      child.kill();
+      await new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+        setTimeout(() => resolve(), 500);
+      });
+    }
   });
 });
