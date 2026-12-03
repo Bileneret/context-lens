@@ -44,7 +44,16 @@ export type MiniPrefs = {
   showCache: boolean;
   showAlerts: boolean;
   showControls: boolean;
+  borderPx: number;
 };
+
+export const MINI_BORDER_MIN_PX = 0;
+export const MINI_BORDER_MAX_PX = 10;
+
+export function clampMiniBorderPx(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.min(MINI_BORDER_MAX_PX, Math.max(MINI_BORDER_MIN_PX, Math.round(value)));
+}
 
 export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
   showBar: true,
@@ -56,11 +65,12 @@ export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
   showCache: true,
   showAlerts: true,
   showControls: true,
+  borderPx: 0,
 });
 
 const PREFS_STORAGE_KEY = "context-tally:mini-prefs-v1";
 
-type MiniBooleanPrefKey = Exclude<keyof MiniPrefs, "barStyle">;
+type MiniBooleanPrefKey = Exclude<keyof MiniPrefs, "barStyle" | "borderPx">;
 
 const BOOLEAN_PREF_KEYS: readonly MiniBooleanPrefKey[] = [
   "showBar",
@@ -86,6 +96,9 @@ export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPr
     }
     if (parsed.barStyle === "bar" || parsed.barStyle === "grid") {
       defaults.barStyle = parsed.barStyle;
+    }
+    if (typeof parsed.borderPx === "number" && Number.isFinite(parsed.borderPx)) {
+      defaults.borderPx = clampMiniBorderPx(parsed.borderPx);
     }
   } catch {
     // Ignore malformed stored preferences.
@@ -445,9 +458,41 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     children: [framelessInput, framelessText],
   });
 
+  const borderLabel = el("span", { className: "tally-mini__field-label" });
+  const borderValue = el("span", {
+    className: "tally-mini__range-val",
+    text: `${prefs.borderPx} px`,
+  });
+  const borderInput = el("input", {
+    className: "tally-mini__range",
+    attrs: {
+      type: "range",
+      min: String(MINI_BORDER_MIN_PX),
+      max: String(MINI_BORDER_MAX_PX),
+      step: "1",
+      value: String(prefs.borderPx),
+    },
+  });
+  borderInput.addEventListener("input", () => {
+    const nextPx = clampMiniBorderPx(Number(borderInput.value));
+    prefs = { ...prefs, borderPx: nextPx };
+    saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
+    if (lastView) renderView(lastView);
+  });
+  const borderRow = el("div", {
+    className: "tally-mini__setting-row",
+    children: [
+      borderLabel,
+      el("div", {
+        className: "tally-mini__range-wrap",
+        children: [borderInput, borderValue],
+      }),
+    ],
+  });
+
   const windowGroup = el("fieldset", {
     className: "tally-settings__group",
-    children: [windowLegend, onTopRow, framelessLabel],
+    children: [windowLegend, onTopRow, borderRow, framelessLabel],
   });
 
   const settingsPage = el("div", {
@@ -565,7 +610,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     setPressed(barStyleBarBtn, prefs.barStyle === "bar");
     setPressed(barStyleGridBtn, prefs.barStyle === "grid");
     setHidden(barStyleRow, !prefs.showBar);
-    setHidden(windowGroup, !view.alwaysOnTopSupported && !view.framelessSupported);
+    setHidden(windowGroup, false);
     setText(windowLegend, t(locale, "mini.windowTitle"));
     setText(onTopLabel, t(locale, "mini.onTopLabel"));
     setHidden(onTopRow, !view.alwaysOnTopSupported);
@@ -575,6 +620,13 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     for (const mode of onTopModes) {
       setPressed(onTopBtns.get(mode) ?? null, view.onTopMode === mode);
     }
+    setText(borderLabel, t(locale, "mini.borderLabel"));
+    borderInput.setAttribute("aria-label", t(locale, "mini.borderLabel"));
+    borderInput.value = String(prefs.borderPx);
+    setText(borderValue, `${prefs.borderPx} px`);
+    element.style.borderWidth = `${prefs.borderPx}px`;
+    element.style.borderStyle = prefs.borderPx > 0 ? "solid" : "none";
+    element.style.borderColor = prefs.borderPx > 0 ? "var(--cl-border)" : "transparent";
     setHidden(framelessLabel, !view.framelessSupported);
     framelessInput.checked = view.frameless;
     setText(framelessText, t(locale, "mini.frameless"));

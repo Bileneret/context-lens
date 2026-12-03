@@ -48,8 +48,6 @@ export type ControlsBarView = {
   taxonomyOpen?: boolean;
   /** The Efficiency panel is currently open. */
   efficiencyOpen?: boolean;
-  /** Floating mini-window launch is currently in flight. */
-  miniOpening?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -75,8 +73,6 @@ export type ControlsBarOptions = {
   onToggleTaxonomy?: () => void;
   /** Toggles the model-efficiency advisor panel. */
   onToggleEfficiency?: () => void;
-  /** Opens the floating mini companion window. */
-  onOpenMiniWindow?: () => void;
 };
 
 export type ControlsBar = {
@@ -219,9 +215,6 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const efficiencyButton = createButton("", "tally-button--ghost");
   efficiencyButton.addEventListener("click", () => options.onToggleEfficiency?.());
 
-  const miniButton = createButton("", "tally-button--ghost tally-button--mini");
-  miniButton.addEventListener("click", () => options.onOpenMiniWindow?.());
-
   const notice = el("p", {
     className: "tally-controls__notice",
     attrs: { role: "status", "aria-live": "polite" },
@@ -261,7 +254,6 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       hygieneButton,
       taxonomyButton,
       efficiencyButton,
-      miniButton,
     ],
   });
 
@@ -861,13 +853,6 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
     efficiencyButton.setAttribute("aria-expanded", efficiencyOpen ? "true" : "false");
     efficiencyButton.disabled = payload.conversation === null;
     setHidden(efficiencyButton, !view.canRefresh);
-
-    setText(
-      miniButton,
-      t(locale, view.miniOpening ? "controls.miniOpening" : "controls.miniWindow"),
-    );
-    miniButton.disabled = Boolean(view.miniOpening);
-    setHidden(miniButton, !view.canRefresh);
 
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));

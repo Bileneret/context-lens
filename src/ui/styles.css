@@ -133,6 +133,39 @@ body {
 
 .tally__brand {
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tally-masthead__mini {
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--cl-border);
+  border-radius: var(--cl-radius-sm);
+  background: transparent;
+  color: var(--cl-fg-muted);
+  cursor: pointer;
+}
+
+.tally-masthead__mini:hover:not(:disabled) {
+  color: var(--cl-fg);
+  border-color: var(--cl-border-strong);
+  background: var(--cl-bg-raised);
+}
+
+.tally-masthead__mini:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+:root[data-surface="inline"] .tally-masthead__mini,
+:root[data-surface="mini"] .tally-masthead__mini {
+  display: none;
 }
 
 .tally__heading {
@@ -668,6 +701,31 @@ body {
 .tally-mini__field-label {
   font-size: 12px;
   color: var(--cl-fg-muted);
+}
+
+.tally-mini__range-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 130px;
+  max-width: 170px;
+}
+
+.tally-mini__range {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--cl-accent);
+  cursor: pointer;
+}
+
+.tally-mini__range-val {
+  flex: 0 0 auto;
+  min-width: 34px;
+  text-align: right;
+  font-family: var(--cl-mono);
+  font-size: 11px;
+  color: var(--cl-fg-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .tally-mini__resize {

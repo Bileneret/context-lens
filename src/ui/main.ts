@@ -138,6 +138,54 @@ const secondaryColumn = requireElement("secondary-column");
  * every poll and replacing the button would drop focus and any click in flight.
  */
 const footerText = el("span", { className: "tally-footer__text" });
+
+function createMiniMastheadButton(): HTMLButtonElement {
+  const svgNs = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(svgNs, "svg");
+  icon.setAttribute("viewBox", "0 0 16 16");
+  icon.setAttribute("width", "15");
+  icon.setAttribute("height", "15");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("focusable", "false");
+
+  const frame = document.createElementNS(svgNs, "rect");
+  frame.setAttribute("x", "1.5");
+  frame.setAttribute("y", "2.5");
+  frame.setAttribute("width", "13");
+  frame.setAttribute("height", "11");
+  frame.setAttribute("rx", "2");
+  frame.setAttribute("fill", "none");
+  frame.setAttribute("stroke", "currentColor");
+  frame.setAttribute("stroke-width", "1.4");
+
+  const inset = document.createElementNS(svgNs, "rect");
+  inset.setAttribute("x", "7.5");
+  inset.setAttribute("y", "7");
+  inset.setAttribute("width", "5");
+  inset.setAttribute("height", "4");
+  inset.setAttribute("rx", "1");
+  inset.setAttribute("fill", "currentColor");
+
+  icon.append(frame, inset);
+
+  const button = el("button", {
+    className: "tally-masthead__mini",
+    attrs: {
+      type: "button",
+      "aria-label": t(state.locale, "controls.miniWindow"),
+      title: t(state.locale, "controls.miniWindow"),
+    },
+  });
+  button.append(icon);
+  setHidden(button, true);
+  button.addEventListener("click", () => {
+    void openMiniWindowAction();
+  });
+  tallyShell.querySelector(".tally__masthead")?.append(button);
+  return button;
+}
+
+const miniMastheadButton = createMiniMastheadButton();
 const diagButton = el("button", {
   className: "tally-footer__diag",
   attrs: { type: "button" },
@@ -589,9 +637,6 @@ const controls = createControlsBar({
     if (efficiencyPanel.isOpen()) closeEfficiencyPanel();
     else openEfficiencyPanel();
   },
-  onOpenMiniWindow: () => {
-    void openMiniWindowAction();
-  },
 });
 
 primaryColumn.append(
@@ -614,7 +659,17 @@ secondaryColumn.append(
   efficiencyPanel.element,
 );
 
+function syncMiniMastheadButton(): void {
+  const show = !miniSurface && !inlineSurface && canRefresh;
+  setHidden(miniMastheadButton, !show);
+  miniMastheadButton.disabled = miniOpening;
+  const label = t(state.locale, miniOpening ? "controls.miniOpening" : "controls.miniWindow");
+  miniMastheadButton.title = label;
+  miniMastheadButton.setAttribute("aria-label", label);
+}
+
 function syncControls(): void {
+  syncMiniMastheadButton();
   const payload = state.payload;
   if (payload === null) return;
   controls.update(payload, state.locale, {
@@ -631,7 +686,6 @@ function syncControls(): void {
     hygieneOpen: hygienePanel.isOpen(),
     taxonomyOpen: taxonomyPanel.isOpen(),
     efficiencyOpen: efficiencyPanel.isOpen(),
-    miniOpening,
   });
 }
 
