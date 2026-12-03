@@ -17,6 +17,7 @@ import {
   type Language,
 } from "../../shared/types.ts";
 import {
+  allocateGridCells,
   categoryLabel,
   DASH,
   formatPercent,
@@ -28,11 +29,14 @@ import {
 } from "../i18n.ts";
 import type { MiniOnTopMode, MiniWindowAction } from "../mini-bridge.ts";
 import type { ScaleMode } from "./ContextHeader.ts";
-import { sliceWidthPercent } from "./StackedBar.ts";
+import { createSparklineCard } from "./SparklineCard.ts";
+import { sliceWidthPercent, type BarView } from "./StackedBar.ts";
 import { clear, el, setHidden, setPressed, setText } from "./dom.ts";
 
 export type MiniPrefs = {
   showBar: boolean;
+  barStyle: BarView;
+  showGrowth: boolean;
   showCategories: boolean;
   showBadges: boolean;
   showScaleSwitch: boolean;
@@ -43,6 +47,8 @@ export type MiniPrefs = {
 
 export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
   showBar: true,
+  barStyle: "bar",
+  showGrowth: false,
   showCategories: true,
   showBadges: true,
   showScaleSwitch: true,
@@ -53,6 +59,19 @@ export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
 
 const PREFS_STORAGE_KEY = "context-tally:mini-prefs-v1";
 
+type MiniBooleanPrefKey = Exclude<keyof MiniPrefs, "barStyle">;
+
+const BOOLEAN_PREF_KEYS: readonly MiniBooleanPrefKey[] = [
+  "showBar",
+  "showGrowth",
+  "showCategories",
+  "showBadges",
+  "showScaleSwitch",
+  "showCache",
+  "showAlerts",
+  "showControls",
+];
+
 export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPrefs {
   const defaults: MiniPrefs = { ...DEFAULT_MINI_PREFS };
   if (!storage) return defaults;
@@ -61,8 +80,11 @@ export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPr
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<Record<keyof MiniPrefs, unknown>>;
     if (!parsed || typeof parsed !== "object") return defaults;
-    for (const key of Object.keys(defaults) as Array<keyof MiniPrefs>) {
+    for (const key of BOOLEAN_PREF_KEYS) {
       if (typeof parsed[key] === "boolean") defaults[key] = parsed[key];
+    }
+    if (parsed.barStyle === "bar" || parsed.barStyle === "grid") {
+      defaults.barStyle = parsed.barStyle;
     }
   } catch {
     // Ignore malformed stored preferences.
@@ -202,6 +224,14 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     children: sliceNodes,
   });
 
+  const gridTrack = el("div", {
+    className: "tally-mini__grid",
+    attrs: { role: "img" },
+  });
+  setHidden(gridTrack, true);
+
+  const sparkline = createSparklineCard();
+
   type CatRowNodes = {
     row: HTMLElement;
     label: HTMLElement;
@@ -268,7 +298,17 @@ export function createMiniView(options: MiniViewOptions): MiniView {
 
   const mainPage = el("div", {
     className: "tally-mini__page",
-    children: [headlineRow, barTrack, catList, alertsBox, cacheRow, controlsRow, noticeEl],
+    children: [
+      headlineRow,
+      barTrack,
+      gridTrack,
+      sparkline.element,
+      catList,
+      alertsBox,
+      cacheRow,
+      controlsRow,
+      noticeEl,
+    ],
   });
 
   /* --------------------------------------------------------------- page 2 */
@@ -287,8 +327,9 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     children: [backBtn, settingsHeading],
   });
 
-  const sectionKeys: ReadonlyArray<keyof MiniPrefs> = [
+  const sectionKeys: ReadonlyArray<MiniBooleanPrefKey> = [
     "showBar",
+    "showGrowth",
     "showCategories",
     "showBadges",
     "showScaleSwitch",
@@ -296,7 +337,10 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     "showAlerts",
     "showControls",
   ];
-  const sectionCheckboxes = new Map<keyof MiniPrefs, { input: HTMLInputElement; text: HTMLElement }>();
+  const sectionCheckboxes = new Map<
+    MiniBooleanPrefKey,
+    { input: HTMLInputElement; text: HTMLElement }
+  >();
   const sectionsLegend = el("legend", { className: "tally-settings__legend" });
   const sectionItems: HTMLElement[] = [];
 
@@ -313,9 +357,37 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     sectionItems.push(el("label", { className: "tally-check", children: [input, text] }));
   }
 
+  const barStyleLabel = el("span", { className: "tally-mini__field-label" });
+  const barStyleBarBtn = el("button", {
+    className: "tally-segmented__button",
+    attrs: { type: "button", "aria-pressed": "true" },
+  });
+  const barStyleGridBtn = el("button", {
+    className: "tally-segmented__button",
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  const setBarStyle = (next: BarView): void => {
+    prefs = { ...prefs, barStyle: next };
+    saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
+    if (lastView) renderView(lastView);
+  };
+  barStyleBarBtn.addEventListener("click", () => setBarStyle("bar"));
+  barStyleGridBtn.addEventListener("click", () => setBarStyle("grid"));
+  const barStyleRow = el("div", {
+    className: "tally-mini__setting-row",
+    children: [
+      barStyleLabel,
+      el("div", {
+        className: "tally-segmented tally-segmented--compact",
+        attrs: { role: "group" },
+        children: [barStyleBarBtn, barStyleGridBtn],
+      }),
+    ],
+  });
+
   const sectionsGroup = el("fieldset", {
     className: "tally-settings__group",
-    children: [sectionsLegend, ...sectionItems],
+    children: [sectionsLegend, ...sectionItems, barStyleRow],
   });
 
   const windowLegend = el("legend", { className: "tally-settings__legend" });
@@ -423,8 +495,9 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     setText(backBtn, `← ${t(locale, "mini.back")}`);
     setText(settingsHeading, t(locale, "mini.settings"));
     setText(sectionsLegend, t(locale, "mini.sectionsTitle"));
-    const labelKeys: Record<keyof MiniPrefs, Parameters<typeof t>[1]> = {
+    const labelKeys: Record<MiniBooleanPrefKey, Parameters<typeof t>[1]> = {
       showBar: "mini.section.bar",
+      showGrowth: "mini.section.growth",
       showCategories: "mini.section.categories",
       showBadges: "mini.section.badges",
       showScaleSwitch: "mini.section.scale",
@@ -438,6 +511,12 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       pair.input.checked = prefs[key];
       setText(pair.text, t(locale, labelKeys[key]));
     }
+    setText(barStyleLabel, t(locale, "mini.barStyle"));
+    setText(barStyleBarBtn, t(locale, "bar.view.bar"));
+    setText(barStyleGridBtn, t(locale, "bar.view.grid"));
+    setPressed(barStyleBarBtn, prefs.barStyle === "bar");
+    setPressed(barStyleGridBtn, prefs.barStyle === "grid");
+    setHidden(barStyleRow, !prefs.showBar);
     setHidden(windowGroup, !view.alwaysOnTopSupported && !view.framelessSupported);
     setText(windowLegend, t(locale, "mini.windowTitle"));
     setText(onTopLabel, t(locale, "mini.onTopLabel"));
@@ -456,6 +535,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       setText(headlineLeft, t(locale, "status.waiting"));
       setText(headlineRight, "");
       setHidden(barTrack, true);
+      setHidden(gridTrack, true);
+      setHidden(sparkline.element, true);
       setHidden(catList, true);
       setHidden(alertsBox, true);
       setHidden(cacheRow, true);
@@ -478,19 +559,52 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       setText(headlineRight, "");
     }
 
-    // Stacked bar
+    // Stacked bar or compact 20×5 dot-grid
     const drawable = hasDrawableBreakdown(payload);
-    setHidden(barTrack, !prefs.showBar || !drawable);
-    if (prefs.showBar && drawable) {
-      const usedRatio =
-        tokens !== null && limit !== null && limit > 0 ? Math.min(1, Math.max(0, tokens / limit)) : 1;
+    const showVisualBar = prefs.showBar && drawable;
+    const usedRatio =
+      tokens !== null && limit !== null && limit > 0 ? Math.min(1, Math.max(0, tokens / limit)) : null;
+
+    setHidden(barTrack, !showVisualBar || prefs.barStyle !== "bar");
+    setHidden(gridTrack, !showVisualBar || prefs.barStyle !== "grid");
+    if (showVisualBar && prefs.barStyle === "bar") {
+      const fill = usedRatio ?? 1;
       for (const id of CATEGORY_IDS) {
         const node = barSlices.get(id);
         const cat = payload.categories.find((c) => c.id === id);
         if (!node) continue;
-        const pctWidth = cat ? sliceWidthPercent(cat.share, usedRatio) : 0;
+        const pctWidth = cat ? sliceWidthPercent(cat.share, fill) : 0;
         node.style.width = `${pctWidth}%`;
       }
+    } else if (showVisualBar && prefs.barStyle === "grid") {
+      const allocation = allocateGridCells(payload.categories, usedRatio, 100);
+      clear(gridTrack);
+      payload.categories.forEach((category, index) => {
+        const count = allocation.cells[index] ?? 0;
+        for (let cell = 0; cell < count; cell += 1) {
+          gridTrack.append(
+            el("span", {
+              className: `tally-grid__cell tally-grid__cell--${category.id}`,
+              attrs: { "aria-hidden": "true" },
+            }),
+          );
+        }
+      });
+      for (let cell = allocation.filled; cell < 100; cell += 1) {
+        gridTrack.append(
+          el("span", {
+            className: "tally-grid__cell tally-grid__cell--free",
+            attrs: { "aria-hidden": "true" },
+          }),
+        );
+      }
+    }
+
+    // Context growth sparkline (reuses upstream SparklineCard)
+    if (prefs.showGrowth) {
+      sparkline.update(payload, locale, view.scale);
+    } else {
+      setHidden(sparkline.element, true);
     }
 
     // Category breakdown list

@@ -170,6 +170,8 @@ describe("mini surface UI adaptation", () => {
       "mini.section.cache",
       "mini.section.alerts",
       "mini.section.controls",
+      "mini.section.growth",
+      "mini.barStyle",
       "mini.windowTitle",
       "mini.onTopLabel",
       "mini.onTop.always",
@@ -195,11 +197,23 @@ describe("mini surface UI adaptation", () => {
       },
     };
     assert.deepEqual(loadMiniPrefs(storage), DEFAULT_MINI_PREFS);
-    saveMiniPrefs({ ...DEFAULT_MINI_PREFS, showBadges: false, showCache: false }, storage);
+    assert.equal(DEFAULT_MINI_PREFS.showGrowth, false);
+    assert.equal(DEFAULT_MINI_PREFS.barStyle, "bar");
+    saveMiniPrefs(
+      { ...DEFAULT_MINI_PREFS, showBadges: false, showCache: false, showGrowth: true, barStyle: "grid" },
+      storage,
+    );
     const loaded = loadMiniPrefs(storage);
     assert.equal(loaded.showBadges, false);
     assert.equal(loaded.showCache, false);
     assert.equal(loaded.showCategories, true);
+    assert.equal(loaded.showGrowth, true);
+    assert.equal(loaded.barStyle, "grid");
+
+    store.set("context-tally:mini-prefs-v1", JSON.stringify({ barStyle: "invalid", showGrowth: true }));
+    const salvaged = loadMiniPrefs(storage);
+    assert.equal(salvaged.barStyle, "bar");
+    assert.equal(salvaged.showGrowth, true);
 
     store.set("context-tally:mini-prefs-v1", "{bad json");
     assert.deepEqual(loadMiniPrefs(storage), DEFAULT_MINI_PREFS);
@@ -212,6 +226,8 @@ describe("mini surface UI adaptation", () => {
     const css = readFileSync(path.join(projectRoot, "src", "ui", "styles.css"), "utf8");
     assert.ok(css.includes(':root[data-surface="mini"]'), "styles.css must style data-surface=mini");
     assert.ok(css.includes(".tally-mini__cats"), "styles.css must style category breakdown");
+    assert.ok(css.includes(".tally-mini__grid"), "styles.css must style compact mini grid view");
+    assert.ok(css.includes(".tally-mini .tally-sparkline"), "styles.css must style compact mini sparkline");
     assert.ok(css.includes(".tally-mini__resize"), "styles.css must style frameless resize grip");
     assert.ok(
       css.includes(':root:not([data-surface="mini"])'),

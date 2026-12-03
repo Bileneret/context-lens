@@ -474,6 +474,40 @@ body {
   transition: width 160ms ease;
 }
 
+.tally-mini__grid {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--cl-radius-sm);
+  background: var(--cl-bg-subtle);
+  border: 1px solid var(--cl-border);
+}
+
+.tally-mini__grid .tally-grid__cell {
+  aspect-ratio: 1 / 1;
+  border-radius: 2px;
+}
+
+.tally-mini .tally-sparkline {
+  padding: 6px 8px;
+  gap: 4px;
+  border-radius: var(--cl-radius-sm);
+}
+
+.tally-mini .tally-sparkline__title,
+.tally-mini .tally-sparkline__range {
+  font-size: 11px;
+}
+
+.tally-mini .tally-sparkline__svg {
+  height: 42px;
+}
+
+.tally-mini .tally-sparkline__summary {
+  font-size: 11px;
+}
+
 .tally-mini__cats {
   list-style: none;
   margin: 0;
