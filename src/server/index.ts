@@ -602,6 +602,7 @@ function ensureMiniServer(): Promise<MiniServer> {
       },
       onWindowAction: async (req) => {
         if (macSupported && macController) {
+          if (req.action === "drag") return { ok: macController.startDrag() };
           if (req.action === "close") {
             const ok = macController.closeWindow();
             if (ok) miniWindowOwned = false;

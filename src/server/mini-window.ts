@@ -1095,6 +1095,7 @@ export const MAC_MINI_WINDOW_JXA = [
   "  win.backgroundColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(1.0, 1.0, 1.0, 1.0);",
   "}",
   "var cfg = $.WKWebViewConfiguration.alloc.init;",
+  "cfg.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore;",
   "var webView = $.WKWebView.alloc.initWithFrameConfiguration(win.contentView.bounds, cfg);",
   "webView.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;",
   "var nsUrl = $.NSURL.URLWithString(targetUrl);",
@@ -1103,6 +1104,25 @@ export const MAC_MINI_WINDOW_JXA = [
   "var selfPid = $.NSProcessInfo.processInfo.processIdentifier;",
   "var stdinBuf = '';",
   "var lastLevel = -1;",
+  "var dragTimer = null;",
+  "var dragStartMouse = null;",
+  "var dragStartOrigin = null;",
+  "function stopDrag() {",
+  "  if (dragTimer) {",
+  "    try { dragTimer.invalidate; } catch (e) {}",
+  "    dragTimer = null;",
+  "  }",
+  "  dragStartMouse = null;",
+  "  dragStartOrigin = null;",
+  "}",
+  "function startDrag() {",
+  "  stopDrag();",
+  "  if (($.NSEvent.pressedMouseButtons & 1) === 0) return;",
+  "  dragStartMouse = $.NSEvent.mouseLocation;",
+  "  dragStartOrigin = win.frame.origin;",
+  "  dragTimer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(0.008, delegate, 'onDragTick:', null, true);",
+  "  $.NSRunLoop.currentRunLoop.addTimerForMode(dragTimer, $.NSRunLoopCommonModes);",
+  "}",
   "function applyLevel() {",
   "  var wantFloat = false;",
   "  if (mode === 'always') {",
@@ -1125,10 +1145,12 @@ export const MAC_MINI_WINDOW_JXA = [
   "  if (cmd === 'mode:smart') { mode = 'smart'; lastLevel = -1; applyLevel(); }",
   "  else if (cmd === 'mode:always') { mode = 'always'; lastLevel = -1; applyLevel(); }",
   "  else if (cmd === 'mode:off') { mode = 'off'; lastLevel = -1; applyLevel(); }",
-  "  else if (cmd === 'focus') { win.deminiaturize(null); win.orderFrontRegardless(); app.activateIgnoringOtherApps(true); }",
-  "  else if (cmd === 'close') { win.close(); app.terminate(null); }",
+  "  else if (cmd === 'focus') { win.deminiaturize(null); win.orderFrontRegardless; app.activateIgnoringOtherApps(true); }",
+  "  else if (cmd === 'drag') { startDrag(); }",
+  "  else if (cmd === 'close') { stopDrag(); win.close; app.terminate(null); }",
   "}",
   "var stdinHandle = $.NSFileHandle.fileHandleWithStandardInput;",
+  "var stdinModes = $.NSArray.arrayWithObject($.NSRunLoopCommonModes);",
   "ObjC.registerSubclass({",
   "  name: 'CtMiniMacDelegate',",
   "  superclass: 'NSObject',",
@@ -1136,7 +1158,22 @@ export const MAC_MINI_WINDOW_JXA = [
   "  methods: {",
   "    'windowWillClose:': {",
   "      types: ['void', ['id']],",
-  "      implementation: function () { app.terminate(null); }",
+  "      implementation: function () { stopDrag(); app.terminate(null); }",
+  "    },",
+  "    'onDragTick:': {",
+  "      types: ['void', ['id']],",
+  "      implementation: function () {",
+  "        try {",
+  "          if (!dragStartMouse || !dragStartOrigin || ($.NSEvent.pressedMouseButtons & 1) === 0) {",
+  "            stopDrag();",
+  "            return;",
+  "          }",
+  "          var cur = $.NSEvent.mouseLocation;",
+  "          var nx = dragStartOrigin.x + (cur.x - dragStartMouse.x);",
+  "          var ny = dragStartOrigin.y + (cur.y - dragStartMouse.y);",
+  "          win.setFrameOrigin($.NSMakePoint(nx, ny));",
+  "        } catch (e) { stopDrag(); }",
+  "      }",
   "    },",
   "    'onTick:': {",
   "      types: ['void', ['id']],",
@@ -1153,9 +1190,9 @@ export const MAC_MINI_WINDOW_JXA = [
   "    },",
   "    'onStdinRead:': {",
   "      types: ['void', ['id']],",
-  "      implementation: function (notif) {",
+  "      implementation: function () {",
   "        try {",
-  "          var data = notif.userInfo.objectForKey($.NSFileHandleNotificationDataItem);",
+  "          var data = stdinHandle.availableData;",
   "          if (!data || data.isNil() || data.length === 0) { app.terminate(null); return; }",
   "          var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);",
   "          if (text && !text.isNil()) {",
@@ -1167,7 +1204,7 @@ export const MAC_MINI_WINDOW_JXA = [
   "              if (trimmed) handleCommand(trimmed);",
   "            }",
   "          }",
-  "          stdinHandle.readInBackgroundAndNotify();",
+  "          stdinHandle.waitForDataInBackgroundAndNotifyForModes(stdinModes);",
   "        } catch (e) { app.terminate(null); }",
   "      }",
   "    }",
@@ -1175,13 +1212,13 @@ export const MAC_MINI_WINDOW_JXA = [
   "});",
   "var delegate = $.CtMiniMacDelegate.alloc.init;",
   "win.delegate = delegate;",
-  "$.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(delegate, 'onStdinRead:', $.NSFileHandleReadCompletionNotification, stdinHandle);",
-  "stdinHandle.readInBackgroundAndNotify();",
+  "$.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(delegate, 'onStdinRead:', $.NSFileHandleDataAvailableNotification, stdinHandle);",
+  "stdinHandle.waitForDataInBackgroundAndNotifyForModes(stdinModes);",
   "$.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.25, delegate, 'onTick:', null, true);",
   "applyLevel();",
   "win.makeKeyAndOrderFront(null);",
   "app.activateIgnoringOtherApps(true);",
-  "app.run();",
+  "app.run;",
 ].join("\n");
 
 export type MacMiniController = {
@@ -1192,6 +1229,7 @@ export type MacMiniController = {
     opts?: { width?: number; height?: number; theme?: "light" | "dark" },
   ): MiniWindowResult;
   setOnTopMode(mode: MiniOnTopMode): boolean;
+  startDrag(): boolean;
   closeWindow(): boolean;
   stop(): void;
 };
@@ -1335,6 +1373,9 @@ export function createMacMiniController(opts: {
     setOnTopMode(mode: MiniOnTopMode): boolean {
       currentMode = mode;
       return sendCommand(`mode:${mode}`);
+    },
+    startDrag(): boolean {
+      return sendCommand("drag");
     },
     closeWindow(): boolean {
       return sendCommand("close");

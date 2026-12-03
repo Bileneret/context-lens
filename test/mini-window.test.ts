@@ -483,9 +483,18 @@ describe("mini-window launcher and Win32 controller", () => {
 
   it("drives native macOS floating NSPanel + WKWebView via built-in JXA controller", () => {
     assert.ok(MAC_MINI_WINDOW_JXA.includes("WKWebView"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("nonPersistentDataStore"));
     assert.ok(MAC_MINI_WINDOW_JXA.includes("NSFloatingWindowLevel"));
     assert.ok(MAC_MINI_WINDOW_JXA.includes("antigravity"));
-    assert.ok(MAC_MINI_WINDOW_JXA.includes("NSFileHandleReadCompletionNotification"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("NSFileHandleDataAvailableNotification"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("waitForDataInBackgroundAndNotifyForModes"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("pressedMouseButtons"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("setFrameOrigin"));
+    assert.equal(MAC_MINI_WINDOW_JXA.includes("readInBackgroundAndNotify()"), false);
+    assert.equal(MAC_MINI_WINDOW_JXA.includes("app.run()"), false);
+    assert.equal(MAC_MINI_WINDOW_JXA.includes("win.close()"), false);
+    assert.equal(MAC_MINI_WINDOW_JXA.includes("win.orderFrontRegardless()"), false);
+    assert.equal(MAC_MINI_WINDOW_JXA.includes("dragTimer.invalidate()"), false);
 
     const written: string[] = [];
     const spawns: Array<{ cmd: string; args: readonly string[]; opts: Record<string, unknown> }> = [];
@@ -539,10 +548,11 @@ describe("mini-window launcher and Win32 controller", () => {
 
     assert.equal(macCtrl.setOnTopMode("always"), true);
     assert.equal(macCtrl.setOnTopMode("off"), true);
+    assert.equal(macCtrl.startDrag(), true);
     assert.equal(macCtrl.closeWindow(), true);
     macCtrl.stop();
 
-    assert.deepEqual(written, ["focus\n", "mode:always\n", "mode:off\n", "close\n"]);
+    assert.deepEqual(written, ["focus\n", "mode:always\n", "mode:off\n", "drag\n", "close\n"]);
     assert.equal(killed, true);
 
     const winMacCtrl = createMacMiniController({ platform: "win32" });
