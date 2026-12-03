@@ -48,6 +48,12 @@ for Windows, macOS and Linux — still **0 prompt tokens**.
   outbound clients and process escapes; the threat model documents the added
   local HTTP surface and its residual risks.
 
+### Fixed
+
+- **Multi-instance window ownership.** The Win32 controller and one-shot helpers
+  are bound to the browser process pid, so two Antigravity or `--mini` instances
+  with the same chat title no longer focus or close each other's mini window.
+
 ## [0.8.0] - 2026-12-03
 
 **Resilience, scale and privacy hardening.** No new panels or tools: this release

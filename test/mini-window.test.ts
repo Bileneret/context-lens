@@ -395,6 +395,35 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(execCalls.some((c) => c.action === "configure" && c.title === MINI_WINDOW_TITLE), true);
   });
 
+  it("scopes focus and configure to an explicit browser PID", async () => {
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const seen: Array<{ action: string; pid: string }> = [];
+    const result = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: true,
+      existingPid: 7_777,
+      awaitConfigure: true,
+      spawnFn: () =>
+        ({
+          pid: 4_242,
+          on() {},
+          unref() {},
+        }) as never,
+      execFileFn: (_file, _args, opts, cb) => {
+        const env = (opts as { env?: Record<string, string> }).env ?? {};
+        const action = env.CONTEXT_TALLY_MINI_WIN_ACTION ?? "";
+        seen.push({ action, pid: env.CONTEXT_TALLY_MINI_PID ?? "" });
+        cb(null, action === "focus" ? "NOT_FOUND\n" : "CONFIGURED:1\n", "");
+        return {} as never;
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(seen.find((entry) => entry.action === "focus")?.pid, "7777");
+    assert.equal(seen.find((entry) => entry.action === "configure")?.pid, "4242");
+  });
+
   it("passes the persisted border preference to the Win32 helper", async () => {
     const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     const borders: string[] = [];
@@ -571,9 +600,11 @@ describe("mini-window launcher and Win32 controller", () => {
     const ctrl = createWin32MiniController({
       platform: "win32",
       initialMode: "smart",
+      targetPid: 4_242,
       spawnFn: (_cmd, _args, opts) => {
         assert.equal(opts.shell, false);
         assert.equal(opts.windowsHide, true);
+        assert.equal((opts.env as Record<string, string>).CONTEXT_TALLY_MINI_PID, "4242");
         return {
           stdin: {
             writable: true,

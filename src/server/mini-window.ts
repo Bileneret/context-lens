@@ -258,6 +258,7 @@ export function buildMiniLaunchSpec(
 export const WIN32_MINI_WINDOW_HELPER_PS = [
   "$ErrorActionPreference = 'Stop'",
   "$targetTitle = $env:CONTEXT_TALLY_MINI_TITLE",
+  "$targetPid = 0; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_PID, [ref]$targetPid)",
   "$action = $env:CONTEXT_TALLY_MINI_WIN_ACTION",
   "$wantPin = $env:CONTEXT_TALLY_MINI_PIN -eq '1'",
   "$hideBorder = $env:CONTEXT_TALLY_MINI_HIDE_BORDER -ne '0'",
@@ -343,7 +344,7 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "    }",
   "    return set;",
   "  }",
-  "  public static IntPtr[] FindMiniWindows(string expectedTitle, bool exactOnly, string excludeCsv) {",
+  "  public static IntPtr[] FindMiniWindows(string expectedTitle, bool exactOnly, string excludeCsv, int targetPid) {",
   "    var excluded = ParseHwndSet(excludeCsv);",
   "    var exactMatches = new List<IntPtr>();",
   "    var fallbackMatches = new List<IntPtr>();",
@@ -365,6 +366,7 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "      }",
   "      uint pid = 0;",
   "      GetWindowThreadProcessId(hWnd, out pid);",
+  "      if (targetPid > 0 && pid != (uint)targetPid) return true;",
   "      try {",
   "        string proc = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();",
   "        if (proc != \"msedge\" && proc != \"chrome\" && proc != \"chromium\" && proc != \"brave\" && proc != \"vivaldi\" && proc != \"opera\" && proc != \"arc\") return true;",
@@ -383,7 +385,7 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "'@",
   "[CtMiniWin32]::EnableDpiAwareness()",
   "if ($action -eq 'close') {",
-  "  $targets = @([CtMiniWin32]::FindMiniWindows($targetTitle, $true, $excludeRaw))",
+  "  $targets = @([CtMiniWin32]::FindMiniWindows($targetTitle, $true, $excludeRaw, $targetPid))",
   "  if ($targets.Length -eq 0) { Write-Output 'NONE'; exit 0 }",
   "  foreach ($tw in $targets) { [CtMiniWin32]::RequestClose($tw) }",
   "  $closeDeadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(200, $waitMs))",
@@ -397,10 +399,10 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "  exit 0",
   "}",
   "$deadline = [DateTime]::UtcNow.AddMilliseconds($waitMs)",
-  "$foundWins = @([CtMiniWin32]::FindMiniWindows($targetTitle, $exactOnly, $excludeRaw))",
+  "$foundWins = @([CtMiniWin32]::FindMiniWindows($targetTitle, $exactOnly, $excludeRaw, $targetPid))",
   "while ($foundWins.Length -eq 0 -and [DateTime]::UtcNow -lt $deadline) {",
   "  Start-Sleep -Milliseconds 100",
-  "  $foundWins = @([CtMiniWin32]::FindMiniWindows($targetTitle, $exactOnly, $excludeRaw))",
+  "  $foundWins = @([CtMiniWin32]::FindMiniWindows($targetTitle, $exactOnly, $excludeRaw, $targetPid))",
   "}",
   "if ($foundWins.Length -eq 0) { Write-Output 'NOT_FOUND'; exit 0 }",
   "$hWnd = $foundWins[0]",
@@ -463,6 +465,7 @@ function runWin32MiniHelper(opts: {
   height?: number;
   alwaysOnTop?: boolean;
   hideBorder?: boolean;
+  targetPid?: number;
   waitMs?: number;
   dedupe?: boolean;
   exactTitleOnly?: boolean;
@@ -486,6 +489,7 @@ function runWin32MiniHelper(opts: {
   const childEnv: NodeJS.ProcessEnv = {
     ...env,
     CONTEXT_TALLY_MINI_TITLE: opts.title ?? MINI_WINDOW_TITLE,
+    CONTEXT_TALLY_MINI_PID: String(opts.targetPid ?? 0),
     CONTEXT_TALLY_MINI_WIN_ACTION: opts.action,
     CONTEXT_TALLY_MINI_PIN: opts.alwaysOnTop ? "1" : "0",
     CONTEXT_TALLY_MINI_HIDE_BORDER: opts.hideBorder === false ? "0" : "1",
@@ -534,6 +538,7 @@ export async function focusExistingMiniWindow(opts: {
   title?: string;
   alwaysOnTop?: boolean;
   hideBorder?: boolean;
+  targetPid?: number;
   platform?: NodeJS.Platform;
   execFileFn?: MiniExecFileFn;
   env?: NodeJS.ProcessEnv;
@@ -585,6 +590,7 @@ export async function configureMiniWindow(opts: {
   height?: number;
   alwaysOnTop?: boolean;
   hideBorder?: boolean;
+  targetPid?: number;
   excludeHwnds?: readonly string[];
   dedupe?: boolean;
   exactTitleOnly?: boolean;
@@ -607,6 +613,7 @@ export async function setMiniWindowAlwaysOnTop(
   alwaysOnTop: boolean,
   opts: {
     title?: string;
+    targetPid?: number;
     platform?: NodeJS.Platform;
     execFileFn?: MiniExecFileFn;
     env?: NodeJS.ProcessEnv;
@@ -640,6 +647,7 @@ export async function openMiniWindow(
     height?: number;
     alwaysOnTop?: boolean;
     hideBorder?: boolean;
+    existingPid?: number;
     focusExisting?: boolean;
     closeStale?: boolean;
     awaitConfigure?: boolean;
@@ -692,6 +700,7 @@ export async function openMiniWindow(
       title,
       alwaysOnTop: wantPin,
       hideBorder: opts.hideBorder,
+      targetPid: opts.existingPid,
       platform,
       execFileFn: opts.execFileFn,
       env,
@@ -778,6 +787,7 @@ export async function openMiniWindow(
         height: safeH,
         alwaysOnTop: wantPin,
         hideBorder: opts.hideBorder,
+        targetPid: typeof childProcess.pid === "number" ? childProcess.pid : undefined,
         excludeHwnds,
         dedupe: true,
         exactTitleOnly: spec.mode === "app",
@@ -825,6 +835,7 @@ export async function openMiniWindow(
 export const WIN32_MINI_CONTROLLER_PS = [
   "$ErrorActionPreference = 'Stop'",
   "$targetTitle = $env:CONTEXT_TALLY_MINI_TITLE",
+  "$targetPid = 0; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_PID, [ref]$targetPid)",
   "$initMode = $env:CONTEXT_TALLY_MINI_ONTOP_MODE",
   "if ($initMode -ne 'always' -and $initMode -ne 'off') { $initMode = 'smart' }",
   "$initHideBorder = $env:CONTEXT_TALLY_MINI_HIDE_BORDER -ne '0'",
@@ -869,7 +880,7 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "    if (pid == 0) return \"\";",
   "    try { return Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { return \"\"; }",
   "  }",
-  "  public static IntPtr FindMiniWindow(string expectedTitle) {",
+  "  public static IntPtr FindMiniWindow(string expectedTitle, int targetPid) {",
   "    IntPtr found = IntPtr.Zero;",
   "    string clean = (expectedTitle ?? \"\").Trim();",
   "    EnumWindows((hWnd, lParam) => {",
@@ -881,6 +892,8 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "        || trimmed.EndsWith(\"\\u2014 \" + clean, StringComparison.OrdinalIgnoreCase)",
   "        || trimmed.EndsWith(\"- \" + clean, StringComparison.OrdinalIgnoreCase);",
   "      if (!matched) return true;",
+  "      uint pid = 0; GetWindowThreadProcessId(hWnd, out pid);",
+  "      if (targetPid > 0 && pid != (uint)targetPid) return true;",
   "      string proc = GetProcName(hWnd);",
   "      if (proc != \"msedge\" && proc != \"chrome\" && proc != \"chromium\" && proc != \"brave\" && proc != \"vivaldi\" && proc != \"opera\" && proc != \"arc\") return true;",
   "      found = hWnd;",
@@ -901,11 +914,11 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "      Thread.Sleep(8);",
   "    }",
   "  }",
-  "  public static void Loop(string title, string initialMode, bool initialHideBorder, int waitMs) {",
+  "  public static void Loop(string title, string initialMode, bool initialHideBorder, int waitMs, int targetPid) {",
   "    EnableDpiAwareness();",
   "    DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(500, waitMs));",
-  "    IntPtr hWnd = FindMiniWindow(title);",
-  "    while (hWnd == IntPtr.Zero && DateTime.UtcNow < deadline) { Thread.Sleep(100); hWnd = FindMiniWindow(title); }",
+  "    IntPtr hWnd = FindMiniWindow(title, targetPid);",
+  "    while (hWnd == IntPtr.Zero && DateTime.UtcNow < deadline) { Thread.Sleep(100); hWnd = FindMiniWindow(title, targetPid); }",
   "    if (hWnd == IntPtr.Zero) return;",
   "    SetHideBorder(hWnd, initialHideBorder);",
   "    string mode = initialMode;",
@@ -965,7 +978,7 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "  }",
   "}",
   "'@",
-  "[CtMiniCtrlWin32]::Loop($targetTitle, $initMode, $initHideBorder, $waitMs)",
+  "[CtMiniCtrlWin32]::Loop($targetTitle, $initMode, $initHideBorder, $waitMs, $targetPid)",
 ].join("\n");
 
 export type Win32MiniController = {
@@ -983,6 +996,7 @@ export function createWin32MiniController(opts: {
   title?: string;
   initialMode?: MiniOnTopMode;
   initialHideBorder?: boolean;
+  targetPid?: number;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   spawnFn?: MiniSpawnFn;
@@ -1025,6 +1039,7 @@ export function createWin32MiniController(opts: {
           env: {
             ...env,
             CONTEXT_TALLY_MINI_TITLE: title,
+            CONTEXT_TALLY_MINI_PID: String(opts.targetPid ?? 0),
             CONTEXT_TALLY_MINI_ONTOP_MODE: currentMode,
             CONTEXT_TALLY_MINI_HIDE_BORDER: currentHideBorder ? "1" : "0",
             CONTEXT_TALLY_MINI_WAIT_MS: "8000",

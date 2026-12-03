@@ -560,7 +560,9 @@ let miniBrowserChild: {
   kill?: () => boolean;
   exitCode?: number | null;
   killed?: boolean;
+  pid?: number;
 } | null = null;
+let miniBrowserPid: number | null = null;
 let miniHideBorderPref = true;
 let miniOnTopMode: MiniOnTopMode =
   process.platform === "win32" || process.platform === "darwin" ? "smart" : "off";
@@ -602,6 +604,7 @@ function currentMiniBounds(): { width: number; height: number } {
 function handleMiniWindowExit(): void {
   miniWindowOwned = false;
   miniBrowserChild = null;
+  miniBrowserPid = null;
   if (miniCli.enabled && !miniCli.noOpen) {
     void shutdownMini("window_closed");
   }
@@ -625,6 +628,7 @@ function ensureWin32Controller(): Win32MiniController {
     miniWin32Controller = createWin32MiniController({
       initialMode: miniOnTopMode,
       initialHideBorder: miniHideBorderPref,
+      targetPid: miniBrowserPid ?? undefined,
       onExit: handleMiniWindowExit,
     });
   }
@@ -684,7 +688,9 @@ function ensureMiniServer(): Promise<MiniServer> {
           persistMiniState({ onTopMode: mode });
           return { ok: true, supported: true, mode };
         }
-        const fallback = await setMiniWindowAlwaysOnTop(mode !== "off");
+        const fallback = await setMiniWindowAlwaysOnTop(mode !== "off", {
+          targetPid: miniBrowserPid ?? undefined,
+        });
         const appliedMode: MiniOnTopMode = fallback.alwaysOnTop
           ? mode === "smart"
             ? "always"
@@ -772,6 +778,7 @@ async function closeMiniServer(): Promise<void> {
   }
   const browser = miniBrowserChild;
   miniBrowserChild = null;
+  miniBrowserPid = null;
   if (browser?.kill) {
     try {
       browser.kill();
@@ -834,11 +841,13 @@ async function launchMiniWindow(
     height: opts.height,
     alwaysOnTop: opts.alwaysOnTop,
     hideBorder: miniHideBorderPref,
+    existingPid: opts.focusExisting ? (miniBrowserPid ?? undefined) : undefined,
     focusExisting: opts.focusExisting,
     closeStale: opts.closeStale,
     awaitConfigure: false,
-    onSpawn: (child: { kill?: () => boolean }) => {
+    onSpawn: (child: { kill?: () => boolean; pid?: number }) => {
       miniBrowserChild = child;
+      miniBrowserPid = typeof child.pid === "number" ? child.pid : null;
     },
     onExit: handleMiniWindowExit,
   };
