@@ -1,0 +1,378 @@
+/**
+ * Opt-in loopback-only HTTP server for the Context Tally floating mini window.
+ *
+ * Security invariants:
+ * - Binds exclusively to `127.0.0.1` on an ephemeral port (`0`).
+ * - Protects every route with strict `Host` and `Origin` loopback checks and a
+ *   per-process 256-bit random session token compared in constant time.
+ * - Never makes outbound network calls.
+ * - Dispatches only the allowlisted local Context Tally tool handlers.
+ */
+
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+
+export const MINI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
+  "show_context_usage",
+  "refresh_context_usage",
+  "save_view_settings",
+  "get_context_diagnostics",
+  "build_handoff_summary",
+  "get_corpus_overview",
+]);
+
+const MAX_BODY_BYTES = 64 * 1024;
+const TOKEN_HEADER = "x-context-tally-token";
+
+const MINI_WORKER_JS = `/* Same-origin heartbeat worker for Context Tally Mini. */
+'use strict';
+let tickTimer = null;
+function startTicker(intervalMs) {
+  const safeMs =
+    Number.isFinite(Number(intervalMs)) && Number(intervalMs) >= 250
+      ? Math.min(10000, Math.floor(Number(intervalMs)))
+      : 1000;
+  if (tickTimer !== null) {
+    clearInterval(tickTimer);
+    tickTimer = null;
+  }
+  tickTimer = setInterval(() => {
+    try {
+      self.postMessage({ type: 'tick', now: Date.now() });
+    } catch {}
+  }, safeMs);
+}
+self.onmessage = (ev) => {
+  const msg = ev && ev.data && typeof ev.data === 'object' ? ev.data : null;
+  if (!msg) return;
+  if (msg.type === 'stop') {
+    if (tickTimer !== null) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  } else if (msg.type === 'start') {
+    startTicker(msg.intervalMs);
+  }
+};
+startTicker(1000);
+`;
+
+export type MiniToolResponse = {
+  isError?: boolean;
+  structuredContent?: unknown;
+  content?: Array<{ type: "text"; text: string }>;
+};
+
+export type MiniToolDispatcher = (
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+) => Promise<MiniToolResponse>;
+
+export type MiniPinHandler = (pinned: boolean) => Promise<{
+  ok: boolean;
+  supported: boolean;
+  alwaysOnTop: boolean;
+  error?: string;
+}>;
+
+export type MiniServer = {
+  readonly port: number;
+  readonly token: string;
+  readonly baseUrl: string;
+  buildMiniUrl(opts?: { conversationId?: string | null; theme?: "light" | "dark" }): string;
+  setAlwaysOnTopState(pinned: boolean): void;
+  setRequestedConversation(conversationId: string | null): void;
+  close(): Promise<void>;
+};
+
+function constantTimeTokenMatch(expected: string, actual: string | null | undefined): boolean {
+  if (typeof actual !== "string" || actual.length !== expected.length) return false;
+  const left = Buffer.from(expected, "utf8");
+  const right = Buffer.from(actual, "utf8");
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+function isAllowedHost(hostHeader: string | undefined, port: number): boolean {
+  if (typeof hostHeader !== "string" || hostHeader.trim().length === 0) return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
+}
+
+function isAllowedOrigin(originHeader: string | undefined, port: number): boolean {
+  if (originHeader === undefined) return true;
+  const normalized = originHeader.trim().toLowerCase();
+  return normalized === `http://127.0.0.1:${port}` || normalized === `http://localhost:${port}`;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  });
+  res.end(body);
+}
+
+function sendText(
+  res: ServerResponse,
+  status: number,
+  contentType: string,
+  body: string,
+  extraHeaders: Record<string, string> = {},
+): void {
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readJsonBody(
+  req: IncomingMessage,
+): Promise<{ ok: true; value: unknown } | { ok: false; status: number; error: string }> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const finish = (
+      result: { ok: true; value: unknown } | { ok: false; status: number; error: string },
+    ): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    let tooLarge = false;
+    req.on("data", (chunk: Buffer) => {
+      if (tooLarge) return;
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        finish({ ok: false, status: 413, error: "payload_too_large" });
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("error", () => finish({ ok: false, status: 400, error: "read_error" }));
+    req.on("end", () => {
+      if (settled) return;
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (raw.length === 0) {
+        finish({ ok: true, value: {} });
+        return;
+      }
+      try {
+        finish({ ok: true, value: JSON.parse(raw) });
+      } catch {
+        finish({ ok: false, status: 400, error: "invalid_json" });
+      }
+    });
+  });
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export async function createMiniServer(opts: {
+  loadHtml: () => string;
+  dispatchTool: MiniToolDispatcher;
+  setAlwaysOnTop?: MiniPinHandler;
+  alwaysOnTopSupported?: boolean;
+  initialAlwaysOnTop?: boolean;
+}): Promise<MiniServer> {
+  const token = randomBytes(32).toString("hex");
+  const alwaysOnTopSupported = opts.alwaysOnTopSupported ?? process.platform === "win32";
+  let alwaysOnTop = Boolean(alwaysOnTopSupported && (opts.initialAlwaysOnTop ?? false));
+  let requestedConversationId: string | null = null;
+  let requestSeq = 0;
+
+  let boundPort = 0;
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (!isAllowedHost(req.headers.host, boundPort)) {
+        sendJson(res, 403, { error: "forbidden_host" });
+        return;
+      }
+      const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+      if (!isAllowedOrigin(origin, boundPort)) {
+        sendJson(res, 403, { error: "forbidden_origin" });
+        return;
+      }
+
+      const method = (req.method ?? "GET").toUpperCase();
+      const parsed = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
+
+      if (method === "GET" && parsed.pathname === "/mini-worker.js") {
+        sendText(res, 200, "application/javascript; charset=utf-8", MINI_WORKER_JS);
+        return;
+      }
+
+      if (method === "GET" && (parsed.pathname === "/" || parsed.pathname === "/index.html")) {
+        const queryToken = parsed.searchParams.get("token");
+        if (!constantTimeTokenMatch(token, queryToken)) {
+          sendJson(res, 403, { error: "forbidden_token" });
+          return;
+        }
+        sendText(res, 200, "text/html; charset=utf-8", opts.loadHtml(), {
+          "Content-Security-Policy":
+            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        });
+        return;
+      }
+
+      const headerToken =
+        typeof req.headers[TOKEN_HEADER] === "string" ? req.headers[TOKEN_HEADER] : undefined;
+      if (!constantTimeTokenMatch(token, headerToken)) {
+        sendJson(res, 403, { error: "forbidden_token" });
+        return;
+      }
+
+      if (method === "GET" && parsed.pathname === "/api/mini/state") {
+        sendJson(res, 200, {
+          alwaysOnTop,
+          alwaysOnTopSupported,
+          requestedConversationId,
+          requestSeq,
+        });
+        return;
+      }
+
+      if (method === "POST" && parsed.pathname === "/api/mini/pin") {
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, body.status, { error: body.error });
+          return;
+        }
+        if (!isPlainRecord(body.value) || typeof body.value.alwaysOnTop !== "boolean") {
+          sendJson(res, 400, { error: "invalid_pin_payload" });
+          return;
+        }
+        if (!alwaysOnTopSupported || !opts.setAlwaysOnTop) {
+          sendJson(res, 200, {
+            ok: false,
+            alwaysOnTop: false,
+            alwaysOnTopSupported: false,
+            error: "unsupported_platform",
+          });
+          return;
+        }
+        const pinResult = await opts.setAlwaysOnTop(body.value.alwaysOnTop);
+        if (pinResult.ok) alwaysOnTop = pinResult.alwaysOnTop;
+        sendJson(res, 200, {
+          ok: pinResult.ok,
+          alwaysOnTop: pinResult.ok ? pinResult.alwaysOnTop : alwaysOnTop,
+          alwaysOnTopSupported: pinResult.supported,
+          ...(pinResult.error ? { error: pinResult.error } : {}),
+        });
+        return;
+      }
+
+      if (method === "POST" && parsed.pathname === "/api/tool") {
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, body.status, { error: body.error });
+          return;
+        }
+        if (!isPlainRecord(body.value) || typeof body.value.name !== "string") {
+          sendJson(res, 400, { error: "invalid_tool_request" });
+          return;
+        }
+        const toolName = body.value.name;
+        if (!MINI_ALLOWED_TOOLS.has(toolName)) {
+          sendJson(res, 400, { error: "tool_not_allowed" });
+          return;
+        }
+        const toolArgs =
+          body.value.arguments === undefined
+            ? {}
+            : isPlainRecord(body.value.arguments)
+              ? body.value.arguments
+              : null;
+        if (toolArgs === null) {
+          sendJson(res, 400, { error: "invalid_tool_arguments" });
+          return;
+        }
+
+        const abortController = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) abortController.abort();
+        });
+
+        const result = await opts.dispatchTool(toolName, toolArgs, abortController.signal);
+        if (res.writableEnded) return;
+        sendJson(res, 200, {
+          isError: result.isError === true,
+          structuredContent: result.structuredContent ?? null,
+        });
+        return;
+      }
+
+      sendJson(res, 404, { error: "not_found" });
+    } catch {
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: "internal_error" });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      const addr = server.address();
+      boundPort = typeof addr === "object" && addr !== null ? addr.port : 0;
+      resolve();
+    });
+  });
+
+  const baseUrl = `http://127.0.0.1:${boundPort}`;
+
+  return {
+    get port(): number {
+      return boundPort;
+    },
+    token,
+    baseUrl,
+    buildMiniUrl(urlOpts = {}): string {
+      const url = new URL("/", baseUrl);
+      url.searchParams.set("surface", "mini");
+      url.searchParams.set("token", token);
+      if (urlOpts.theme === "dark" || urlOpts.theme === "light") {
+        url.searchParams.set("theme", urlOpts.theme);
+      }
+      if (typeof urlOpts.conversationId === "string" && urlOpts.conversationId.trim().length > 0) {
+        url.searchParams.set("conversationId", urlOpts.conversationId.trim());
+      }
+      return url.toString();
+    },
+    setAlwaysOnTopState(pinned: boolean): void {
+      alwaysOnTop = Boolean(alwaysOnTopSupported && pinned);
+    },
+    setRequestedConversation(conversationId: string | null): void {
+      requestedConversationId =
+        typeof conversationId === "string" && conversationId.trim().length > 0
+          ? conversationId.trim()
+          : null;
+      requestSeq += 1;
+    },
+    close(): Promise<void> {
+      return new Promise((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
+}

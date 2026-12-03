@@ -187,6 +187,39 @@ describe("mini-window launcher and Win32 controller", () => {
       browser: "default",
     });
 
+    const macApp = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini", {
+      platform: "darwin",
+      existsSync: (p) => p === "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      profileDir: "/tmp/context-tally/mini-profile/chrome",
+    });
+    assert.ok(macApp);
+    assert.equal(macApp.mode, "app");
+    assert.equal(macApp.browser, "chrome");
+    assert.ok(macApp.args.includes("--user-data-dir=/tmp/context-tally/mini-profile/chrome"));
+
+    const macFallback = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini", {
+      platform: "darwin",
+      existsSync: () => false,
+    });
+    assert.deepEqual(macFallback, {
+      cmd: "open",
+      args: ["http://127.0.0.1:41234/?surface=mini"],
+      mode: "browser",
+      browser: "default",
+    });
+
+    const linuxApp = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini", {
+      platform: "linux",
+      existsSync: (p) => p === "/usr/bin/chromium",
+      profileDir: "/home/user/.local/share/context-tally/mini-profile/chromium",
+    });
+    assert.ok(linuxApp);
+    assert.equal(linuxApp.mode, "app");
+    assert.equal(linuxApp.browser, "chromium");
+    assert.ok(
+      linuxApp.args.includes("--user-data-dir=/home/user/.local/share/context-tally/mini-profile/chromium"),
+    );
+
     assert.equal(buildMiniLaunchSpec("https://evil.example/"), null);
   });
 

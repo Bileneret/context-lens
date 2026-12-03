@@ -150,6 +150,7 @@ export function findChromiumAppBrowser(opts: {
       { kind: "chrome", file: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
       { kind: "edge", file: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" },
       { kind: "brave", file: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" },
+      { kind: "chromium", file: "/Applications/Chromium.app/Contents/MacOS/Chromium" },
     );
   } else {
     candidates.push(
@@ -158,6 +159,7 @@ export function findChromiumAppBrowser(opts: {
       { kind: "chromium", file: "/usr/bin/chromium" },
       { kind: "chromium", file: "/usr/bin/chromium-browser" },
       { kind: "edge", file: "/usr/bin/microsoft-edge" },
+      { kind: "brave", file: "/usr/bin/brave-browser" },
     );
   }
 
