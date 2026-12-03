@@ -23,6 +23,15 @@
 
 import { statSync } from "node:fs";
 import type { Stats } from "node:fs";
+import {
+  budgetBytesFor,
+  createCacheBudget,
+  estimateEntryBytes,
+  readCacheBudget,
+  type CacheBudget,
+  type CacheBudgetSource,
+  type CacheBudgetStats,
+} from "./cache_budget.ts";
 import { sanitizeTitle } from "../shared/redact.ts";
 import {
   checkSchema,
@@ -520,28 +529,67 @@ type CacheEntry = {
 const MAX_CACHE_ENTRIES = 64;
 const snapshotCache = new Map<string, CacheEntry>();
 
+/** Process-wide budget settings, read once so every cache shares one total. */
+const cacheBudgetSettings = readCacheBudget();
+let snapshotBudget: CacheBudget = createCacheBudget(
+  budgetBytesFor("snapshots", cacheBudgetSettings.totalBytes),
+);
+
 /** Clears the per-database cache (tests, or after an explicit refresh). */
 export function clearDbCache(): void {
+  for (const key of snapshotCache.keys()) snapshotBudget.release(key, "clear");
+  for (const key of rowsCache.keys()) rowsBudget.release(key, "clear");
   snapshotCache.clear();
   rowsCache.clear();
 }
 
+/** Where the total cache budget came from (`default`, `env` or `invalid`). */
+export function cacheBudgetSource(): CacheBudgetSource {
+  return cacheBudgetSettings.source;
+}
+
+/** Byte/entry accounting of both database caches (tests and `perf --open`). */
+export function getDbCacheStats(): {
+  snapshots: CacheBudgetStats;
+  rows: CacheBudgetStats;
+} {
+  return { snapshots: snapshotBudget.stats(), rows: rowsBudget.stats() };
+}
+
 /**
- * Touches one Map-backed LRU key and evicts the oldest entry past `maxSize`.
+ * Replaces both budgets for a test. `maxBytes` is the total footprint; each
+ * cache still receives its normal share, so a tiny total exercises the skip
+ * and eviction paths without inventing a second sizing model.
+ */
+export function setDbCacheBudgetForTests(maxBytes: number): void {
+  clearDbCache();
+  snapshotBudget = createCacheBudget(budgetBytesFor("snapshots", maxBytes));
+  rowsBudget = createCacheBudget(budgetBytesFor("rows", maxBytes));
+}
+
+/**
+ * Touches one Map-backed LRU key and evicts the oldest entries until both the
+ * entry count and the byte budget fit.
  *
  * The v0.5.0 caches were FIFO: a hot database could be evicted by a stream of
  * cold ones. The corpus opens every database in turn, so recency is the right
  * eviction order.
  */
-function touchCacheLru<K, V>(cache: Map<K, V>, key: K, maxSize: number): void {
+function touchCacheLru<K extends string, V>(
+  cache: Map<K, V>,
+  key: K,
+  maxSize: number,
+  budget: CacheBudget,
+): void {
   if (!cache.has(key)) return;
   const value = cache.get(key) as V;
   cache.delete(key);
   cache.set(key, value);
-  while (cache.size > maxSize) {
+  while (cache.size > maxSize || budget.bytes > budget.maxBytes) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
+    budget.release(oldest, "evict");
   }
 }
 
@@ -725,7 +773,8 @@ export async function readConversationDbDetailed(
   if (useCache) {
     const cached = snapshotCache.get(dbPath);
     if (cached && cached.key === key) {
-      touchCacheLru(snapshotCache, dbPath, MAX_CACHE_ENTRIES);
+      snapshotBudget.hit();
+      touchCacheLru(snapshotCache, dbPath, MAX_CACHE_ENTRIES, snapshotBudget);
       return {
         status: cached.status,
         snapshot: cloneSnapshot(cached.snapshot),
@@ -746,22 +795,30 @@ export async function readConversationDbDetailed(
   }
 
   const result = readFromDatabase(sqlite, dbPath, stat);
+  if (useCache) snapshotBudget.miss();
 
   // A transient read failure must never be cached: drop any stale entry so the
   // next refresh performs a real attempt.
   if (result.status === "read_failed") {
     snapshotCache.delete(dbPath);
+    snapshotBudget.release(dbPath, "delete");
     return { status: "read_failed", snapshot: null, stat };
   }
 
   if (useCache && (result.status === "ok" || result.status === "empty")) {
-    snapshotCache.set(dbPath, {
+    const entry: CacheEntry = {
       key,
       status: result.status,
       snapshot: result.snapshot,
       schema: result.schema ?? null,
-    });
-    touchCacheLru(snapshotCache, dbPath, MAX_CACHE_ENTRIES);
+    };
+    if (snapshotBudget.charge(dbPath, estimateEntryBytes(entry))) {
+      snapshotCache.set(dbPath, entry);
+    } else {
+      snapshotCache.delete(dbPath);
+      snapshotBudget.release(dbPath, "delete");
+    }
+    touchCacheLru(snapshotCache, dbPath, MAX_CACHE_ENTRIES, snapshotBudget);
   }
 
   return {
@@ -821,6 +878,9 @@ type RowsCacheEntry = {
 };
 const MAX_ROWS_CACHE_ENTRIES = 8;
 const rowsCache = new Map<string, RowsCacheEntry>();
+let rowsBudget: CacheBudget = createCacheBudget(
+  budgetBytesFor("rows", cacheBudgetSettings.totalBytes),
+);
 
 function readAllBlobs(
   database: SqliteDatabaseLike,
@@ -922,7 +982,8 @@ export async function readConversationRows(
   if (useCache) {
     const cached = rowsCache.get(dbPath);
     if (cached && cached.key === key) {
-      touchCacheLru(rowsCache, dbPath, MAX_ROWS_CACHE_ENTRIES);
+      rowsBudget.hit();
+      touchCacheLru(rowsCache, dbPath, MAX_ROWS_CACHE_ENTRIES, rowsBudget);
       return { status: cached.status, rows: cached.rows, stat };
     }
   }
@@ -936,14 +997,22 @@ export async function readConversationRows(
   }
 
   const result = readRowsFromDatabase(sqlite, dbPath, stat);
+  if (useCache) rowsBudget.miss();
   if (result.status === "read_failed") {
     rowsCache.delete(dbPath);
+    rowsBudget.release(dbPath, "delete");
     return result;
   }
 
   if (useCache && result.rows !== null) {
-    rowsCache.set(dbPath, { key, status: result.status, rows: result.rows });
-    touchCacheLru(rowsCache, dbPath, MAX_ROWS_CACHE_ENTRIES);
+    const entry: RowsCacheEntry = { key, status: result.status, rows: result.rows };
+    if (rowsBudget.charge(dbPath, estimateEntryBytes(entry))) {
+      rowsCache.set(dbPath, entry);
+    } else {
+      rowsCache.delete(dbPath);
+      rowsBudget.release(dbPath, "delete");
+    }
+    touchCacheLru(rowsCache, dbPath, MAX_ROWS_CACHE_ENTRIES, rowsBudget);
   }
 
   return result;

@@ -23,7 +23,8 @@ export type LogEvent =
   | "path_rejected"
   | "settings_recovered"
   | "diagnostics_served"
-  | "index_cache";
+  | "index_cache"
+  | "cache_budget";
 
 /** Root labels a path may be reduced to (never the path itself). */
 export type LogPathRoot =

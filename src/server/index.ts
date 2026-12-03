@@ -25,6 +25,7 @@ import {
 import { scanConfig, type ConfigScanResult } from "./config_reader.ts";
 import { buildCorpusOverview } from "./corpus.ts";
 import {
+  cacheBudgetSource,
   inspectConversationDb,
   readConversationDbDetailed,
   readConversationRows,
@@ -105,6 +106,8 @@ function logStartup(settings: ReturnType<typeof loadSettings>): void {
       (settings.surfaces.global ? 1 : 0) +
       (settings.surfaces.inline ? 1 : 0),
   });
+  // Only the source is logged (`default`/`env`/`invalid`), never the byte value.
+  logEvent("cache_budget", { mode: cacheBudgetSource() });
 }
 
 type CachedAppHtml = { path: string; mtimeMs: number; size: number; html: string };

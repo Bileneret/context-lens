@@ -26,6 +26,14 @@ import type {
   TranscriptGeneration,
 } from "../shared/types.ts";
 import { countCodePoints, estimateTokensFromChars } from "./tokens.ts";
+import {
+  budgetBytesFor,
+  createCacheBudget,
+  estimateEntryBytes,
+  readCacheBudget,
+  type CacheBudget,
+  type CacheBudgetStats,
+} from "./cache_budget.ts";
 
 /** Upper bound for a full/active read of `transcript.jsonl`. */
 export const MAX_ACTIVE_READ_BYTES = 4 * 1024 * 1024;
@@ -620,6 +628,7 @@ function buildFullTextIndex(fullPath: string, stats: Stats): FullTextIndex {
 function createFullTextResolver(
   transcriptFile: string,
   store: FullTextIndexStore,
+  budget: CacheBudget,
 ): FullTextResolver {
   const fullPath = path.join(path.dirname(transcriptFile), "transcript_full.jsonl");
   const recordCache = new Map<string, RawRecord | null>();
@@ -642,7 +651,8 @@ function createFullTextResolver(
 
     const cached = store.get(fullPath);
     if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
-      touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES);
+      budget.hit();
+      touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES, budget);
       index = cached;
       return index;
     }
@@ -656,6 +666,7 @@ function createFullTextResolver(
       cached.endOffset <= stats.size
     ) {
       try {
+        budget.miss();
         const scan = scanFullTextRange(fullPath, cached.endOffset, stats.size);
         for (const [key, list] of scan.ranges) {
           const existing = cached.ranges.get(key);
@@ -666,7 +677,13 @@ function createFullTextResolver(
         cached.size = stats.size;
         cached.endOffset = scan.appendable ? stats.size : scan.endOffset;
         cached.appendable = scan.appendable;
-        touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES);
+        if (!budget.resize(fullPath, estimateEntryBytes(cached))) {
+          // The grown index no longer fits: drop only this file instead of
+          // evicting every other index to make room for it.
+          store.delete(fullPath);
+          budget.release(fullPath, "delete");
+        }
+        touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES, budget);
         index = cached;
         return index;
       } catch {
@@ -674,13 +691,19 @@ function createFullTextResolver(
       }
     }
 
+    budget.miss();
     try {
       index = buildFullTextIndex(fullPath, stats);
     } catch {
       index = null;
     }
-    store.set(fullPath, index);
-    touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES);
+    if (budget.charge(fullPath, estimateEntryBytes(index))) {
+      store.set(fullPath, index);
+    } else {
+      store.delete(fullPath);
+      budget.release(fullPath, "delete");
+    }
+    touchLru(store, fullPath, MAX_FULL_TEXT_INDEXES, budget);
     return index;
   };
 
@@ -1930,17 +1953,29 @@ export function emptyTranscriptAnalysis(): TranscriptAnalysis {
 /* Cache                                                                      */
 /* -------------------------------------------------------------------------- */
 
-/** Touches `key` in a Map-backed LRU and evicts the oldest entry past `maxSize`. */
-function touchLru<K, V>(cache: Map<K, V>, key: K, maxSize: number): void {
+/**
+ * Touches `key` in a Map-backed LRU and evicts the oldest entries until both
+ * the entry count and the byte budget fit.
+ */
+function touchLru<K extends string, V>(
+  cache: Map<K, V>,
+  key: K,
+  maxSize: number,
+  budget?: CacheBudget,
+): void {
   // `has` keeps the helper correct for maps whose values may be `undefined`.
   if (!cache.has(key)) return;
   const value = cache.get(key) as V;
   cache.delete(key);
   cache.set(key, value);
-  while (cache.size > maxSize) {
+  while (
+    cache.size > maxSize ||
+    (budget !== undefined && budget.bytes > budget.maxBytes)
+  ) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
+    budget?.release(oldest, "evict");
   }
 }
 
@@ -1968,6 +2003,18 @@ export class TranscriptCache {
   private readonly entries = new Map<string, CacheEntry>();
   /** Byte-offset indexes for `transcript_full.jsonl`, keyed by file path. */
   private readonly fullTextIndexes: FullTextIndexStore = new Map();
+  private readonly entryBudget: CacheBudget;
+  private readonly indexBudget: CacheBudget;
+
+  /**
+   * `totalBytes` is the whole footprint of this instance; transcript analyses
+   * and full-text indexes each receive their normal share of it.
+   */
+  constructor(totalBytes?: number) {
+    const total = totalBytes ?? transcriptBudgetSettings.totalBytes;
+    this.entryBudget = createCacheBudget(budgetBytesFor("transcripts", total));
+    this.indexBudget = createCacheBudget(budgetBytesFor("fullText", total));
+  }
 
   /** Number of cached transcript entries (bounded by the LRU). */
   get size(): number {
@@ -1979,10 +2026,37 @@ export class TranscriptCache {
     return this.fullTextIndexes.size;
   }
 
+  /** Byte/entry accounting of both caches (tests and `perf --open`). */
+  stats(): { entries: CacheBudgetStats; fullText: CacheBudgetStats } {
+    return {
+      entries: this.entryBudget.stats(),
+      fullText: this.indexBudget.stats(),
+    };
+  }
+
   /** Removes every cached file (mainly for tests and settings changes). */
   clear(): void {
+    for (const key of this.entries.keys()) this.entryBudget.release(key, "clear");
+    for (const key of this.fullTextIndexes.keys()) {
+      this.indexBudget.release(key, "clear");
+    }
     this.entries.clear();
     this.fullTextIndexes.clear();
+  }
+
+  /**
+   * Stores one analysis entry under both limits. An entry larger than the whole
+   * budget is served but not cached, so one huge transcript cannot flush every
+   * other file.
+   */
+  private storeEntry(filePath: string, entry: CacheEntry): void {
+    if (this.entryBudget.charge(filePath, estimateEntryBytes(entry))) {
+      this.entries.set(filePath, entry);
+    } else {
+      this.entries.delete(filePath);
+      this.entryBudget.release(filePath, "delete");
+    }
+    touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES, this.entryBudget);
   }
 
   analyze(filePath: string): TranscriptAnalysis {
@@ -1993,7 +2067,8 @@ export class TranscriptCache {
 
     const cached = this.entries.get(filePath);
     if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
-      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
+      this.entryBudget.hit();
+      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES, this.entryBudget);
       return cloneAnalysis(cached.snapshot);
     }
 
@@ -2015,12 +2090,11 @@ export class TranscriptCache {
 
       // No complete new line yet: remember the new metadata but keep the
       // offset so the partial line is re-read once it is terminated.
-      this.entries.set(filePath, {
+      this.storeEntry(filePath, {
         ...cached,
         mtimeMs: stats.mtimeMs,
         size: stats.size,
       });
-      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
       return cloneAnalysis(cached.snapshot);
     }
 
@@ -2039,7 +2113,11 @@ export class TranscriptCache {
 
     const state = cloneFoldState(cached.state);
     const baseDir = conversationBaseDir(filePath);
-    const resolver = createFullTextResolver(filePath, this.fullTextIndexes);
+    const resolver = createFullTextResolver(
+      filePath,
+      this.fullTextIndexes,
+      this.indexBudget,
+    );
     for (const line of lines) {
       const record = parseRecord(line.text);
       if (record !== null) {
@@ -2056,7 +2134,7 @@ export class TranscriptCache {
     const isPartial = cached.isPartial && !state.hasCheckpoint;
     const snapshot = buildAnalysis(state, isPartial, cached.readFromStart);
 
-    this.entries.set(filePath, {
+    this.storeEntry(filePath, {
       mtimeMs,
       size,
       lastByteOffset: endOffset,
@@ -2066,18 +2144,22 @@ export class TranscriptCache {
       state,
       snapshot,
     });
-    touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
 
     return snapshot;
   }
 
   private reparse(filePath: string, mtimeMs: number, size: number): TranscriptAnalysis {
+    this.entryBudget.miss();
     const state = createEmptyState();
 
     if (size > 0) {
       const parsed = readLinesForParse(filePath, size);
       const baseDir = conversationBaseDir(filePath);
-      const resolver = createFullTextResolver(filePath, this.fullTextIndexes);
+      const resolver = createFullTextResolver(
+        filePath,
+        this.fullTextIndexes,
+        this.indexBudget,
+      );
 
       for (const line of parsed.lines) {
         const record = parseRecord(line);
@@ -2095,7 +2177,7 @@ export class TranscriptCache {
       }
 
       const snapshot = buildAnalysis(state, parsed.isPartial, parsed.readFromStart);
-      this.entries.set(filePath, {
+      this.storeEntry(filePath, {
         mtimeMs,
         size,
         lastByteOffset: parsed.lastByteOffset,
@@ -2105,12 +2187,11 @@ export class TranscriptCache {
         state,
         snapshot,
       });
-      touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
       return snapshot;
     }
 
     const snapshot = buildAnalysis(state, false, true);
-    this.entries.set(filePath, {
+    this.storeEntry(filePath, {
       mtimeMs,
       size: 0,
       lastByteOffset: 0,
@@ -2120,10 +2201,11 @@ export class TranscriptCache {
       state,
       snapshot,
     });
-    touchLru(this.entries, filePath, MAX_TRANSCRIPT_CACHE_ENTRIES);
     return snapshot;
   }
 }
+
+const transcriptBudgetSettings = readCacheBudget();
 
 const sharedCache = new TranscriptCache();
 

@@ -7,6 +7,51 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-03
+
+**Resilience, scale and privacy hardening.** No new panels or tools: this release
+makes the existing ones predictable on a large corpus and easier to audit.
+
+### Added
+
+- **Byte-bounded caches.** Database snapshots, row sets, transcript analyses and
+  full-text indexes keep their entry limits and now also honour a shared byte
+  budget of 64 MiB (24/24/8/8 MiB), so one huge conversation cannot flush every
+  other entry. `CONTEXT_TALLY_CACHE_MAX_BYTES` overrides the total (1 byte to
+  1 GiB); an empty value keeps the default, an invalid one is reported as
+  `invalid` at startup. An entry larger than its share is served but not cached.
+- **Corpus reports for maintainers.** `corpus-check.mjs --mode dedupe` compares
+  the truncated and full transcripts (the normal log is canonical, repeated step
+  keys are matched in order, truncated fields are not counted as conflicts);
+  `--mode quality` reports pairing, missing timing fields, TTFT tolerance
+  buckets, annotations, manifests and step/line differences. `--mode perf --open`
+  measures the corpus index and the server caches, including warm decodes, p95,
+  evictions and the byte ceiling.
+- **Runtime and reproducibility checks.** `verify-runtime.mjs` reports the
+  effective mode and fails outside `^20.19.0 || >=22.13.0`; `repro-check.mjs`
+  rebuilds and repackages twice and compares hashes; `package-zip.mjs --out-dir`
+  keeps test archives out of `release/`.
+- **Threat model.** `docs/THREAT_MODEL.md` documents assets, trust boundaries,
+  the stdout/stderr/plugin-data flows, forbidden profile files and the limits of
+  redaction.
+
+### Changed
+
+- **Plugin data writes are path-checked.** Every write or delete under
+  `${PLUGIN_DATA}` verifies the resolved target, including symlinks and
+  junctions, and accepts only single-segment file names. A settings file that
+  resolves outside the directory is neither read nor backed up.
+- **Cache statistics.** Database and transcript caches expose entries, bytes,
+  limits, evictions, skipped oversized entries, hits and misses to tests and the
+  performance mode.
+
+### Security
+
+- **Logs stay structured.** A source scan enforces that diagnostics go only
+  through the allowlisted `v: 1` fields, with no `console.*` or stdout writes in
+  the server, and a smoke run with hostile conversation ids proves that ids,
+  titles, conversation text and environment values never reach stderr.
+
 ## [0.7.1] - 2026-12-03
 
 ### Fixed
@@ -402,6 +447,7 @@ window usage, category breakdown and prompt-cache hit rates.
 - Secret-like values are redacted before leaving the server; the iframe receives
   counts, shares and redacted labels only.
 
+[0.8.0]: https://github.com/Bileneret/context-tally/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Bileneret/context-tally/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Bileneret/context-tally/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Bileneret/context-tally/compare/v0.6.0...v0.6.1

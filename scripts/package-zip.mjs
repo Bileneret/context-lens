@@ -18,6 +18,24 @@ import { fileURLToPath } from "node:url";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 
+/** `--out-dir <path>` / `--out-dir=<path>` overrides the default `release/`. */
+function requestedOutDir(argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--out-dir") return argv[index + 1] ?? "";
+    if (arg.startsWith("--out-dir=")) return arg.slice("--out-dir=".length);
+  }
+  return null;
+}
+
+const outDirArg = requestedOutDir(process.argv.slice(2));
+if (outDirArg !== null && outDirArg.trim() === "") {
+  throw new Error("--out-dir requires a path");
+}
+const releaseDir = outDirArg === null
+  ? path.resolve(projectRoot, "release")
+  : path.resolve(outDirArg);
+
 /** Fixed timestamp (2026-01-01 00:00:00) keeps archives reproducible. */
 const DOS_TIME = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
@@ -275,7 +293,6 @@ verifyZip(
   entries.map((entry) => entry.name),
 );
 
-const releaseDir = path.resolve(projectRoot, "release");
 mkdirSync(releaseDir, { recursive: true });
 
 const zipName = `context-tally-v${manifest.version}.zip`;
@@ -288,10 +305,11 @@ writeFileSync(target, archive);
 const sumsPath = path.join(releaseDir, "SHA256SUMS.txt");
 writeFileSync(sumsPath, `${checksum}  ${zipName}\n`, "utf8");
 
-console.log(`release/${zipName}`);
+const shownDir = outDirArg === null ? "release" : releaseDir;
+console.log(path.join(shownDir, zipName));
 console.log(`  size:   ${archive.length} bytes`);
 console.log(`  sha256: ${checksum}`);
-console.log("release/SHA256SUMS.txt");
+console.log(path.join(shownDir, "SHA256SUMS.txt"));
 for (const entry of entries) {
   console.log(`  ${entry.name} (${entry.data.length} bytes)`);
 }

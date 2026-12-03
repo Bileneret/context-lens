@@ -13,7 +13,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { isInsideRoot, isInsideRootReal } from "../shared/pathsafe.ts";
+import { isInsideRootReal } from "../shared/pathsafe.ts";
 import {
   DEFAULT_ALERT_SETTINGS,
   DEFAULT_EFFICIENCY_GOALS,
@@ -286,9 +286,16 @@ function loadSettingsWithStatus(dataDir: string | null): LoadedSettings {
     return { settings: cloneDefaults(), rawText: null, hadCorruption: false };
   }
 
+  const target = settingsPath(dataDir);
+  // A symlinked settings file that points outside the plugin data directory is
+  // never read: otherwise a later `.bak` copy would preserve its content.
+  if (!isInsideRootReal(target, dataDir)) {
+    return { settings: cloneDefaults(), rawText: null, hadCorruption: true };
+  }
+
   let rawText: string;
   try {
-    rawText = readFileSync(settingsPath(dataDir), "utf8");
+    rawText = readFileSync(target, "utf8");
   } catch {
     return { settings: cloneDefaults(), rawText: null, hadCorruption: false };
   }
@@ -586,9 +593,13 @@ function mergeSettings(current: TallySettings, patch: TallySettingsPatch): Tally
 
 /** Creates `dataDir` if needed and replaces `settings.json` atomically. */
 function writeSettings(dataDir: string, settings: TallySettings): void {
-  mkdirSync(dataDir, { recursive: true });
-
   const target = settingsPath(dataDir);
+  // A settings target is a fixed name under `dataDir`; the guard is here so
+  // every writeFileSync in this module is preceded by the same check.
+  if (!isInsideRootReal(target, dataDir)) {
+    throw new Error("Unsafe settings path");
+  }
+  mkdirSync(dataDir, { recursive: true });
   const temporary = path.join(
     dataDir,
     `.${SETTINGS_FILE_NAME}.${process.pid}.${Date.now()}.tmp`,
@@ -631,8 +642,10 @@ export function saveSettings(
     // never break saving, so this stays best-effort.
     if (loaded.hadCorruption && loaded.rawText !== null) {
       try {
+        const backup = `${settingsPath(dataDir)}.bak`;
+        if (!isInsideRootReal(backup, dataDir)) throw new Error("Unsafe backup path");
         mkdirSync(dataDir, { recursive: true });
-        writeFileSync(`${settingsPath(dataDir)}.bak`, loaded.rawText, "utf8");
+        writeFileSync(backup, loaded.rawText, "utf8");
       } catch {
         // Best-effort: a failed backup must never break saving.
       }
@@ -657,13 +670,36 @@ export function pluginDataPath(dataDir: string, name: string): string {
 }
 
 /**
+ * `true` when `name` is one boring file name.
+ *
+ * Plugin data files live directly under `${PLUGIN_DATA}`, so a separator, a
+ * `.`/`..` segment or an absolute path is never legitimate. The real-path check
+ * below catches a symlinked file that points outside the directory.
+ */
+function isSafePluginDataName(name: string): boolean {
+  if (typeof name !== "string" || name.length === 0) return false;
+  if (name === "." || name === "..") return false;
+  if (name.includes("\0")) return false;
+  if (name.includes("/") || name.includes("\\")) return false;
+  return !path.isAbsolute(name);
+}
+
+/** Validates the name and the resolved target against `dataDir`. */
+function isSafePluginDataTarget(dataDir: string, name: string): boolean {
+  return (
+    isSafePluginDataName(name) &&
+    isInsideRootReal(pluginDataPath(dataDir, name), dataDir)
+  );
+}
+
+/**
  * Reads one text file from `${PLUGIN_DATA}`.
  *
  * Never throws: a missing directory, a missing file or an unreadable one all
  * resolve to `null`, so a corrupted index degrades to a rebuild.
  */
 export function readPluginDataFile(dataDir: string | null, name: string): string | null {
-  if (dataDir === null) return null;
+  if (dataDir === null || !isSafePluginDataTarget(dataDir, name)) return null;
   try {
     return readFileSync(pluginDataPath(dataDir, name), "utf8");
   } catch {
@@ -683,7 +719,7 @@ export function writePluginDataFile(
   name: string,
   contents: string,
 ): boolean {
-  if (dataDir === null) return false;
+  if (dataDir === null || !isSafePluginDataTarget(dataDir, name)) return false;
 
   try {
     mkdirSync(dataDir, { recursive: true });
@@ -715,7 +751,7 @@ export function writePluginDataFile(
  * Used by the write probe and by explicit index invalidation.
  */
 export function removePluginDataFile(dataDir: string | null, name: string): boolean {
-  if (dataDir === null) return false;
+  if (dataDir === null || !isSafePluginDataTarget(dataDir, name)) return false;
   try {
     unlinkSync(pluginDataPath(dataDir, name));
     return true;
@@ -732,7 +768,9 @@ export function removePluginDataFile(dataDir: string | null, name: string): bool
  * `false` so the caller can fall back to a memory-only scan with a badge.
  */
 export function probePluginDataWritable(dataDir: string | null): boolean {
-  if (dataDir === null) return false;
+  if (dataDir === null || !isSafePluginDataTarget(dataDir, INDEX_PROBE_FILE_NAME)) {
+    return false;
+  }
   try {
     mkdirSync(dataDir, { recursive: true });
     const probe = pluginDataPath(dataDir, INDEX_PROBE_FILE_NAME);
@@ -851,14 +889,20 @@ export function writeHandoffBundle(
   const directory = handoffBundleDir(dataDir);
   const target = handoffBundlePath(dataDir, bundleId);
 
-  // `handoff/` may not exist yet, and `realpath` needs it to resolve links:
-  // create it first, then reject a directory that resolves outside `dataDir`.
+  // `isInsideRootReal` resolves a missing tail through its nearest existing
+  // ancestor, so the check works before `handoff/` exists. It is repeated after
+  // `mkdirSync` in case the directory was swapped for a link in between.
+  if (!isInsideRootReal(directory, dataDir) || !isInsideRootReal(target, directory)) {
+    return null;
+  }
   try {
     mkdirSync(directory, { recursive: true });
   } catch {
     return null;
   }
-  if (!isInsideRootReal(directory, dataDir) || !isInsideRoot(target, directory)) return null;
+  if (!isInsideRootReal(directory, dataDir) || !isInsideRootReal(target, directory)) {
+    return null;
+  }
 
   try {
     bundleTempCounter += 1;

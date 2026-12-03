@@ -39,6 +39,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      # `exact_db` on Node >= 22.13, the documented fallback on 20.19.
+      - name: Verify runtime
+        run: node scripts/verify-runtime.mjs
+
       # The test runner lists test/*.test.ts explicitly, so it works on cmd.exe
       # (Windows) as well as on POSIX shells.
       - name: Test
@@ -46,6 +50,12 @@ jobs:
 
       - name: Package release archive
         run: npm run package
+
+      # Two builds and two packages must be byte-identical. The archives go to
+      # temporary directories, so `release/` is never rewritten by this check.
+      - name: Reproducibility
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: node scripts/repro-check.mjs
 
       - name: Audit dependencies
         run: npm audit --audit-level=high
