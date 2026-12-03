@@ -133,6 +133,39 @@ body {
 
 .tally__brand {
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tally-masthead__mini {
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--cl-border);
+  border-radius: var(--cl-radius-sm);
+  background: transparent;
+  color: var(--cl-fg-muted);
+  cursor: pointer;
+}
+
+.tally-masthead__mini:hover:not(:disabled) {
+  color: var(--cl-fg);
+  border-color: var(--cl-border-strong);
+  background: var(--cl-bg-raised);
+}
+
+.tally-masthead__mini:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+:root[data-surface="inline"] .tally-masthead__mini,
+:root[data-surface="mini"] .tally-masthead__mini {
+  display: none;
 }
 
 .tally__heading {
@@ -298,29 +331,555 @@ body {
   background: transparent;
 }
 
+/* Floating mini window: clean upstream-themed 2-page companion surface. */
+:root[data-surface="mini"],
+:root[data-surface="mini"] body {
+  height: 100%;
+  overflow-x: hidden;
+  font-size: 13px;
+}
+
+:root[data-surface="mini"] .tally {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  min-height: 100%;
+}
+
+:root[data-surface="mini"] .tally__masthead,
+:root[data-surface="mini"] .tally__banner,
+:root[data-surface="mini"] .tally__layout,
+:root[data-surface="mini"] .tally__footer {
+  display: none;
+}
+
+.tally-mini {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  min-height: 100vh;
+  background: var(--cl-bg);
+  color: var(--cl-fg);
+  user-select: none;
+  cursor: grab;
+}
+
+.tally-mini:active {
+  cursor: grabbing;
+}
+
+.tally-mini button,
+.tally-mini select,
+.tally-mini input,
+.tally-mini label {
+  cursor: pointer;
+}
+
+.tally-mini__topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tally-mini__ident {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tally-mini__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--cl-fg-faint);
+}
+
+.tally-mini__dot--ok {
+  background: var(--cl-ok-fg);
+}
+
+.tally-mini__dot--off {
+  background: var(--cl-danger-fg);
+}
+
+.tally-mini__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cl-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tally-mini__delta {
+  flex: 0 0 auto;
+  font-family: var(--cl-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--cl-border);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tally-mini__scale {
+  flex: 0 0 auto;
+}
+
+.tally-mini__scale .tally-segmented__button {
+  padding: 2px 6px;
+  font-size: 10.5px;
+}
+
+.tally-mini__win-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.tally-mini__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--cl-radius-sm);
+  background: transparent;
+  color: var(--cl-fg-muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.tally-mini__icon-btn:hover,
+.tally-mini__icon-btn[aria-pressed="true"] {
+  background: var(--cl-bg-raised);
+  border-color: var(--cl-border);
+  color: var(--cl-fg);
+}
+
+.tally-mini__close:hover {
+  background: var(--cl-danger-bg);
+  color: var(--cl-danger-fg);
+}
+
+.tally-mini__page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tally-mini__headline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tally-mini__pct {
+  font-size: 16px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--cl-fg);
+}
+
+.tally-mini__ratio {
+  font-family: var(--cl-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--cl-fg-muted);
+  white-space: nowrap;
+}
+
+.tally-mini__bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--cl-track);
+}
+
+.tally-mini__slice {
+  height: 100%;
+  min-width: 0;
+  transition: width 160ms ease;
+}
+
+.tally-mini__grid {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--cl-radius-sm);
+  background: var(--cl-bg-subtle);
+  border: 1px solid var(--cl-border);
+}
+
+.tally-mini__grid .tally-grid__cell {
+  aspect-ratio: 1 / 1;
+  border-radius: 2px;
+}
+
+.tally-mini .tally-sparkline {
+  padding: 6px 8px;
+  gap: 4px;
+  border-radius: var(--cl-radius-sm);
+}
+
+.tally-mini .tally-sparkline__title,
+.tally-mini .tally-sparkline__range {
+  font-size: 11px;
+}
+
+.tally-mini .tally-sparkline__svg {
+  height: 42px;
+}
+
+.tally-mini .tally-sparkline__summary {
+  font-size: 11px;
+}
+
+.tally-mini__cats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tally-mini__cat-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+.tally-mini__cat-label {
+  color: var(--cl-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tally-mini__cat-tokens,
+.tally-mini__cat-pct {
+  font-family: var(--cl-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tally-mini__cat-tokens {
+  color: var(--cl-fg);
+  font-weight: 550;
+}
+
+.tally-mini__cat-pct {
+  color: var(--cl-fg-muted);
+  min-width: 36px;
+}
+
+.tally-mini__cat-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.tally-mini__alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tally-mini__alert {
+  padding: 4px 8px;
+  border-radius: var(--cl-radius-sm);
+  font-size: 11.5px;
+  border: 1px solid var(--cl-border);
+  background: var(--cl-warn-bg);
+  color: var(--cl-warn-fg);
+}
+
+.tally-mini__alert--danger {
+  background: var(--cl-danger-bg);
+  color: var(--cl-danger-fg);
+}
+
+.tally-mini__cache {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--cl-border);
+  font-size: 12px;
+}
+
+.tally-mini__cache-label {
+  color: var(--cl-fg-muted);
+  font-weight: 550;
+}
+
+.tally-mini__cache-val {
+  font-family: var(--cl-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--cl-fg);
+  white-space: nowrap;
+}
+
+.tally-mini__controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--cl-border);
+}
+
+.tally-mini__select {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 3px 6px;
+}
+
+.tally-mini__ctl-btn {
+  padding: 3px 7px;
+  font-size: 11.5px;
+  flex: 0 0 auto;
+}
+
+.tally-mini__notice {
+  margin: 0;
+  font-size: 11px;
+  color: var(--cl-fg-muted);
+}
+
+.tally-mini__settings-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--cl-border);
+}
+
+.tally-mini__settings-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cl-fg);
+}
+
+.tally-mini__settings-page .tally-settings__group {
+  padding: 6px 8px;
+  gap: 5px;
+}
+
+.tally-mini__setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tally-mini__field-label {
+  font-size: 12px;
+  color: var(--cl-fg-muted);
+}
+
+.tally-mini__resize {
+  position: fixed;
+  right: 2px;
+  bottom: 2px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  opacity: 0.45;
+  background: linear-gradient(
+    135deg,
+    transparent 50%,
+    var(--cl-border-strong) 50%,
+    var(--cl-border-strong) 62%,
+    transparent 62%,
+    transparent 74%,
+    var(--cl-border-strong) 74%,
+    var(--cl-border-strong) 86%,
+    transparent 86%
+  );
+}
+
+.tally-mini__resize:hover {
+  opacity: 0.9;
+}
+
+/* Adapted upstream Cache/Compaction/Session card & Top-5 heaviest steps for mini. */
+.tally-mini .tally-cache {
+  padding: 8px 10px;
+  gap: 6px;
+  border-radius: var(--cl-radius-sm);
+}
+
+.tally-mini .tally-cache__row {
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.tally-mini .tally-cache__row--interactive {
+  pointer-events: none;
+  cursor: inherit;
+}
+
+.tally-mini .tally-cache__value {
+  font-size: 11.5px;
+}
+
+.tally-mini .tally-cache__meta {
+  font-size: 10.5px;
+}
+
+.tally-mini .tally-meter {
+  width: 44px;
+  height: 5px;
+}
+
+.tally-mini__heavy {
+  padding: 8px 10px;
+  border-radius: var(--cl-radius-sm);
+}
+
+.tally-mini__heavy .tally-heavy__summary {
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.tally-mini__heavy .tally-heavy__list {
+  margin-top: 6px;
+  gap: 4px;
+}
+
+.tally-mini__heavy .tally-heavy__item {
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.tally-mini__heavy .tally-badge--kind {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.tally-mini__heavy .tally-heavy__meta {
+  font-size: 10.5px;
+}
+
+/* Optional embedded upstream ControlsBar (tools pills + collapsible Settings) & panels. */
+.tally-mini__tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tally-mini__tools .tally-controls {
+  padding: 8px 10px;
+  gap: 8px;
+  border-radius: var(--cl-radius-sm);
+}
+
+/* Conversation selector is already controlled independently by the mini Chat selector toggle. */
+.tally-mini__tools .tally-controls__row {
+  display: none;
+}
+
+.tally-mini__tools--no-actions .tally-controls__actions,
+.tally-mini__tools--no-actions .tally-handoff,
+.tally-mini__tools--no-actions .tally-whatif,
+.tally-mini__tools--no-actions .tally-report {
+  display: none;
+}
+
+.tally-mini__tools--no-settings .tally-settings {
+  display: none;
+}
+
+.tally-mini__tools--no-actions .tally-settings {
+  border-top: none;
+  padding-top: 0;
+}
+
+.tally-mini__tools .tally-controls__actions {
+  gap: 5px;
+}
+
+.tally-mini__tools .tally-controls__actions .tally-button {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.tally-mini__tools .tally-card,
+.tally-mini__tools .tally-report {
+  padding: 8px 10px;
+  border-radius: var(--cl-radius-sm);
+}
+
+/* Responsive compaction when user resizes the mini window narrow. */
+@media (max-width: 295px) {
+  .tally-mini {
+    padding: 8px 9px 10px;
+    gap: 6px;
+  }
+
+  .tally-mini__cat-row {
+    grid-template-columns: 8px minmax(0, 1fr) auto auto;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .tally-mini__cat-badge,
+  .tally-mini .tally-meter,
+  .tally-mini__heavy .tally-badge--kind {
+    display: none;
+  }
+}
+
 /* Short inline-style container: summary card, no clutter. */
 @media (max-height: 380px) {
-  .tally {
+  :root:not([data-surface="mini"]) .tally {
     padding: 8px;
     gap: 8px;
   }
 
-  .tally-heavy,
-  .tally-controls,
-  .tally-sparkline,
-  .tally-drilldown,
-  .tally-cache-diag,
-  .tally-session-totals,
-  .tally__footer {
+  :root:not([data-surface="mini"]) .tally-heavy,
+  :root:not([data-surface="mini"]) .tally-controls,
+  :root:not([data-surface="mini"]) .tally-sparkline,
+  :root:not([data-surface="mini"]) .tally-drilldown,
+  :root:not([data-surface="mini"]) .tally-cache-diag,
+  :root:not([data-surface="mini"]) .tally-session-totals,
+  :root:not([data-surface="mini"]) .tally__footer {
     display: none;
   }
 
-  .tally-card {
+  :root:not([data-surface="mini"]) .tally-card {
     padding: 8px;
     gap: 6px;
   }
 
-  .tally-bar__head {
+  :root:not([data-surface="mini"]) .tally-bar__head {
     display: none;
   }
 }
@@ -1952,12 +2511,12 @@ body {
 }
 
 @media (max-height: 380px) {
-  .tally-alerts,
-  .tally-handoff,
-  .tally-whatif,
-  .tally-report,
-  .tally-header__alert,
-  .tally-footer__diag {
+  :root:not([data-surface="mini"]) .tally-alerts,
+  :root:not([data-surface="mini"]) .tally-handoff,
+  :root:not([data-surface="mini"]) .tally-whatif,
+  :root:not([data-surface="mini"]) .tally-report,
+  :root:not([data-surface="mini"]) .tally-header__alert,
+  :root:not([data-surface="mini"]) .tally-footer__diag {
     display: none;
   }
 }

@@ -7,6 +7,42 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-03
+
+**Floating mini companion window.** Reuses Context Tally's existing data engine,
+tool handlers and `--cl-*` theme tokens in a compact, customizable desktop window
+for Windows, macOS and Linux — still **0 prompt tokens**.
+
+### Added
+
+- **Floating mini window (`open_mini_window`, `--mini`).** Opened on demand from
+  a picture-in-picture icon in the top-right corner of the Context Tally masthead
+  or standalone via `npx context-tally --mini`. Serves `dist/app.html` over a
+  lazily started loopback-only (`127.0.0.1:0`) HTTP server guarded by a per-session
+  256-bit token, `HttpOnly; SameSite=Strict` cookie and strict `Host`/`Origin`
+  checks.
+- **Customizable two-page mini UI (`MiniView`).** Shows live status, active model
+  and step delta, `Compaction / Native` scale toggle, `% used` + `tokens / limit`,
+  stacked bar or compact `20×5` dot grid, five-category breakdown, alerts, compact
+  cache readout, and chat selector + Pin + Refresh. An in-window Settings page
+  (`⚙`) toggles sections (including optional **Context growth** sparkline, full
+  **Cache, compaction & session** card, and **Top-5 heaviest steps**), Always on
+  Top mode (`Antigravity` / `Always` / `Off`), and the Windows 11 system border.
+- **Cross-OS window launchers and size persistence.**
+  - Windows: Chromium `--app=` window with isolated anti-throttle profile under
+    `${PLUGIN_DATA}/mini-profile/<browser>`, Win32 Smart On-Top, background drag,
+    and optional `DWMWA_BORDER_COLOR` border toggle.
+  - macOS: native Cocoa `NSPanel` + `WKWebView` via built-in `/usr/bin/osascript`
+    (JXA) with `NSFloatingWindowLevel` Smart On-Top and background drag (zero
+    Accessibility permissions), plus Chromium `--app=` / `open` fallback.
+  - Linux: Chromium `--app=` window with isolated anti-throttle profile or
+    `xdg-open` fallback.
+  - All OSes: remembers user-resized window dimensions in
+    `${PLUGIN_DATA}/mini-window.json` using drift-free viewport-delta tracking.
+- **Security & confinement tests.** Extended `test/privacy.test.ts`,
+  `test/quota-boundary.test.ts`, `docs/THREAT_MODEL.md`, and added dedicated
+  `test/mini-server.test.ts`, `test/mini-window.test.ts` and `test/mini-ui.test.ts`.
+
 ## [0.8.0] - 2026-12-03
 
 **Resilience, scale and privacy hardening.** No new panels or tools: this release
@@ -447,6 +483,7 @@ window usage, category breakdown and prompt-cache hit rates.
 - Secret-like values are redacted before leaving the server; the iframe receives
   counts, shares and redacted labels only.
 
+[0.9.0]: https://github.com/Bileneret/context-tally/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Bileneret/context-tally/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Bileneret/context-tally/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Bileneret/context-tally/compare/v0.6.1...v0.7.0

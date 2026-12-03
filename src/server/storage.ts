@@ -928,3 +928,244 @@ export function writeHandoffBundle(
   rotateHandoffBundles(directory, path.basename(target));
   return target;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Isolated mini-window Chromium profile                                      */
+/* -------------------------------------------------------------------------- */
+
+/** Subdirectory of `${PLUGIN_DATA}` that holds isolated mini-window profiles. */
+export const MINI_PROFILE_DIR_NAME = "mini-profile";
+
+const MINI_BROWSER_PATTERN = /^[a-z0-9_-]{1,32}$/i;
+
+export type MiniProfileResult =
+  | { ok: true; profileDir: string; wrotePrefs: boolean }
+  | { ok: false; code: string };
+
+/**
+ * Prepares an isolated Chromium user-data directory under `${PLUGIN_DATA}/mini-profile/<browser>`
+ * with background-throttling and sleeping-tab features disabled.
+ *
+ * Every path is verified with {@link isInsideRootReal} so symlinks/junctions
+ * cannot escape `${PLUGIN_DATA}`. Malformed existing `Preferences` files are
+ * left untouched so concurrent browser flushes are never clobbered.
+ */
+export function prepareMiniProfileDir(
+  dataDir: string | null | undefined,
+  browser: string,
+): MiniProfileResult {
+  if (typeof dataDir !== "string" || dataDir.trim().length === 0) {
+    return { ok: false, code: "no_data_dir" };
+  }
+  const trimmedBrowser = typeof browser === "string" ? browser.trim() : "";
+  if (!MINI_BROWSER_PATTERN.test(trimmedBrowser)) {
+    return { ok: false, code: "invalid_browser" };
+  }
+  const safeBrowser = trimmedBrowser.toLowerCase();
+  const miniRoot = path.join(dataDir, MINI_PROFILE_DIR_NAME);
+  const profileDir = path.join(miniRoot, safeBrowser);
+  const defaultDir = path.join(profileDir, "Default");
+  const firstRunFile = path.join(profileDir, "First Run");
+  const prefsFile = path.join(defaultDir, "Preferences");
+
+  if (
+    !isInsideRootReal(miniRoot, dataDir) ||
+    !isInsideRootReal(profileDir, dataDir) ||
+    !isInsideRootReal(defaultDir, dataDir)
+  ) {
+    return { ok: false, code: "path_rejected" };
+  }
+
+  try {
+    mkdirSync(defaultDir, { recursive: true });
+  } catch {
+    return { ok: false, code: "mkdir_failed" };
+  }
+
+  if (
+    !isInsideRootReal(miniRoot, dataDir) ||
+    !isInsideRootReal(profileDir, dataDir) ||
+    !isInsideRootReal(defaultDir, dataDir) ||
+    !isInsideRootReal(firstRunFile, dataDir) ||
+    !isInsideRootReal(prefsFile, dataDir)
+  ) {
+    return { ok: false, code: "path_rejected" };
+  }
+
+  try {
+    try {
+      writeFileSync(firstRunFile, "", { flag: "wx" });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "EEXIST") throw error;
+    }
+
+    let existing: Record<string, unknown> = {};
+    let hadFile = false;
+    try {
+      const raw = readFileSync(prefsFile, "utf8");
+      hadFile = true;
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPlainObject(parsed)) {
+        return { ok: true, profileDir, wrotePrefs: false };
+      }
+      existing = parsed;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "ENOENT") {
+        return { ok: true, profileDir, wrotePrefs: false };
+      }
+    }
+
+    const curBg = isPlainObject(existing.background_mode) ? existing.background_mode : {};
+    const curSleep = isPlainObject(existing.sleeping_tabs) ? existing.sleeping_tabs : {};
+    const curEff = isPlainObject(existing.efficiency_mode) ? existing.efficiency_mode : {};
+    const curBrowser = isPlainObject(existing.browser) ? existing.browser : {};
+    const curProfile = isPlainObject(existing.profile) ? existing.profile : {};
+    const placementKeys = [
+      "app_window_placement",
+      "window_placement",
+      "window_placement_popup",
+    ] as const;
+    const hasWindowPlacement = placementKeys.some(
+      (key) => key in curBrowser || key in existing,
+    );
+
+    const needsWrite =
+      !hadFile ||
+      hasWindowPlacement ||
+      curBg.enabled !== false ||
+      curSleep.enabled !== false ||
+      curEff.enabled !== 0 ||
+      curBrowser.has_seen_welcome_page !== true ||
+      curProfile.exit_type !== "Normal" ||
+      curProfile.exited_cleanly !== true;
+
+    if (needsWrite) {
+      const cleanExisting: Record<string, unknown> = { ...existing };
+      const cleanBrowser: Record<string, unknown> = { ...curBrowser, has_seen_welcome_page: true };
+      for (const key of placementKeys) {
+        delete cleanExisting[key];
+        delete cleanBrowser[key];
+      }
+      const merged = {
+        ...cleanExisting,
+        background_mode: { ...curBg, enabled: false },
+        sleeping_tabs: { ...curSleep, enabled: false },
+        efficiency_mode: { ...curEff, enabled: 0 },
+        browser: cleanBrowser,
+        profile: { ...curProfile, exit_type: "Normal", exited_cleanly: true },
+      };
+      bundleTempCounter += 1;
+      const tmpFile = path.join(
+        defaultDir,
+        `.Preferences.${process.pid}.${Date.now()}.${bundleTempCounter}.${randomBytes(2).toString("hex")}.tmp`,
+      );
+      writeFileSync(tmpFile, JSON.stringify(merged), "utf8");
+      try {
+        renameSync(tmpFile, prefsFile);
+      } catch (renameErr) {
+        try {
+          unlinkSync(tmpFile);
+        } catch {
+          // Best-effort cleanup.
+        }
+        throw renameErr;
+      }
+    }
+
+    return { ok: true, profileDir, wrotePrefs: needsWrite };
+  } catch {
+    return { ok: false, code: "profile_write_failed" };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persisted mini-window bounds (cross-OS, inside ${PLUGIN_DATA})             */
+/* -------------------------------------------------------------------------- */
+
+export const MINI_WINDOW_BOUNDS_FILE_NAME = "mini-window.json";
+
+export type MiniWindowBounds = {
+  width: number;
+  height: number;
+};
+
+const MINI_BOUNDS_MIN_W = 260;
+const MINI_BOUNDS_MAX_W = 900;
+const MINI_BOUNDS_MIN_H = 160;
+const MINI_BOUNDS_MAX_H = 900;
+
+function clampMiniWindowBounds(width: number, height: number): MiniWindowBounds {
+  return {
+    width: Math.min(MINI_BOUNDS_MAX_W, Math.max(MINI_BOUNDS_MIN_W, Math.round(width))),
+    height: Math.min(MINI_BOUNDS_MAX_H, Math.max(MINI_BOUNDS_MIN_H, Math.round(height))),
+  };
+}
+
+/**
+ * Loads the last user-resized mini-window dimensions from `${PLUGIN_DATA}/mini-window.json`.
+ * Returns `null` when absent, malformed, or outside `dataDir`.
+ */
+export function loadMiniWindowBounds(
+  dataDir: string | null | undefined,
+): MiniWindowBounds | null {
+  if (typeof dataDir !== "string" || dataDir.trim().length === 0) return null;
+  const target = path.join(dataDir, MINI_WINDOW_BOUNDS_FILE_NAME);
+  if (!isInsideRootReal(target, dataDir)) return null;
+  try {
+    const raw = readFileSync(target, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    if (
+      typeof parsed.width !== "number" ||
+      !Number.isFinite(parsed.width) ||
+      typeof parsed.height !== "number" ||
+      !Number.isFinite(parsed.height)
+    ) {
+      return null;
+    }
+    return clampMiniWindowBounds(parsed.width, parsed.height);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Atomically persists the last mini-window dimensions inside `${PLUGIN_DATA}/mini-window.json`.
+ * All paths are verified with {@link isInsideRootReal}.
+ */
+export function saveMiniWindowBounds(
+  dataDir: string | null | undefined,
+  bounds: MiniWindowBounds,
+): boolean {
+  if (typeof dataDir !== "string" || dataDir.trim().length === 0) return false;
+  if (!Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) return false;
+  const target = path.join(dataDir, MINI_WINDOW_BOUNDS_FILE_NAME);
+  if (!isInsideRootReal(target, dataDir)) return false;
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    if (!isInsideRootReal(target, dataDir)) return false;
+    const clamped = clampMiniWindowBounds(bounds.width, bounds.height);
+    bundleTempCounter += 1;
+    const tmpFile = path.join(
+      dataDir,
+      `.mini-window.${process.pid}.${Date.now()}.${bundleTempCounter}.${randomBytes(2).toString("hex")}.tmp`,
+    );
+    if (!isInsideRootReal(tmpFile, dataDir)) return false;
+    writeFileSync(tmpFile, JSON.stringify({ v: 1, ...clamped }), "utf8");
+    try {
+      renameSync(tmpFile, target);
+    } catch (renameErr) {
+      try {
+        unlinkSync(tmpFile);
+      } catch {
+        // Best-effort cleanup.
+      }
+      throw renameErr;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

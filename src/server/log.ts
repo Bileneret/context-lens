@@ -24,7 +24,8 @@ export type LogEvent =
   | "settings_recovered"
   | "diagnostics_served"
   | "index_cache"
-  | "cache_budget";
+  | "cache_budget"
+  | "mini_window";
 
 /** Root labels a path may be reduced to (never the path itself). */
 export type LogPathRoot =

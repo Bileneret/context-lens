@@ -61,8 +61,25 @@ import {
   resolveGeminiPaths,
   type GeminiPaths,
 } from "./paths.ts";
-import { loadSettings, saveSettings } from "./storage.ts";
+import {
+  loadMiniWindowBounds,
+  loadSettings,
+  saveMiniWindowBounds,
+  saveSettings,
+} from "./storage.ts";
 import { isSchemaChanged } from "./schema.ts";
+import { createMiniServer, type MiniServer, type MiniToolResponse } from "./mini-server.ts";
+import {
+  clampMiniDimensions,
+  createMacMiniController,
+  createWin32MiniController,
+  DEFAULT_MINI_HEIGHT,
+  DEFAULT_MINI_WIDTH,
+  openMiniWindow,
+  setMiniWindowAlwaysOnTop,
+  type MacMiniController,
+  type Win32MiniController,
+} from "./mini-window.ts";
 import { buildSubagentTree } from "./subagents.ts";
 import {
   conversationSummariesPath,
@@ -90,6 +107,37 @@ function parseDataDir(argv: readonly string[]): string | null {
     }
   }
   return null;
+}
+
+type MiniCliOptions = {
+  enabled: boolean;
+  noOpen: boolean;
+  theme?: "light" | "dark";
+  conversationId?: string;
+};
+
+function parseMiniCliOptions(argv: readonly string[]): MiniCliOptions {
+  let enabled = false;
+  let noOpen = false;
+  let theme: "light" | "dark" | undefined;
+  let conversationId: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg === "--mini" || (i === 0 && arg === "mini")) {
+      enabled = true;
+    } else if (arg === "--no-open") {
+      noOpen = true;
+    } else if (arg.startsWith("--theme=")) {
+      const value = arg.slice("--theme=".length).trim();
+      if (value === "light" || value === "dark") theme = value;
+    } else if (arg.startsWith("--conversation=")) {
+      const value = arg.slice("--conversation=".length).trim();
+      if (value.length > 0) conversationId = value;
+    }
+  }
+
+  return { enabled, noOpen, theme, conversationId };
 }
 
 /**
@@ -445,6 +493,191 @@ function diagnosticsResult(
 
 const server = new McpServer({ name: SERVER_NAME, version: APP_VERSION });
 
+type SharedToolEntry = {
+  schema: z.ZodObject<z.ZodRawShape>;
+  handler: (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => Promise<MiniToolResponse>;
+};
+
+const sharedToolRegistry = new Map<string, SharedToolEntry>();
+
+function registerSharedAppTool<TShape extends z.ZodRawShape>(
+  name: string,
+  config: Parameters<typeof registerAppTool>[2] & { inputSchema: TShape },
+  handler: (
+    args: z.infer<z.ZodObject<TShape>>,
+    extra?: { signal?: AbortSignal },
+  ) => Promise<MiniToolResponse>,
+): void {
+  sharedToolRegistry.set(name, {
+    schema: z.object(config.inputSchema),
+    handler: handler as SharedToolEntry["handler"],
+  });
+  (
+    registerAppTool as (
+      s: McpServer,
+      n: string,
+      c: unknown,
+      h: unknown,
+    ) => void
+  )(server, name, config, handler);
+}
+
+async function dispatchSharedTool(
+  name: string,
+  rawArgs: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<MiniToolResponse> {
+  const entry = sharedToolRegistry.get(name);
+  if (!entry) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: `Unknown tool: ${name}` }],
+    };
+  }
+  const parsed = entry.schema.safeParse(rawArgs);
+  if (!parsed.success) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: `Invalid arguments for ${name}` }],
+    };
+  }
+  return entry.handler(parsed.data, signal ? { signal } : undefined);
+}
+
+let miniServerPromise: Promise<MiniServer> | null = null;
+let miniWindowOwned = false;
+let miniWin32Controller: Win32MiniController | null = null;
+let miniMacController: MacMiniController | null = null;
+let miniHideBorderPref = true;
+let miniWindowBounds = { width: DEFAULT_MINI_WIDTH, height: DEFAULT_MINI_HEIGHT };
+
+function currentMiniBounds(): { width: number; height: number } {
+  const persisted = loadMiniWindowBounds(dataDir);
+  if (persisted !== null) miniWindowBounds = persisted;
+  return miniWindowBounds;
+}
+
+function ensureWin32Controller(): Win32MiniController {
+  if (miniWin32Controller === null) {
+    miniWin32Controller = createWin32MiniController({
+      initialMode: "smart",
+      initialHideBorder: miniHideBorderPref,
+    });
+  }
+  return miniWin32Controller;
+}
+
+function restartWin32Controller(): void {
+  if (miniWin32Controller !== null) {
+    miniWin32Controller.stop();
+    miniWin32Controller = null;
+  }
+  ensureWin32Controller().start();
+}
+
+function ensureMacController(): MacMiniController {
+  if (miniMacController === null) {
+    miniMacController = createMacMiniController({
+      initialMode: "smart",
+    });
+  }
+  return miniMacController;
+}
+
+function ensureMiniServer(): Promise<MiniServer> {
+  if (miniServerPromise === null) {
+    const winSupported = process.platform === "win32";
+    const macController = process.platform === "darwin" ? ensureMacController() : null;
+    const macSupported = Boolean(macController?.supported);
+    const onTopSupported = winSupported || macSupported;
+    const initialBounds = currentMiniBounds();
+    miniServerPromise = createMiniServer({
+      loadHtml: loadAppHtml,
+      dispatchTool: dispatchSharedTool,
+      alwaysOnTopSupported: onTopSupported,
+      initialOnTopMode: onTopSupported ? "smart" : "off",
+      hideBorderSupported: winSupported,
+      initialHideBorder: winSupported ? miniHideBorderPref : false,
+      initialBounds,
+      setOnTopMode: async (mode) => {
+        if (macSupported && macController) {
+          const ok = macController.setOnTopMode(mode);
+          return { ok, supported: true, mode: ok ? mode : "off" };
+        }
+        if (!winSupported) {
+          return { ok: false, supported: false, mode: "off", error: "unsupported_platform" };
+        }
+        const ctrl = ensureWin32Controller();
+        if (ctrl.setOnTopMode(mode)) return { ok: true, supported: true, mode };
+        const fallback = await setMiniWindowAlwaysOnTop(mode !== "off");
+        return {
+          ok: fallback.ok,
+          supported: fallback.supported,
+          mode: fallback.alwaysOnTop ? mode : "off",
+          ...(fallback.error ? { error: fallback.error } : {}),
+        };
+      },
+      onWindowAction: async (req) => {
+        if (req.action === "bounds") {
+          const clamped = clampMiniDimensions(req.width, req.height);
+          miniWindowBounds = clamped;
+          saveMiniWindowBounds(dataDir, clamped);
+          return { ok: true, width: clamped.width, height: clamped.height };
+        }
+        if (macSupported && macController) {
+          if (req.action === "drag") return { ok: macController.startDrag() };
+          if (req.action === "close") {
+            const ok = macController.closeWindow();
+            if (ok) miniWindowOwned = false;
+            return { ok };
+          }
+          return { ok: false, error: "unsupported_action" };
+        }
+        if (!winSupported) return { ok: false, error: "unsupported_platform" };
+        const ctrl = ensureWin32Controller();
+        if (req.action === "drag") return { ok: ctrl.startDrag() };
+        if (req.action === "border") {
+          const nextHide = Boolean(req.hideBorder);
+          miniHideBorderPref = nextHide;
+          const ok = ctrl.setHideBorder(nextHide);
+          return { ok, hideBorder: nextHide };
+        }
+        if (req.action === "close") {
+          const ok = ctrl.closeWindow();
+          if (ok) miniWindowOwned = false;
+          return { ok };
+        }
+        return { ok: false, error: "unsupported_action" };
+      },
+    }).catch((error) => {
+      miniServerPromise = null;
+      throw error;
+    });
+  }
+  return miniServerPromise;
+}
+
+async function closeMiniServer(): Promise<void> {
+  const current = miniServerPromise;
+  miniServerPromise = null;
+  miniWindowOwned = false;
+  if (miniWin32Controller !== null) {
+    miniWin32Controller.stop();
+    miniWin32Controller = null;
+  }
+  if (miniMacController !== null) {
+    miniMacController.stop();
+    miniMacController = null;
+  }
+  if (!current) return;
+  try {
+    const srv = await current;
+    await srv.close();
+  } catch {
+    // Best-effort cleanup on exit.
+  }
+}
+
 registerAppResource(
   server,
   "Context Tally View",
@@ -477,8 +710,7 @@ function startupEntrypoints(): Array<{ type: string; title: string }> {
   return entrypoints;
 }
 
-registerAppTool(
-  server,
+registerSharedAppTool(
   "show_context_usage",
   {
     title: "Context Tally",
@@ -498,8 +730,7 @@ registerAppTool(
   async ({ conversationId }) => toolResult(await buildSnapshot(conversationId)),
 );
 
-registerAppTool(
-  server,
+registerSharedAppTool(
   "refresh_context_usage",
   {
     title: "Refresh Context Tally",
@@ -538,8 +769,7 @@ registerAppTool(
   },
 );
 
-registerAppTool(
-  server,
+registerSharedAppTool(
   "build_handoff_summary",
   {
     title: "Build Context Handoff Summary",
@@ -644,8 +874,7 @@ registerAppTool(
   },
 );
 
-registerAppTool(
-  server,
+registerSharedAppTool(
   "get_context_diagnostics",
   {
     title: "Context Tally Diagnostics",
@@ -871,8 +1100,7 @@ registerAppTool(
   },
 );
 
-registerAppTool(
-  server,
+registerSharedAppTool(
   "get_corpus_overview",
   {
     title: "Context Tally Corpus",
@@ -921,8 +1149,7 @@ registerAppTool(
   },
 );
 
-registerAppTool(
-  server,
+registerSharedAppTool(
   "save_view_settings",
   {
     title: "Save Context Tally Settings",
@@ -1043,5 +1270,156 @@ if (startupSettings.surfaces.inline) {
   );
 }
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+registerAppTool(
+  server,
+  "open_mini_window",
+  {
+    title: "Open Context Tally Mini Window",
+    description:
+      "Open a compact floating mini window reusing Context Tally over a local loopback bridge.",
+    inputSchema: {
+      conversationId: z.string().optional(),
+      theme: z.enum(["light", "dark"]).optional(),
+      alwaysOnTop: z.boolean().optional(),
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_RESOURCE_URI,
+        visibility: ["app"],
+      },
+    },
+  },
+  async ({ conversationId, theme, alwaysOnTop }) => {
+    const miniServer = await ensureMiniServer();
+    miniServer.setRequestedConversation(conversationId ?? null);
+    const url = miniServer.buildMiniUrl({
+      conversationId: conversationId ?? null,
+      theme,
+    });
+    const bounds = currentMiniBounds();
+    const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
+    const result =
+      macCtrl?.supported
+        ? macCtrl.openOrFocus(url, { width: bounds.width, height: bounds.height, theme })
+        : await openMiniWindow(url, {
+            dataDir,
+            width: bounds.width,
+            height: bounds.height,
+            alwaysOnTop: alwaysOnTop ?? true,
+            focusExisting: miniWindowOwned,
+            closeStale: !miniWindowOwned,
+          });
+    if (result.ok) {
+      if (result.launched) {
+        miniWindowOwned = true;
+        if (process.platform === "win32") restartWin32Controller();
+      }
+      if (process.platform === "win32" || macCtrl?.supported) {
+        miniServer.setOnTopModeState("smart");
+      } else {
+        miniServer.setOnTopModeState("off");
+      }
+      miniServer.setHideBorderState(process.platform === "win32" ? miniHideBorderPref : false);
+      miniServer.setBoundsState(bounds);
+    }
+    logEvent("mini_window", {
+      mode: result.mode,
+      code: result.ok
+        ? result.focusedExisting
+          ? "focused"
+          : "opened"
+        : (result.error ?? "failed"),
+    });
+    const structured = {
+      kind: "mini_window" as const,
+      ok: result.ok,
+      launched: result.launched,
+      focusedExisting: result.focusedExisting,
+      mode: result.mode,
+      browser: result.browser,
+      alwaysOnTop: result.alwaysOnTop,
+      alwaysOnTopSupported: result.alwaysOnTopSupported,
+      ...(result.error ? { error: result.error } : {}),
+    };
+    return {
+      isError: !result.ok,
+      content: [
+        {
+          type: "text" as const,
+          text: result.ok
+            ? "Context Tally mini window opened"
+            : `Context Tally mini window failed (${result.error ?? "unknown"})`,
+        },
+      ],
+      structuredContent: structured,
+    };
+  },
+);
+
+const miniCli = parseMiniCliOptions(process.argv.slice(2));
+
+if (miniCli.enabled) {
+  const miniServer = await ensureMiniServer();
+  miniServer.setRequestedConversation(miniCli.conversationId ?? null);
+  const url = miniServer.buildMiniUrl({
+    conversationId: miniCli.conversationId ?? null,
+    theme: miniCli.theme,
+  });
+  if (miniCli.noOpen) {
+    logEvent("mini_window", { mode: "cli", code: "listening" });
+  } else {
+    const bounds = currentMiniBounds();
+    const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
+    const result =
+      macCtrl?.supported
+        ? macCtrl.openOrFocus(url, { width: bounds.width, height: bounds.height, theme: miniCli.theme })
+        : await openMiniWindow(url, {
+            dataDir,
+            width: bounds.width,
+            height: bounds.height,
+            alwaysOnTop: true,
+            focusExisting: false,
+            closeStale: true,
+          });
+    if (result.ok) {
+      if (result.launched) {
+        miniWindowOwned = true;
+        if (process.platform === "win32") restartWin32Controller();
+      }
+      if (process.platform === "win32" || macCtrl?.supported) {
+        miniServer.setOnTopModeState("smart");
+      } else {
+        miniServer.setOnTopModeState("off");
+      }
+      miniServer.setHideBorderState(process.platform === "win32" ? miniHideBorderPref : false);
+      miniServer.setBoundsState(bounds);
+    }
+    logEvent("mini_window", {
+      mode: result.mode,
+      code: result.ok
+        ? result.focusedExisting
+          ? "focused"
+          : "opened"
+        : (result.error ?? "failed"),
+    });
+  }
+  const shutdown = (): void => {
+    void closeMiniServer().finally(() => {
+      process.exit(0);
+    });
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+} else {
+  const transport = new StdioServerTransport();
+  transport.onclose = () => {
+    void closeMiniServer();
+  };
+  process.once("SIGINT", () => {
+    void closeMiniServer();
+  });
+  process.once("SIGTERM", () => {
+    void closeMiniServer();
+  });
+  await server.connect(transport);
+}

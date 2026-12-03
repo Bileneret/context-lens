@@ -223,7 +223,22 @@ function scanSource(relative: string, text: string): Violation[] {
     relative.startsWith("src/server/") || relative.startsWith("bin/");
   const isStorage = relative === "src/server/storage.ts";
   const isLogger = relative === "src/server/log.ts";
+  const isMiniServer = relative === "src/server/mini-server.ts";
+  const isMiniWindow = relative === "src/server/mini-window.ts";
+  const isMiniBridge = relative === "src/ui/mini-bridge.ts";
   const violations: Violation[] = [];
+
+  const isAllowedModule = (name: string): boolean => {
+    if (isMiniServer && name === "node:http") return true;
+    if (isMiniWindow && name === "node:child_process") return true;
+    return false;
+  };
+
+  const isAllowedMiniApiFetch = (node: ts.CallExpression): boolean => {
+    if (!isMiniBridge) return false;
+    const firstArg = node.arguments[0];
+    return firstArg !== undefined && ts.isStringLiteral(firstArg) && firstArg.text.startsWith("/api/");
+  };
 
   const report = (node: ts.Node, message: string): void => {
     const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
@@ -233,7 +248,7 @@ function scanSource(relative: string, text: string): Violation[] {
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const name = moduleName(node);
-      if (name !== null && NETWORK_MODULES.has(name)) {
+      if (name !== null && NETWORK_MODULES.has(name) && !isAllowedModule(name)) {
         report(node, `imports a network/process module: ${name}`);
       }
       if (name !== null && FS_MODULES.has(name) && relative.startsWith("src/") && !isStorage) {
@@ -248,7 +263,7 @@ function scanSource(relative: string, text: string): Violation[] {
       ts.isStringLiteral(node.arguments[0])
     ) {
       const name = node.arguments[0].text;
-      if (NETWORK_MODULES.has(name)) {
+      if (NETWORK_MODULES.has(name) && !isAllowedModule(name)) {
         report(node, `dynamically imports a network/process module: ${name}`);
       }
       if (FS_MODULES.has(name) && relative.startsWith("src/") && !isStorage) {
@@ -271,14 +286,18 @@ function scanSource(relative: string, text: string): Violation[] {
         ts.isStringLiteral(node.arguments[0])
       ) {
         const required = node.arguments[0].text;
-        if (NETWORK_MODULES.has(required)) report(node, `requires a network module: ${required}`);
+        if (NETWORK_MODULES.has(required) && !isAllowedModule(required)) {
+          report(node, `requires a network module: ${required}`);
+        }
         if (FS_MODULES.has(required) && relative.startsWith("src/") && !isStorage) {
           report(node, `requires async fs outside storage.ts: ${required}`);
         }
       }
 
       // Member calls matter too: `fs.writeFileSync`, `globalThis.fetch`, ...
-      if (GLOBAL_CALLS.has(callee)) report(node, `calls ${text}`);
+      if (GLOBAL_CALLS.has(callee) && !(callee === "fetch" && isAllowedMiniApiFetch(node))) {
+        report(node, `calls ${text}`);
+      }
       if (callee === "sendBeacon") report(node, `calls ${text}`);
       if (/(^|\.)console\./.test(text) && isServerOrBin) {
         report(node, `uses ${text} in the server`);
@@ -332,6 +351,17 @@ describe("static source scan", () => {
       ].join("\n"),
     );
     assert.ok(forbidden.length >= 10, "the scanner missed a forbidden pattern");
+
+    // Mini-window confinement: external URLs and cross-module escapes still fail.
+    assert.ok(
+      scanSource("src/ui/mini-bridge.ts", 'fetch("https://evil.example/api");').length === 1,
+    );
+    assert.ok(
+      scanSource("src/server/mini-server.ts", 'import https from "node:https";').length === 1,
+    );
+    assert.ok(
+      scanSource("src/server/mini-window.ts", 'import http from "node:http";').length === 1,
+    );
 
     // Comments and the SVG namespace string are not calls or imports.
     const harmless = scanSource(
@@ -529,6 +559,7 @@ describe("stderr privacy", () => {
         ...process.env,
         CONTEXT_TALLY_GEMINI_DIR: geminiDir,
         CONTEXT_TALLY_PRIVACY_MARKER: "secret-env-val-999",
+        CONTEXT_TALLY_DISABLE_OS_POPOUT: "1",
       },
       [`--data-dir=${dataDir}`],
     );
@@ -547,6 +578,7 @@ describe("stderr privacy", () => {
         ["get_corpus_overview", {}],
         ["save_view_settings", { language: "en" }],
         ["build_handoff_summary", { conversationId }],
+        ["open_mini_window", { conversationId }],
         ["show_context_usage", { conversationId: "../../escape" }],
         ["build_handoff_summary", { conversationId: "../../etc/passwd" }],
       ];

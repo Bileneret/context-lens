@@ -7,6 +7,43 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 а версионирование следует [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.0] - 2026-12-03
+
+**Плавающее мини-окно.** Переиспользует существующий движок данных Context Tally,
+обработчики инструментов и стилевые токены `--cl-*` в компактном настраиваемом окне
+для Windows, macOS и Linux — по-прежнему **0 токенов промпта**.
+
+### Добавлено
+
+- **Плавающее мини-окно (`open_mini_window`, `--mini`).** Открывается по клику на
+  иконку «картинка в картинке» в правом верхнем углу шапки Context Tally или
+  автономно через `npx context-tally --mini`. Отдаёт `dist/app.html` через лениво
+  запускаемый loopback HTTP-сервер (`127.0.0.1:0`) с 256-битным токеном сессии,
+  cookie `HttpOnly; SameSite=Strict` и строгой проверкой `Host`/`Origin`.
+- **Настраиваемый двухстраничный интерфейс (`MiniView`).** Показывает статус,
+  активную модель и дельту последнего шага, переключатель `Compaction / Native`,
+  `% used` + `токены / лимит`, полосу или компактную сетку `20×5`, разбивку по 5
+  категориям, предупреждения, компактный кэш и выбор чата + Pin + Refresh. На
+  странице настроек (`⚙`) включаются/отключаются секции (включая опциональные
+  **Рост контекста**, карточку **Кэш, сжатие и сессия** и **Топ-5 тяжёлых шагов**),
+  режим «Поверх окон» (`Antigravity` / `Всегда` / `Выкл`) и системная рамка на
+  Windows 11.
+- **Кроссплатформенные лаунчеры и запоминание размера.**
+  - Windows: Chromium `--app=` окно с изолированным anti-throttle профилем в
+    `${PLUGIN_DATA}/mini-profile/<browser>`, Win32 Smart On-Top, перетаскивание за
+    фон и переключатель системной рамки (`DWMWA_BORDER_COLOR`).
+  - macOS: нативная панель Cocoa `NSPanel` + `WKWebView` через встроенный
+    `/usr/bin/osascript` (JXA) с `NSFloatingWindowLevel` Smart On-Top и
+    перетаскиванием за фон (без прав Accessibility), с фолбэком на Chromium `--app=`
+    или `open`.
+  - Linux: Chromium `--app=` окно с изолированным anti-throttle профилем или
+    фолбэк на `xdg-open`.
+  - Все ОС: последний выставленный пользователем размер окна сохраняется в
+    `${PLUGIN_DATA}/mini-window.json` без DPI-дрейфа.
+- **Тесты приватности и изоляции.** Обновлены `test/privacy.test.ts`,
+  `test/quota-boundary.test.ts`, `docs/THREAT_MODEL.md`, добавлены
+  `test/mini-server.test.ts`, `test/mini-window.test.ts` и `test/mini-ui.test.ts`.
+
 ## [0.8.0] - 2026-12-03
 
 **Устойчивость, масштаб и приватность.** Новых панелей и инструментов нет: релиз
@@ -453,6 +490,7 @@
 - Значения, похожие на секреты, маскируются до выхода из серверного процесса; в iframe
   попадают только числа, доли и очищенные метки.
 
+[0.9.0]: https://github.com/Bileneret/context-tally/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Bileneret/context-tally/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Bileneret/context-tally/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Bileneret/context-tally/compare/v0.6.1...v0.7.0
