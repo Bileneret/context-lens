@@ -259,5 +259,9 @@ describe("mini surface UI adaptation", () => {
       mainTs.includes('setText(connectionStatus, t(state.locale, "status.disconnected"))'),
       "main.ts must reflect disconnected status on mini poll failures",
     );
+    assert.ok(
+      mainTs.includes('meta[name="theme-color"]'),
+      "main.ts must sync Chromium app titlebar theme-color in mini mode",
+    );
   });
 });

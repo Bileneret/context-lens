@@ -2062,6 +2062,16 @@ function installMiniFavicon(): void {
   img.src = svgUrl;
 }
 
+function syncMiniThemeColor(theme: "light" | "dark"): void {
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.append(meta);
+  }
+  meta.content = theme === "dark" ? "#0f1115" : "#ffffff";
+}
+
 async function startMiniMode(bridge: MiniBridge): Promise<void> {
   document.documentElement.dataset.surface = "mini";
   document.title = "Context Tally Mini";
@@ -2088,9 +2098,12 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
   const initialTheme =
     bridge.params.theme ?? (darkQuery?.matches ? "dark" : "light");
   applyDocumentTheme(initialTheme);
+  syncMiniThemeColor(initialTheme);
   if (bridge.params.theme === null && darkQuery) {
     darkQuery.addEventListener?.("change", (ev) => {
-      applyDocumentTheme(ev.matches ? "dark" : "light");
+      const nextTheme = ev.matches ? "dark" : "light";
+      applyDocumentTheme(nextTheme);
+      syncMiniThemeColor(nextTheme);
     });
   }
 
