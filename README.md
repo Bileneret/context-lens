@@ -215,8 +215,8 @@ disabled.
     viewport-delta tracking, so reopening preserves them across MCP server restarts and
     ephemeral loopback ports without DPI/frame drift.
   - **Multiple instances:** each MCP server instance owns and focuses only its own mini
-    window; opening the mini window never closes a window owned by another Antigravity
-    instance.
+    window (the Win32 controller is bound to that browser process id); opening the mini
+    window never closes a window owned by another Antigravity instance.
 
 ### Four surfaces from one bundle
 | Surface | Default | Prompt tokens | Notes |
