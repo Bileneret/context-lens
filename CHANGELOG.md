@@ -7,7 +7,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-04
 
 **Floating mini companion window.** Reuses Context Tally's existing data engine,
 tool handlers and `--cl-*` theme tokens in a compact, customizable desktop window
@@ -498,6 +498,7 @@ window usage, category breakdown and prompt-cache hit rates.
 - Secret-like values are redacted before leaving the server; the iframe receives
   counts, shares and redacted labels only.
 
+[0.9.0]: https://github.com/Bileneret/context-tally/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Bileneret/context-tally/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Bileneret/context-tally/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Bileneret/context-tally/compare/v0.6.1...v0.7.0

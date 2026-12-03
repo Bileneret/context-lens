@@ -7,7 +7,7 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 а версионирование следует [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-04
 
 **Плавающее мини-окно.** Переиспользует существующий движок данных Context Tally,
 обработчики инструментов и стилевые токены `--cl-*` в компактном настраиваемом окне
@@ -503,6 +503,7 @@
 - Значения, похожие на секреты, маскируются до выхода из серверного процесса; в iframe
   попадают только числа, доли и очищенные метки.
 
+[0.9.0]: https://github.com/Bileneret/context-tally/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Bileneret/context-tally/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Bileneret/context-tally/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Bileneret/context-tally/compare/v0.6.1...v0.7.0
