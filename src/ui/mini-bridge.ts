@@ -20,9 +20,16 @@ export type MiniLaunchParams = {
   conversationId: string | null;
 };
 
+export type MiniOnTopMode = "smart" | "always" | "off";
+
+export type MiniWindowAction = "drag" | "resize" | "close" | "frameless";
+
 export type MiniState = {
+  onTopMode: MiniOnTopMode;
   alwaysOnTop: boolean;
   alwaysOnTopSupported: boolean;
+  frameless: boolean;
+  framelessSupported: boolean;
   requestedConversationId: string | null;
   requestSeq: number;
 };
@@ -35,6 +42,13 @@ export type MiniBridge = {
   }): Promise<{ isError?: boolean; structuredContent?: unknown }>;
   getMiniState(): Promise<MiniState | null>;
   setAlwaysOnTop(pinned: boolean): Promise<{ ok: boolean; alwaysOnTop: boolean; supported: boolean }>;
+  setOnTopMode(
+    mode: MiniOnTopMode,
+  ): Promise<{ ok: boolean; mode: MiniOnTopMode; supported: boolean }>;
+  windowAction(
+    action: MiniWindowAction,
+    frameless?: boolean,
+  ): Promise<{ ok: boolean; frameless?: boolean }>;
   startHeartbeat(onTick: (now: number) => void, intervalMs?: number): () => void;
 };
 
@@ -98,7 +112,7 @@ export function createMiniBridge(
       : MINI_FETCH_TIMEOUT_MS;
 
   async function requestEndpoint(
-    endpoint: "/api/tool" | "/api/mini/state" | "/api/mini/pin",
+    endpoint: "/api/tool" | "/api/mini/state" | "/api/mini/pin" | "/api/mini/window",
     init: RequestInit,
   ): Promise<Response> {
     const controller = new AbortController();
@@ -118,6 +132,7 @@ export function createMiniBridge(
       }
       if (endpoint === "/api/tool") return await fetch("/api/tool", reqInit);
       if (endpoint === "/api/mini/pin") return await fetch("/api/mini/pin", reqInit);
+      if (endpoint === "/api/mini/window") return await fetch("/api/mini/window", reqInit);
       return await fetch("/api/mini/state", reqInit);
     } finally {
       globalThis.clearTimeout(timer);
@@ -154,9 +169,18 @@ export function createMiniBridge(
         const response = await requestEndpoint("/api/mini/state", { method: "GET" });
         if (!response.ok) return null;
         const data = (await response.json()) as Partial<MiniState>;
+        const mode: MiniOnTopMode =
+          data.onTopMode === "smart" || data.onTopMode === "always" || data.onTopMode === "off"
+            ? data.onTopMode
+            : data.alwaysOnTop === true
+              ? "always"
+              : "off";
         return {
-          alwaysOnTop: data.alwaysOnTop === true,
+          onTopMode: mode,
+          alwaysOnTop: mode !== "off",
           alwaysOnTopSupported: data.alwaysOnTopSupported === true,
+          frameless: data.frameless === true,
+          framelessSupported: data.framelessSupported === true,
           requestedConversationId:
             typeof data.requestedConversationId === "string" ? data.requestedConversationId : null,
           requestSeq: typeof data.requestSeq === "number" ? data.requestSeq : 0,
@@ -169,27 +193,67 @@ export function createMiniBridge(
     async setAlwaysOnTop(
       pinned: boolean,
     ): Promise<{ ok: boolean; alwaysOnTop: boolean; supported: boolean }> {
+      const res = await this.setOnTopMode(pinned ? "always" : "off");
+      return {
+        ok: res.ok,
+        alwaysOnTop: res.mode !== "off",
+        supported: res.supported,
+      };
+    },
+
+    async setOnTopMode(
+      mode: MiniOnTopMode,
+    ): Promise<{ ok: boolean; mode: MiniOnTopMode; supported: boolean }> {
       try {
         const response = await requestEndpoint("/api/mini/pin", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ alwaysOnTop: Boolean(pinned) }),
+          body: JSON.stringify({ mode }),
         });
         if (!response.ok) {
-          return { ok: false, alwaysOnTop: false, supported: false };
+          return { ok: false, mode: "off", supported: false };
         }
         const data = (await response.json()) as {
           ok?: boolean;
+          onTopMode?: MiniOnTopMode;
           alwaysOnTop?: boolean;
           alwaysOnTopSupported?: boolean;
         };
+        const resolvedMode: MiniOnTopMode =
+          data.onTopMode === "smart" || data.onTopMode === "always" || data.onTopMode === "off"
+            ? data.onTopMode
+            : data.alwaysOnTop === true
+              ? "always"
+              : "off";
         return {
           ok: data.ok === true,
-          alwaysOnTop: data.alwaysOnTop === true,
+          mode: resolvedMode,
           supported: data.alwaysOnTopSupported === true,
         };
       } catch {
-        return { ok: false, alwaysOnTop: false, supported: false };
+        return { ok: false, mode: "off", supported: false };
+      }
+    },
+
+    async windowAction(
+      action: MiniWindowAction,
+      frameless?: boolean,
+    ): Promise<{ ok: boolean; frameless?: boolean }> {
+      try {
+        const payload = action === "frameless" ? { action, frameless: Boolean(frameless) } : { action };
+        const response = await requestEndpoint("/api/mini/window", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) return { ok: false };
+        const data = (await response.json()) as { ok?: boolean; frameless?: boolean };
+        return {
+          ok: data.ok === true,
+          ...(typeof data.frameless === "boolean" ? { frameless: data.frameless } : {}),
+        };
+      } catch {
+        return { ok: false };
       }
     },
 

@@ -1,0 +1,618 @@
+/**
+ * Dedicated floating mini-window view for Context Tally.
+ *
+ * Reuses Context Tally's exact payload, formatting helpers, i18n dictionary,
+ * and `--cl-*` CSS tokens in a compact, resizable two-page layout:
+ * - Page 1: context summary, Compaction/Native switch, stacked bar, 5-category
+ *   breakdown, compact cache line, alerts, and conversation selector/pin;
+ * - Page 2: per-section visibility toggles, Smart/Always/Off On-Top mode, and
+ *   frameless toggle (persisted in localStorage).
+ */
+
+import {
+  CATEGORY_IDS,
+  type CategoryId,
+  type ContextAlert,
+  type ContextTallyPayload,
+  type Language,
+} from "../../shared/types.ts";
+import {
+  categoryLabel,
+  DASH,
+  formatPercent,
+  formatTokens,
+  hasDrawableBreakdown,
+  scaleLimit,
+  statusHeadline,
+  t,
+} from "../i18n.ts";
+import type { MiniOnTopMode, MiniWindowAction } from "../mini-bridge.ts";
+import type { ScaleMode } from "./ContextHeader.ts";
+import { sliceWidthPercent } from "./StackedBar.ts";
+import { clear, el, setHidden, setPressed, setText } from "./dom.ts";
+
+export type MiniPrefs = {
+  showBar: boolean;
+  showCategories: boolean;
+  showBadges: boolean;
+  showScaleSwitch: boolean;
+  showCache: boolean;
+  showAlerts: boolean;
+  showControls: boolean;
+};
+
+export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
+  showBar: true,
+  showCategories: true,
+  showBadges: true,
+  showScaleSwitch: true,
+  showCache: true,
+  showAlerts: true,
+  showControls: true,
+});
+
+const PREFS_STORAGE_KEY = "context-tally:mini-prefs-v1";
+
+export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPrefs {
+  const defaults: MiniPrefs = { ...DEFAULT_MINI_PREFS };
+  if (!storage) return defaults;
+  try {
+    const raw = storage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<Record<keyof MiniPrefs, unknown>>;
+    if (!parsed || typeof parsed !== "object") return defaults;
+    for (const key of Object.keys(defaults) as Array<keyof MiniPrefs>) {
+      if (typeof parsed[key] === "boolean") defaults[key] = parsed[key];
+    }
+  } catch {
+    // Ignore malformed stored preferences.
+  }
+  return defaults;
+}
+
+export function saveMiniPrefs(
+  prefs: MiniPrefs,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or sandbox restrictions.
+  }
+}
+
+export type MiniViewOptions = {
+  onScaleChange: (scale: ScaleMode) => void;
+  onSelectConversation: (conversationId: string | null) => void;
+  onTogglePinChat: () => void;
+  onRefresh: () => void;
+  onSetOnTopMode: (mode: MiniOnTopMode) => void;
+  onWindowAction: (action: MiniWindowAction, frameless?: boolean) => void;
+};
+
+export type MiniViewState = {
+  payload: ContextTallyPayload | null;
+  locale: Language;
+  scale: ScaleMode;
+  autoFollow: boolean;
+  busy: boolean;
+  connected: boolean;
+  onTopMode: MiniOnTopMode;
+  alwaysOnTopSupported: boolean;
+  frameless: boolean;
+  framelessSupported: boolean;
+};
+
+export type MiniView = {
+  element: HTMLElement;
+  update(view: MiniViewState): void;
+  showNotice(text: string | null): void;
+};
+
+const INTERACTIVE_SELECTOR =
+  "button, select, option, input, label, a, textarea, .tally-mini__resize";
+
+function alertSummaryText(alert: ContextAlert, locale: Language): string {
+  switch (alert.kind) {
+    case "compaction_near":
+      return t(locale, "alerts.compaction_near.title", { percent: `${alert.value}%` });
+    case "broken_cache":
+      return t(locale, "alerts.broken_cache.title", { percent: `${alert.value}%` });
+    case "tier_200k":
+      return t(locale, "alerts.tier_200k.title", { tokens: formatTokens(alert.value) });
+    case "heavy_step":
+      return t(locale, "alerts.heavy_step.title", { delta: `+${formatTokens(alert.value)}` });
+  }
+}
+
+export function createMiniView(options: MiniViewOptions): MiniView {
+  let prefs = loadMiniPrefs(typeof window !== "undefined" ? window.localStorage : null);
+  let settingsOpen = false;
+  let lastView: MiniViewState | null = null;
+  let lastConversationKey = "";
+
+  /* --------------------------------------------------------------- top bar */
+
+  const statusDot = el("span", { className: "tally-mini__dot", attrs: { "aria-hidden": "true" } });
+  const titleEl = el("span", { className: "tally-mini__title", text: "Context Tally" });
+
+  const scaleCompactionBtn = el("button", {
+    className: "tally-segmented__button",
+    attrs: { type: "button", "aria-pressed": "true" },
+  });
+  const scaleNativeBtn = el("button", {
+    className: "tally-segmented__button",
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  scaleCompactionBtn.addEventListener("click", () => options.onScaleChange("compaction"));
+  scaleNativeBtn.addEventListener("click", () => options.onScaleChange("native"));
+
+  const scaleGroup = el("div", {
+    className: "tally-segmented tally-segmented--compact tally-mini__scale",
+    attrs: { role: "group" },
+    children: [scaleCompactionBtn, scaleNativeBtn],
+  });
+
+  const settingsBtn = el("button", {
+    className: "tally-mini__icon-btn",
+    text: "⚙",
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  settingsBtn.addEventListener("click", () => {
+    settingsOpen = !settingsOpen;
+    if (lastView) renderView(lastView);
+  });
+
+  const closeBtn = el("button", {
+    className: "tally-mini__icon-btn tally-mini__close",
+    text: "×",
+    attrs: { type: "button" },
+  });
+  closeBtn.addEventListener("click", () => options.onWindowAction("close"));
+
+  const topBar = el("header", {
+    className: "tally-mini__topbar",
+    children: [
+      el("div", { className: "tally-mini__ident", children: [statusDot, titleEl] }),
+      scaleGroup,
+      el("div", { className: "tally-mini__win-btns", children: [settingsBtn, closeBtn] }),
+    ],
+  });
+
+  /* --------------------------------------------------------------- page 1 */
+
+  const headlineLeft = el("span", { className: "tally-mini__pct", text: DASH });
+  const headlineRight = el("span", { className: "tally-mini__ratio", text: "" });
+  const headlineRow = el("div", {
+    className: "tally-mini__headline",
+    children: [headlineLeft, headlineRight],
+  });
+
+  const barSlices = new Map<CategoryId, HTMLElement>();
+  const sliceNodes: HTMLElement[] = [];
+  for (const id of CATEGORY_IDS) {
+    const slice = el("span", { className: `tally-mini__slice tally-bar__slice--${id}` });
+    barSlices.set(id, slice);
+    sliceNodes.push(slice);
+  }
+  const barTrack = el("div", {
+    className: "tally-mini__bar",
+    attrs: { role: "img" },
+    children: sliceNodes,
+  });
+
+  type CatRowNodes = {
+    row: HTMLElement;
+    label: HTMLElement;
+    tokens: HTMLElement;
+    pct: HTMLElement;
+    badge: HTMLElement;
+  };
+  const catRows = new Map<CategoryId, CatRowNodes>();
+  const catList = el("ul", { className: "tally-mini__cats" });
+  for (const id of CATEGORY_IDS) {
+    const dot = el("span", {
+      className: `tally-dot tally-dot--${id}`,
+      attrs: { "aria-hidden": "true" },
+    });
+    const label = el("span", { className: "tally-mini__cat-label" });
+    const tokens = el("span", { className: "tally-mini__cat-tokens", text: DASH });
+    const pct = el("span", { className: "tally-mini__cat-pct", text: DASH });
+    const badge = el("span", { className: "tally-badge tally-badge--exact tally-mini__cat-badge" });
+    const row = el("li", {
+      className: "tally-mini__cat-row",
+      children: [dot, label, tokens, pct, badge],
+    });
+    catRows.set(id, { row, label, tokens, pct, badge });
+    catList.append(row);
+  }
+
+  const alertsBox = el("div", { className: "tally-mini__alerts" });
+
+  const cacheLabel = el("span", { className: "tally-mini__cache-label" });
+  const cacheValues = el("span", { className: "tally-mini__cache-val", text: DASH });
+  const cacheRow = el("div", {
+    className: "tally-mini__cache",
+    children: [cacheLabel, cacheValues],
+  });
+
+  const convSelect = el("select", { className: "tally-select tally-mini__select" });
+  convSelect.addEventListener("change", () => {
+    options.onSelectConversation(convSelect.value.length > 0 ? convSelect.value : null);
+  });
+
+  const pinChatBtn = el("button", {
+    className: "tally-button tally-button--ghost tally-mini__ctl-btn",
+    attrs: { type: "button", "aria-pressed": "false" },
+  });
+  pinChatBtn.addEventListener("click", () => options.onTogglePinChat());
+
+  const refreshBtn = el("button", {
+    className: "tally-button tally-button--ghost tally-mini__ctl-btn",
+    text: "↻",
+    attrs: { type: "button" },
+  });
+  refreshBtn.addEventListener("click", () => options.onRefresh());
+
+  const controlsRow = el("div", {
+    className: "tally-mini__controls",
+    children: [convSelect, pinChatBtn, refreshBtn],
+  });
+
+  const noticeEl = el("p", {
+    className: "tally-mini__notice",
+    attrs: { role: "status", "aria-live": "polite" },
+  });
+  setHidden(noticeEl, true);
+
+  const mainPage = el("div", {
+    className: "tally-mini__page",
+    children: [headlineRow, barTrack, catList, alertsBox, cacheRow, controlsRow, noticeEl],
+  });
+
+  /* --------------------------------------------------------------- page 2 */
+
+  const backBtn = el("button", {
+    className: "tally-button tally-button--ghost tally-mini__ctl-btn",
+    attrs: { type: "button" },
+  });
+  backBtn.addEventListener("click", () => {
+    settingsOpen = false;
+    if (lastView) renderView(lastView);
+  });
+  const settingsHeading = el("span", { className: "tally-mini__settings-title" });
+  const settingsHeader = el("div", {
+    className: "tally-mini__settings-head",
+    children: [backBtn, settingsHeading],
+  });
+
+  const sectionKeys: ReadonlyArray<keyof MiniPrefs> = [
+    "showBar",
+    "showCategories",
+    "showBadges",
+    "showScaleSwitch",
+    "showCache",
+    "showAlerts",
+    "showControls",
+  ];
+  const sectionCheckboxes = new Map<keyof MiniPrefs, { input: HTMLInputElement; text: HTMLElement }>();
+  const sectionsLegend = el("legend", { className: "tally-settings__legend" });
+  const sectionItems: HTMLElement[] = [];
+
+  for (const key of sectionKeys) {
+    const input = el("input", { attrs: { type: "checkbox" } });
+    input.checked = prefs[key];
+    input.addEventListener("change", () => {
+      prefs = { ...prefs, [key]: input.checked };
+      saveMiniPrefs(prefs, typeof window !== "undefined" ? window.localStorage : null);
+      if (lastView) renderView(lastView);
+    });
+    const text = el("span", { className: "tally-check__text" });
+    sectionCheckboxes.set(key, { input, text });
+    sectionItems.push(el("label", { className: "tally-check", children: [input, text] }));
+  }
+
+  const sectionsGroup = el("fieldset", {
+    className: "tally-settings__group",
+    children: [sectionsLegend, ...sectionItems],
+  });
+
+  const windowLegend = el("legend", { className: "tally-settings__legend" });
+  const onTopLabel = el("span", { className: "tally-mini__field-label" });
+  const onTopModes: readonly MiniOnTopMode[] = ["smart", "always", "off"];
+  const onTopBtns = new Map<MiniOnTopMode, HTMLButtonElement>();
+  const onTopBtnNodes: HTMLButtonElement[] = [];
+  for (const mode of onTopModes) {
+    const btn = el("button", {
+      className: "tally-segmented__button",
+      attrs: { type: "button", "aria-pressed": "false" },
+    });
+    btn.addEventListener("click", () => options.onSetOnTopMode(mode));
+    onTopBtns.set(mode, btn);
+    onTopBtnNodes.push(btn);
+  }
+  const onTopGroup = el("div", {
+    className: "tally-segmented tally-segmented--compact",
+    attrs: { role: "group" },
+    children: onTopBtnNodes,
+  });
+  const onTopRow = el("div", {
+    className: "tally-mini__setting-row",
+    children: [onTopLabel, onTopGroup],
+  });
+
+  const framelessInput = el("input", { attrs: { type: "checkbox" } });
+  framelessInput.addEventListener("change", () => {
+    options.onWindowAction("frameless", framelessInput.checked);
+  });
+  const framelessText = el("span", { className: "tally-check__text" });
+  const framelessLabel = el("label", {
+    className: "tally-check",
+    children: [framelessInput, framelessText],
+  });
+
+  const windowGroup = el("fieldset", {
+    className: "tally-settings__group",
+    children: [windowLegend, onTopRow, framelessLabel],
+  });
+
+  const settingsPage = el("div", {
+    className: "tally-mini__page tally-mini__settings-page",
+    children: [settingsHeader, sectionsGroup, windowGroup],
+  });
+  setHidden(settingsPage, true);
+
+  const resizeGrip = el("div", {
+    className: "tally-mini__resize",
+    attrs: { "aria-hidden": "true" },
+  });
+  resizeGrip.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    options.onWindowAction("resize");
+  });
+
+  const element = el("section", {
+    className: "tally-mini",
+    children: [topBar, mainPage, settingsPage, resizeGrip],
+  });
+
+  // Drag the floating window by grabbing any non-interactive inner surface.
+  element.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    const target = ev.target as Element | null;
+    if (target && target.closest(INTERACTIVE_SELECTOR)) return;
+    ev.preventDefault();
+    options.onWindowAction("drag");
+  });
+
+  function renderView(view: MiniViewState): void {
+    const { payload, locale } = view;
+
+    statusDot.className = `tally-mini__dot ${
+      view.connected ? "tally-mini__dot--ok" : "tally-mini__dot--off"
+    }`;
+    setText(titleEl, payload?.conversation?.title || "Context Tally");
+
+    setPressed(settingsBtn, settingsOpen);
+    settingsBtn.title = t(locale, "mini.settings");
+    settingsBtn.setAttribute("aria-label", t(locale, "mini.settings"));
+    closeBtn.title = t(locale, "mini.close");
+    closeBtn.setAttribute("aria-label", t(locale, "mini.close"));
+    setHidden(closeBtn, !view.framelessSupported);
+    setHidden(resizeGrip, !(view.framelessSupported && view.frameless));
+
+    setHidden(mainPage, settingsOpen);
+    setHidden(settingsPage, !settingsOpen);
+
+    // Scale switch (Compaction / Native)
+    const hasNativeChoice =
+      payload !== null &&
+      payload.effectiveLimitTokens !== null &&
+      payload.nativeWindowTokens !== null &&
+      payload.nativeWindowTokens > payload.effectiveLimitTokens;
+    setHidden(scaleGroup, settingsOpen || !prefs.showScaleSwitch || !hasNativeChoice);
+    setText(scaleCompactionBtn, t(locale, "header.scale.compaction"));
+    setText(scaleNativeBtn, t(locale, "header.scale.native"));
+    setPressed(scaleCompactionBtn, view.scale === "compaction");
+    setPressed(scaleNativeBtn, view.scale === "native");
+
+    // Settings page localization & state
+    setText(backBtn, `← ${t(locale, "mini.back")}`);
+    setText(settingsHeading, t(locale, "mini.settings"));
+    setText(sectionsLegend, t(locale, "mini.sectionsTitle"));
+    const labelKeys: Record<keyof MiniPrefs, Parameters<typeof t>[1]> = {
+      showBar: "mini.section.bar",
+      showCategories: "mini.section.categories",
+      showBadges: "mini.section.badges",
+      showScaleSwitch: "mini.section.scale",
+      showCache: "mini.section.cache",
+      showAlerts: "mini.section.alerts",
+      showControls: "mini.section.controls",
+    };
+    for (const key of sectionKeys) {
+      const pair = sectionCheckboxes.get(key);
+      if (!pair) continue;
+      pair.input.checked = prefs[key];
+      setText(pair.text, t(locale, labelKeys[key]));
+    }
+    setHidden(windowGroup, !view.alwaysOnTopSupported && !view.framelessSupported);
+    setText(windowLegend, t(locale, "mini.windowTitle"));
+    setText(onTopLabel, t(locale, "mini.onTopLabel"));
+    setHidden(onTopRow, !view.alwaysOnTopSupported);
+    setText(onTopBtns.get("smart") ?? null, t(locale, "mini.onTop.smart"));
+    setText(onTopBtns.get("always") ?? null, t(locale, "mini.onTop.always"));
+    setText(onTopBtns.get("off") ?? null, t(locale, "mini.onTop.off"));
+    for (const mode of onTopModes) {
+      setPressed(onTopBtns.get(mode) ?? null, view.onTopMode === mode);
+    }
+    setHidden(framelessLabel, !view.framelessSupported);
+    framelessInput.checked = view.frameless;
+    setText(framelessText, t(locale, "mini.frameless"));
+
+    if (payload === null) {
+      setText(headlineLeft, t(locale, "status.waiting"));
+      setText(headlineRight, "");
+      setHidden(barTrack, true);
+      setHidden(catList, true);
+      setHidden(alertsBox, true);
+      setHidden(cacheRow, true);
+      setHidden(controlsRow, true);
+      return;
+    }
+
+    // Headline readout
+    const limit = scaleLimit(payload, view.scale);
+    const tokens = payload.totalPromptTokens;
+    if (tokens !== null && limit !== null && limit > 0) {
+      const ratio = tokens / limit;
+      setText(headlineLeft, t(locale, "mini.usedPercent", { percent: formatPercent(ratio) }));
+      setText(headlineRight, `${formatTokens(tokens)} / ${formatTokens(limit)}`);
+    } else if (tokens !== null) {
+      setText(headlineLeft, t(locale, "header.exactTokens", { tokens: formatTokens(tokens) }));
+      setText(headlineRight, t(locale, "header.noLimit"));
+    } else {
+      setText(headlineLeft, statusHeadline(locale, payload.status) || DASH);
+      setText(headlineRight, "");
+    }
+
+    // Stacked bar
+    const drawable = hasDrawableBreakdown(payload);
+    setHidden(barTrack, !prefs.showBar || !drawable);
+    if (prefs.showBar && drawable) {
+      const usedRatio =
+        tokens !== null && limit !== null && limit > 0 ? Math.min(1, Math.max(0, tokens / limit)) : 1;
+      for (const id of CATEGORY_IDS) {
+        const node = barSlices.get(id);
+        const cat = payload.categories.find((c) => c.id === id);
+        if (!node) continue;
+        const pctWidth = cat ? sliceWidthPercent(cat.share, usedRatio) : 0;
+        node.style.width = `${pctWidth}%`;
+      }
+    }
+
+    // Category breakdown list
+    setHidden(catList, !prefs.showCategories || !drawable);
+    if (prefs.showCategories && drawable) {
+      const catById = new Map(payload.categories.map((c) => [c.id, c]));
+      for (const id of CATEGORY_IDS) {
+        const nodes = catRows.get(id);
+        const cat = catById.get(id);
+        if (!nodes) continue;
+        setText(nodes.label, categoryLabel(locale, id));
+        if (!cat) {
+          setHidden(nodes.row, true);
+          continue;
+        }
+        setHidden(nodes.row, false);
+        setText(nodes.tokens, formatTokens(cat.tokens));
+        // On Native scale with known limit, show share of the selected window; otherwise share of prompt.
+        const rowFraction =
+          limit !== null && limit > 0 ? cat.tokens / limit : cat.share;
+        setText(nodes.pct, formatPercent(rowFraction));
+        setHidden(nodes.badge, !prefs.showBadges);
+        nodes.badge.className = `tally-badge tally-badge--${cat.estimated ? "estimated" : "exact"} tally-mini__cat-badge`;
+        setText(nodes.badge, t(locale, cat.estimated ? "category.estimated" : "category.exact"));
+      }
+    }
+
+    // Alerts
+    const alerts = payload.alerts ?? [];
+    setHidden(alertsBox, !prefs.showAlerts || alerts.length === 0);
+    if (prefs.showAlerts && alerts.length > 0) {
+      clear(alertsBox);
+      for (const alert of alerts.slice(0, 2)) {
+        alertsBox.append(
+          el("div", {
+            className: `tally-mini__alert tally-mini__alert--${alert.severity}`,
+            text: alertSummaryText(alert, locale),
+          }),
+        );
+      }
+    }
+
+    // Cache
+    setHidden(cacheRow, !prefs.showCache);
+    if (prefs.showCache) {
+      setText(cacheLabel, t(locale, "cache.title"));
+      const lastHit = payload.cache.lastTurnHitRate;
+      const winHit = payload.cache.activeWindowHitRate;
+      if (lastHit === null && winHit === null) {
+        setText(cacheValues, t(locale, "cache.noData"));
+      } else {
+        setText(
+          cacheValues,
+          t(locale, "mini.cacheCompact", {
+            last: lastHit === null ? DASH : formatPercent(lastHit),
+            window: winHit === null ? DASH : formatPercent(winHit),
+          }),
+        );
+      }
+    }
+
+    // Controls (chat selector + Pin chat + Refresh)
+    setHidden(controlsRow, !prefs.showControls);
+    if (prefs.showControls) {
+      const convKey =
+        `${locale}|${payload.conversation?.id ?? ""}|${view.autoFollow}|` +
+        payload.conversations.map((c) => `${c.id}:${c.title}`).join("|");
+      if (convKey !== lastConversationKey && document.activeElement !== convSelect) {
+        lastConversationKey = convKey;
+        clear(convSelect);
+        convSelect.append(
+          el("option", {
+            text: t(locale, "controls.autoLatest"),
+            attrs: { value: "" },
+          }),
+        );
+        for (const conv of payload.conversations) {
+          convSelect.append(
+            el("option", {
+              text: conv.title,
+              attrs: { value: conv.id },
+            }),
+          );
+        }
+        convSelect.value = view.autoFollow ? "" : (payload.conversation?.id ?? "");
+      }
+      const currentId = payload.conversation?.id ?? null;
+      const isPinned = currentId !== null && payload.settings.pinnedConversationId === currentId;
+      setText(pinChatBtn, t(locale, isPinned ? "controls.unpin" : "controls.pin"));
+      setPressed(pinChatBtn, isPinned);
+      pinChatBtn.disabled = currentId === null;
+      refreshBtn.disabled = view.busy;
+      refreshBtn.title = t(locale, "controls.refresh");
+      refreshBtn.setAttribute("aria-label", t(locale, "controls.refresh"));
+    }
+  }
+
+  let noticeTimer: number | null = null;
+
+  return {
+    element,
+    update(view: MiniViewState): void {
+      lastView = view;
+      renderView(view);
+    },
+    showNotice(text: string | null): void {
+      if (noticeTimer !== null) {
+        window.clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
+      if (!text) {
+        setText(noticeEl, "");
+        setHidden(noticeEl, true);
+        return;
+      }
+      setText(noticeEl, text);
+      setHidden(noticeEl, false);
+      noticeTimer = window.setTimeout(() => {
+        noticeTimer = null;
+        setText(noticeEl, "");
+        setHidden(noticeEl, true);
+      }, 3500);
+    },
+  };
+}

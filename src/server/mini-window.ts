@@ -25,8 +25,10 @@ import path from "node:path";
 import { prepareMiniProfileDir } from "./storage.ts";
 
 export const MINI_WINDOW_TITLE = "Context Tally Mini";
-export const DEFAULT_MINI_WIDTH = 360;
-export const DEFAULT_MINI_HEIGHT = 290;
+export const DEFAULT_MINI_WIDTH = 340;
+export const DEFAULT_MINI_HEIGHT = 360;
+
+export type MiniOnTopMode = "smart" | "always" | "off";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
@@ -111,10 +113,10 @@ export function clampMiniDimensions(
   height = DEFAULT_MINI_HEIGHT,
 ): { width: number; height: number } {
   const safeW = Number.isFinite(Number(width))
-    ? Math.min(960, Math.max(320, Math.floor(Number(width))))
+    ? Math.min(960, Math.max(260, Math.floor(Number(width))))
     : DEFAULT_MINI_WIDTH;
   const safeH = Number.isFinite(Number(height))
-    ? Math.min(1200, Math.max(180, Math.floor(Number(height))))
+    ? Math.min(1200, Math.max(160, Math.floor(Number(height))))
     : DEFAULT_MINI_HEIGHT;
   return { width: safeW, height: safeH };
 }
@@ -761,4 +763,314 @@ export async function openMiniWindow(
       error: classifyProcessError(error, "mini_launch_failed"),
     };
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persistent Windows companion controller (Smart On-Top, frameless, drag)    */
+/* -------------------------------------------------------------------------- */
+
+export const WIN32_MINI_CONTROLLER_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$targetTitle = $env:CONTEXT_TALLY_MINI_TITLE",
+  "$initMode = $env:CONTEXT_TALLY_MINI_ONTOP_MODE",
+  "if ($initMode -ne 'always' -and $initMode -ne 'off') { $initMode = 'smart' }",
+  "$initFrameless = $env:CONTEXT_TALLY_MINI_FRAMELESS -eq '1'",
+  "$waitMs = 8000; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_WAIT_MS, [ref]$waitMs)",
+  "if ([string]::IsNullOrWhiteSpace($targetTitle)) { exit 0 }",
+  "Add-Type -TypeDefinition @'",
+  "using System;",
+  "using System.Collections.Concurrent;",
+  "using System.Collections.Generic;",
+  "using System.Diagnostics;",
+  "using System.Runtime.InteropServices;",
+  "using System.Text;",
+  "using System.Threading;",
+  "using System.Threading.Tasks;",
+  "[StructLayout(LayoutKind.Sequential)]",
+  "public struct CtCtrlRect { public int Left, Top, Right, Bottom; }",
+  "[StructLayout(LayoutKind.Sequential)]",
+  "public struct CtCtrlPoint { public int X, Y; }",
+  "public static class CtMiniCtrlWin32 {",
+  "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
+  "  [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);",
+  "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);",
+  "  [DllImport(\"user32.dll\")] public static extern bool IsWindow(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);",
+  "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);",
+  "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
+  "  [DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);",
+  "  [DllImport(\"user32.dll\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);",
+  "  [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out CtCtrlRect lpRect);",
+  "  [DllImport(\"user32.dll\")] public static extern bool GetClientRect(IntPtr hWnd, out CtCtrlRect lpRect);",
+  "  [DllImport(\"user32.dll\")] public static extern bool ClientToScreen(IntPtr hWnd, ref CtCtrlPoint lpPoint);",
+  "  [DllImport(\"user32.dll\")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);",
+  "  [DllImport(\"user32.dll\")] public static extern uint GetDpiForWindow(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out CtCtrlPoint lpPoint);",
+  "  [DllImport(\"user32.dll\")] public static extern short GetAsyncKeyState(int vKey);",
+  "  [DllImport(\"user32.dll\")] public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);",
+  "  [DllImport(\"gdi32.dll\")] public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);",
+  "  public static void EnableDpiAwareness() { try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {} }",
+  "  public static uint GetSafeDpi(IntPtr hWnd) { try { uint d = GetDpiForWindow(hWnd); return d >= 96 ? d : 96; } catch { return 96; } }",
+  "  public static bool IsTopMost(IntPtr hWnd) { return (GetWindowLong(hWnd, -20) & 0x0008) != 0; }",
+  "  public static string GetProcName(IntPtr hWnd) {",
+  "    if (hWnd == IntPtr.Zero) return \"\";",
+  "    uint pid = 0; GetWindowThreadProcessId(hWnd, out pid);",
+  "    if (pid == 0) return \"\";",
+  "    try { return Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { return \"\"; }",
+  "  }",
+  "  public static IntPtr FindMiniWindow(string expectedTitle) {",
+  "    IntPtr found = IntPtr.Zero;",
+  "    string clean = (expectedTitle ?? \"\").Trim();",
+  "    EnumWindows((hWnd, lParam) => {",
+  "      if (!IsWindowVisible(hWnd)) return true;",
+  "      var sb = new StringBuilder(512);",
+  "      if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;",
+  "      if (!string.Equals(sb.ToString().Trim(), clean, StringComparison.OrdinalIgnoreCase)) return true;",
+  "      string proc = GetProcName(hWnd);",
+  "      if (proc != \"msedge\" && proc != \"chrome\" && proc != \"chromium\" && proc != \"brave\" && proc != \"vivaldi\" && proc != \"opera\" && proc != \"arc\") return true;",
+  "      found = hWnd;",
+  "      return false;",
+  "    }, IntPtr.Zero);",
+  "    return found;",
+  "  }",
+  "  public static void ApplyFrameless(IntPtr hWnd, bool enabled) {",
+  "    if (!enabled) { SetWindowRgn(hWnd, IntPtr.Zero, true); return; }",
+  "    CtCtrlRect wr; CtCtrlRect cr;",
+  "    if (!GetWindowRect(hWnd, out wr) || !GetClientRect(hWnd, out cr)) return;",
+  "    CtCtrlPoint origin = new CtCtrlPoint { X = 0, Y = 0 };",
+  "    ClientToScreen(hWnd, ref origin);",
+  "    double scale = GetSafeDpi(hWnd) / 96.0;",
+  "    int w = wr.Right - wr.Left; int h = wr.Bottom - wr.Top;",
+  "    if (w <= 40 || h <= 40) return;",
+  "    int sideCrop = Math.Max(0, origin.X - wr.Left);",
+  "    int topNc = Math.Max(0, origin.Y - wr.Top);",
+  "    int topCrop = Math.Max(topNc, (int)Math.Round(34 * scale));",
+  "    int bottomCrop = Math.Max(0, wr.Bottom - (origin.Y + cr.Bottom));",
+  "    int radius = (int)Math.Round(16 * scale);",
+  "    IntPtr rgn = CreateRoundRectRgn(sideCrop, topCrop, Math.Max(sideCrop + 40, w - sideCrop), Math.Max(topCrop + 40, h - bottomCrop), radius, radius);",
+  "    if (rgn != IntPtr.Zero) SetWindowRgn(hWnd, rgn, true);",
+  "  }",
+  "  public static void RunDrag(IntPtr hWnd) {",
+  "    CtCtrlPoint startPt; CtCtrlRect wr;",
+  "    if (!GetCursorPos(out startPt) || !GetWindowRect(hWnd, out wr)) return;",
+  "    int startX = wr.Left; int startY = wr.Top;",
+  "    const uint flags = 0x0001 | 0x0004 | 0x0010;",
+  "    while (IsWindow(hWnd) && (GetAsyncKeyState(0x01) & 0x8000) != 0) {",
+  "      CtCtrlPoint pt;",
+  "      if (GetCursorPos(out pt)) {",
+  "        SetWindowPos(hWnd, IntPtr.Zero, startX + (pt.X - startPt.X), startY + (pt.Y - startPt.Y), 0, 0, flags);",
+  "      }",
+  "      Thread.Sleep(8);",
+  "    }",
+  "  }",
+  "  public static void RunResize(IntPtr hWnd, bool frameless) {",
+  "    CtCtrlPoint startPt; CtCtrlRect wr;",
+  "    if (!GetCursorPos(out startPt) || !GetWindowRect(hWnd, out wr)) return;",
+  "    double scale = GetSafeDpi(hWnd) / 96.0;",
+  "    int startW = wr.Right - wr.Left; int startH = wr.Bottom - wr.Top;",
+  "    int minW = (int)Math.Round(260 * scale); int minH = (int)Math.Round(180 * scale);",
+  "    const uint flags = 0x0002 | 0x0004 | 0x0010;",
+  "    while (IsWindow(hWnd) && (GetAsyncKeyState(0x01) & 0x8000) != 0) {",
+  "      CtCtrlPoint pt;",
+  "      if (GetCursorPos(out pt)) {",
+  "        int nw = Math.Max(minW, startW + (pt.X - startPt.X));",
+  "        int nh = Math.Max(minH, startH + (pt.Y - startPt.Y));",
+  "        SetWindowPos(hWnd, IntPtr.Zero, 0, 0, nw, nh, flags);",
+  "        if (frameless) ApplyFrameless(hWnd, true);",
+  "      }",
+  "      Thread.Sleep(8);",
+  "    }",
+  "  }",
+  "  public static void Loop(string title, string initialMode, bool initialFrameless, int waitMs) {",
+  "    EnableDpiAwareness();",
+  "    DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(500, waitMs));",
+  "    IntPtr hWnd = FindMiniWindow(title);",
+  "    while (hWnd == IntPtr.Zero && DateTime.UtcNow < deadline) { Thread.Sleep(100); hWnd = FindMiniWindow(title); }",
+  "    if (hWnd == IntPtr.Zero) return;",
+  "    string mode = initialMode;",
+  "    bool frameless = initialFrameless;",
+  "    if (frameless) ApplyFrameless(hWnd, true);",
+  "    var queue = new ConcurrentQueue<string>();",
+  "    bool stdinClosed = false;",
+  "    Task.Run(() => {",
+  "      try {",
+  "        string line;",
+  "        while ((line = Console.ReadLine()) != null) { queue.Enqueue(line.Trim()); }",
+  "      } catch {}",
+  "      stdinClosed = true;",
+  "    });",
+  "    IntPtr HWND_TOPMOST = new IntPtr(-1);",
+  "    IntPtr HWND_NOTOPMOST = new IntPtr(-2);",
+  "    const uint SWP_KEEP = 0x0001 | 0x0002 | 0x0010;",
+  "    int lastW = -1; int lastH = -1; string lastAppliedZ = \"\";",
+  "    while (!stdinClosed && IsWindow(hWnd)) {",
+  "      string cmd;",
+  "      while (queue.TryDequeue(out cmd)) {",
+  "        if (cmd == \"mode:smart\") { mode = \"smart\"; lastAppliedZ = \"\"; }",
+  "        else if (cmd == \"mode:always\") { mode = \"always\"; lastAppliedZ = \"\"; }",
+  "        else if (cmd == \"mode:off\") { mode = \"off\"; lastAppliedZ = \"\"; }",
+  "        else if (cmd == \"frameless:1\") { frameless = true; ApplyFrameless(hWnd, true); }",
+  "        else if (cmd == \"frameless:0\") { frameless = false; ApplyFrameless(hWnd, false); }",
+  "        else if (cmd == \"drag\") { RunDrag(hWnd); }",
+  "        else if (cmd == \"resize\") { RunResize(hWnd, frameless); }",
+  "        else if (cmd == \"close\") { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); return; }",
+  "      }",
+  "      if (frameless) {",
+  "        CtCtrlRect wr;",
+  "        if (GetWindowRect(hWnd, out wr)) {",
+  "          int cw = wr.Right - wr.Left; int ch = wr.Bottom - wr.Top;",
+  "          if (cw != lastW || ch != lastH) { lastW = cw; lastH = ch; ApplyFrameless(hWnd, true); }",
+  "        }",
+  "      }",
+  "      if (mode == \"always\") {",
+  "        if (lastAppliedZ != \"top\" || !IsTopMost(hWnd)) {",
+  "          SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_KEEP);",
+  "          lastAppliedZ = \"top\";",
+  "        }",
+  "      } else if (mode == \"off\") {",
+  "        if (lastAppliedZ != \"off\" || IsTopMost(hWnd)) {",
+  "          SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_KEEP);",
+  "          lastAppliedZ = \"off\";",
+  "        }",
+  "      } else {",
+  "        IntPtr fg = GetForegroundWindow();",
+  "        bool isTarget = fg == hWnd || GetProcName(fg) == \"antigravity\";",
+  "        if (isTarget) {",
+  "          if (lastAppliedZ != \"smart_top\" || !IsTopMost(hWnd)) {",
+  "            SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_KEEP);",
+  "            lastAppliedZ = \"smart_top\";",
+  "          }",
+  "        } else if (fg != IntPtr.Zero) {",
+  "          if (lastAppliedZ != \"smart_back\" || IsTopMost(hWnd)) {",
+  "            SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_KEEP);",
+  "            SetWindowPos(hWnd, fg, 0, 0, 0, 0, SWP_KEEP);",
+  "            lastAppliedZ = \"smart_back\";",
+  "          }",
+  "        }",
+  "      }",
+  "      Thread.Sleep(110);",
+  "    }",
+  "  }",
+  "}",
+  "'@",
+  "[CtMiniCtrlWin32]::Loop($targetTitle, $initMode, $initFrameless, $waitMs)",
+].join("\n");
+
+export type Win32MiniController = {
+  readonly supported: boolean;
+  start(): boolean;
+  setOnTopMode(mode: MiniOnTopMode): boolean;
+  setFrameless(enabled: boolean): boolean;
+  startDrag(): boolean;
+  startResize(): boolean;
+  closeWindow(): boolean;
+  stop(): void;
+};
+
+export function createWin32MiniController(opts: {
+  title?: string;
+  initialMode?: MiniOnTopMode;
+  initialFrameless?: boolean;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  spawnFn?: MiniSpawnFn;
+} = {}): Win32MiniController {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const supported = platform === "win32";
+  const title = opts.title ?? MINI_WINDOW_TITLE;
+  let currentMode: MiniOnTopMode = opts.initialMode ?? "smart";
+  let currentFrameless = opts.initialFrameless ?? true;
+  let child: ChildProcess | null = null;
+
+  function ensureStarted(): boolean {
+    if (!supported) return false;
+    if (!opts.spawnFn && isMiniLaunchSuppressed(env)) return false;
+    if (child !== null && child.stdin?.writable) return true;
+
+    const spawnFn = opts.spawnFn ?? (spawn as unknown as MiniSpawnFn);
+    try {
+      const next = spawnFn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WIN32_MINI_CONTROLLER_PS],
+        {
+          stdio: ["pipe", "ignore", "ignore"],
+          windowsHide: true,
+          shell: false,
+          env: {
+            ...env,
+            CONTEXT_TALLY_MINI_TITLE: title,
+            CONTEXT_TALLY_MINI_ONTOP_MODE: currentMode,
+            CONTEXT_TALLY_MINI_FRAMELESS: currentFrameless ? "1" : "0",
+            CONTEXT_TALLY_MINI_WAIT_MS: "8000",
+          },
+        },
+      );
+      next?.on?.("exit", () => {
+        if (child === next) child = null;
+      });
+      next?.on?.("error", () => {
+        if (child === next) child = null;
+      });
+      next?.unref?.();
+      child = next;
+      return true;
+    } catch {
+      child = null;
+      return false;
+    }
+  }
+
+  function sendCommand(line: string): boolean {
+    if (!ensureStarted()) return false;
+    try {
+      if (child?.stdin?.writable) {
+        child.stdin.write(`${line}\n`);
+        return true;
+      }
+    } catch {
+      // Ignore broken pipe; next call will respawn if window is still open.
+    }
+    return false;
+  }
+
+  return {
+    supported,
+    start(): boolean {
+      return ensureStarted();
+    },
+    setOnTopMode(mode: MiniOnTopMode): boolean {
+      currentMode = mode;
+      return sendCommand(`mode:${mode}`);
+    },
+    setFrameless(enabled: boolean): boolean {
+      currentFrameless = Boolean(enabled);
+      return sendCommand(`frameless:${currentFrameless ? "1" : "0"}`);
+    },
+    startDrag(): boolean {
+      return sendCommand("drag");
+    },
+    startResize(): boolean {
+      return sendCommand("resize");
+    },
+    closeWindow(): boolean {
+      return sendCommand("close");
+    },
+    stop(): void {
+      const active = child;
+      child = null;
+      if (!active) return;
+      try {
+        active.stdin?.end?.();
+      } catch {
+        // Best-effort close.
+      }
+      try {
+        active.kill?.();
+      } catch {
+        // Best-effort kill.
+      }
+    },
+  };
 }

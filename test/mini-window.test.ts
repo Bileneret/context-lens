@@ -15,12 +15,14 @@ import { formatLogEntry } from "../src/server/log.ts";
 import {
   buildMiniLaunchSpec,
   clampMiniDimensions,
+  createWin32MiniController,
   isMiniLaunchSuppressed,
   isSafeLoopbackUrl,
   MINI_ANTI_THROTTLE_ARGS,
   MINI_WINDOW_TITLE,
   openMiniWindow,
   setMiniWindowAlwaysOnTop,
+  WIN32_MINI_CONTROLLER_PS,
 } from "../src/server/mini-window.ts";
 import { prepareMiniProfileDir } from "../src/server/storage.ts";
 
@@ -155,8 +157,8 @@ describe("mini-window launcher and Win32 controller", () => {
   });
 
   it("clamps window bounds and builds Chromium --app launch spec", () => {
-    assert.deepEqual(clampMiniDimensions(100, 50), { width: 320, height: 180 });
-    assert.deepEqual(clampMiniDimensions(360, 290), { width: 360, height: 290 });
+    assert.deepEqual(clampMiniDimensions(100, 50), { width: 260, height: 160 });
+    assert.deepEqual(clampMiniDimensions(340, 360), { width: 340, height: 360 });
 
     const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     const spec = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini&token=abc", {
@@ -170,7 +172,7 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(spec.browser, "edge");
     assert.equal(spec.cmd, edgePath);
     assert.ok(spec.args.includes("--app=http://127.0.0.1:41234/?surface=mini&token=abc"));
-    assert.ok(spec.args.includes("--window-size=360,290"));
+    assert.ok(spec.args.includes("--window-size=340,360"));
     assert.ok(spec.args.includes("--user-data-dir=C:\\tmp\\mini-profile\\edge"));
     for (const flag of MINI_ANTI_THROTTLE_ARGS) {
       assert.ok(spec.args.includes(flag), `missing anti-throttle flag ${flag}`);
@@ -400,5 +402,63 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(pinFail.ok, false);
     assert.equal(pinFail.error?.includes("powershell"), false);
     assert.match(pinFail.error ?? "", /^[a-z0-9_]+$/);
+  });
+
+  it("drives smart on-top, frameless, drag, resize, and close via persistent Win32 controller", () => {
+    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("GetForegroundWindow"));
+    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("antigravity"));
+    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("SetWindowRgn"));
+    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("GetAsyncKeyState"));
+
+    const written: string[] = [];
+    let killed = false;
+    const ctrl = createWin32MiniController({
+      platform: "win32",
+      initialMode: "smart",
+      initialFrameless: true,
+      spawnFn: (_cmd, _args, opts) => {
+        assert.equal(opts.shell, false);
+        assert.equal(opts.windowsHide, true);
+        return {
+          stdin: {
+            writable: true,
+            write: (chunk: string) => {
+              written.push(chunk);
+              return true;
+            },
+            end: () => {},
+          },
+          on: () => {},
+          kill: () => {
+            killed = true;
+          },
+          unref: () => {},
+        } as never;
+      },
+    });
+
+    assert.equal(ctrl.supported, true);
+    assert.equal(ctrl.start(), true);
+    assert.equal(ctrl.setOnTopMode("always"), true);
+    assert.equal(ctrl.setOnTopMode("smart"), true);
+    assert.equal(ctrl.setFrameless(false), true);
+    assert.equal(ctrl.startDrag(), true);
+    assert.equal(ctrl.startResize(), true);
+    assert.equal(ctrl.closeWindow(), true);
+    ctrl.stop();
+
+    assert.deepEqual(written, [
+      "mode:always\n",
+      "mode:smart\n",
+      "frameless:0\n",
+      "drag\n",
+      "resize\n",
+      "close\n",
+    ]);
+    assert.equal(killed, true);
+
+    const macCtrl = createWin32MiniController({ platform: "darwin" });
+    assert.equal(macCtrl.supported, false);
+    assert.equal(macCtrl.start(), false);
   });
 });

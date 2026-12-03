@@ -77,12 +77,32 @@ export type MiniPinHandler = (pinned: boolean) => Promise<{
   error?: string;
 }>;
 
+export type MiniOnTopMode = "smart" | "always" | "off";
+
+export type MiniOnTopModeHandler = (mode: MiniOnTopMode) => Promise<{
+  ok: boolean;
+  supported: boolean;
+  mode: MiniOnTopMode;
+  error?: string;
+}>;
+
+export type MiniWindowActionRequest = {
+  action: "drag" | "resize" | "close" | "frameless";
+  frameless?: boolean;
+};
+
+export type MiniWindowActionHandler = (
+  req: MiniWindowActionRequest,
+) => Promise<{ ok: boolean; frameless?: boolean; error?: string }>;
+
 export type MiniServer = {
   readonly port: number;
   readonly token: string;
   readonly baseUrl: string;
   buildMiniUrl(opts?: { conversationId?: string | null; theme?: "light" | "dark" }): string;
   setAlwaysOnTopState(pinned: boolean): void;
+  setOnTopModeState(mode: MiniOnTopMode): void;
+  setFramelessState(frameless: boolean): void;
   setRequestedConversation(conversationId: string | null): void;
   close(): Promise<void>;
 };
@@ -200,12 +220,21 @@ export async function createMiniServer(opts: {
   loadHtml: () => string;
   dispatchTool: MiniToolDispatcher;
   setAlwaysOnTop?: MiniPinHandler;
+  setOnTopMode?: MiniOnTopModeHandler;
+  onWindowAction?: MiniWindowActionHandler;
   alwaysOnTopSupported?: boolean;
   initialAlwaysOnTop?: boolean;
+  initialOnTopMode?: MiniOnTopMode;
+  framelessSupported?: boolean;
+  initialFrameless?: boolean;
 }): Promise<MiniServer> {
   const token = randomBytes(32).toString("hex");
   const alwaysOnTopSupported = opts.alwaysOnTopSupported ?? process.platform === "win32";
-  let alwaysOnTop = Boolean(alwaysOnTopSupported && (opts.initialAlwaysOnTop ?? false));
+  let onTopMode: MiniOnTopMode = !alwaysOnTopSupported
+    ? "off"
+    : opts.initialOnTopMode ?? (opts.initialAlwaysOnTop ? "always" : "off");
+  const framelessSupported = opts.framelessSupported ?? false;
+  let frameless = Boolean(framelessSupported && (opts.initialFrameless ?? false));
   let requestedConversationId: string | null = null;
   let requestSeq = 0;
 
@@ -259,8 +288,11 @@ export async function createMiniServer(opts: {
 
       if (method === "GET" && parsed.pathname === "/api/mini/state") {
         sendJson(res, 200, {
-          alwaysOnTop,
+          onTopMode,
+          alwaysOnTop: onTopMode !== "off",
           alwaysOnTopSupported,
+          frameless,
+          framelessSupported,
           requestedConversationId,
           requestSeq,
         });
@@ -273,26 +305,96 @@ export async function createMiniServer(opts: {
           sendJson(res, body.status, { error: body.error });
           return;
         }
-        if (!isPlainRecord(body.value) || typeof body.value.alwaysOnTop !== "boolean") {
+        if (!isPlainRecord(body.value)) {
           sendJson(res, 400, { error: "invalid_pin_payload" });
           return;
         }
-        if (!alwaysOnTopSupported || !opts.setAlwaysOnTop) {
+        const requestedMode =
+          body.value.mode === "smart" || body.value.mode === "always" || body.value.mode === "off"
+            ? body.value.mode
+            : typeof body.value.alwaysOnTop === "boolean"
+              ? body.value.alwaysOnTop
+                ? "always"
+                : "off"
+              : null;
+        if (requestedMode === null) {
+          sendJson(res, 400, { error: "invalid_pin_payload" });
+          return;
+        }
+        if (!alwaysOnTopSupported || (!opts.setOnTopMode && !opts.setAlwaysOnTop)) {
           sendJson(res, 200, {
             ok: false,
+            onTopMode: "off",
             alwaysOnTop: false,
             alwaysOnTopSupported: false,
             error: "unsupported_platform",
           });
           return;
         }
-        const pinResult = await opts.setAlwaysOnTop(body.value.alwaysOnTop);
-        if (pinResult.ok) alwaysOnTop = pinResult.alwaysOnTop;
+        if (opts.setOnTopMode) {
+          const modeResult = await opts.setOnTopMode(requestedMode);
+          if (modeResult.ok) onTopMode = modeResult.mode;
+          sendJson(res, 200, {
+            ok: modeResult.ok,
+            onTopMode,
+            alwaysOnTop: onTopMode !== "off",
+            alwaysOnTopSupported: modeResult.supported,
+            ...(modeResult.error ? { error: modeResult.error } : {}),
+          });
+          return;
+        }
+        const pinResult = await opts.setAlwaysOnTop!(requestedMode !== "off");
+        if (pinResult.ok) onTopMode = pinResult.alwaysOnTop ? "always" : "off";
         sendJson(res, 200, {
           ok: pinResult.ok,
-          alwaysOnTop: pinResult.ok ? pinResult.alwaysOnTop : alwaysOnTop,
+          onTopMode,
+          alwaysOnTop: onTopMode !== "off",
           alwaysOnTopSupported: pinResult.supported,
           ...(pinResult.error ? { error: pinResult.error } : {}),
+        });
+        return;
+      }
+
+      if (method === "POST" && parsed.pathname === "/api/mini/window") {
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, body.status, { error: body.error });
+          return;
+        }
+        if (!isPlainRecord(body.value)) {
+          sendJson(res, 400, { error: "invalid_window_action" });
+          return;
+        }
+        const action = body.value.action;
+        if (
+          action !== "drag" &&
+          action !== "resize" &&
+          action !== "close" &&
+          action !== "frameless"
+        ) {
+          sendJson(res, 400, { error: "invalid_window_action" });
+          return;
+        }
+        if (action === "frameless" && typeof body.value.frameless !== "boolean") {
+          sendJson(res, 400, { error: "invalid_frameless_flag" });
+          return;
+        }
+        if (!opts.onWindowAction) {
+          sendJson(res, 200, { ok: false, frameless, error: "unsupported_platform" });
+          return;
+        }
+        const actionReq: MiniWindowActionRequest =
+          action === "frameless"
+            ? { action, frameless: body.value.frameless as boolean }
+            : { action };
+        const actionRes = await opts.onWindowAction(actionReq);
+        if (actionRes.ok && typeof actionRes.frameless === "boolean") {
+          frameless = framelessSupported && actionRes.frameless;
+        }
+        sendJson(res, 200, {
+          ok: actionRes.ok,
+          frameless,
+          ...(actionRes.error ? { error: actionRes.error } : {}),
         });
         return;
       }
@@ -378,7 +480,13 @@ export async function createMiniServer(opts: {
       return url.toString();
     },
     setAlwaysOnTopState(pinned: boolean): void {
-      alwaysOnTop = Boolean(alwaysOnTopSupported && pinned);
+      onTopMode = alwaysOnTopSupported && pinned ? "always" : "off";
+    },
+    setOnTopModeState(mode: MiniOnTopMode): void {
+      onTopMode = alwaysOnTopSupported ? mode : "off";
+    },
+    setFramelessState(nextFrameless: boolean): void {
+      frameless = Boolean(framelessSupported && nextFrameless);
     },
     setRequestedConversation(conversationId: string | null): void {
       requestedConversationId =

@@ -244,8 +244,11 @@ describe("mini loopback HTTP server", () => {
     });
     assert.equal(stateRes.status, 200);
     assert.deepEqual(JSON.parse(stateRes.body), {
+      onTopMode: "always",
       alwaysOnTop: true,
       alwaysOnTopSupported: true,
+      frameless: false,
+      framelessSupported: false,
       requestedConversationId: "chat-next",
       requestSeq: 1,
     });
@@ -263,10 +266,82 @@ describe("mini loopback HTTP server", () => {
     assert.equal(pinRes.status, 200);
     assert.deepEqual(JSON.parse(pinRes.body), {
       ok: true,
+      onTopMode: "off",
       alwaysOnTop: false,
       alwaysOnTopSupported: true,
     });
     assert.deepEqual(pinCalls, [false]);
+  });
+
+  it("handles /api/mini/pin modes (smart/always/off) and /api/mini/window actions", async () => {
+    const modeCalls: string[] = [];
+    const windowActions: Array<{ action: string; frameless?: boolean }> = [];
+    const server = await createMiniServer({
+      loadHtml: () => "<html></html>",
+      dispatchTool: async () => ({ structuredContent: {} }),
+      alwaysOnTopSupported: true,
+      initialOnTopMode: "smart",
+      framelessSupported: true,
+      initialFrameless: true,
+      setOnTopMode: async (mode) => {
+        modeCalls.push(mode);
+        return { ok: true, supported: true, mode };
+      },
+      onWindowAction: async (req) => {
+        windowActions.push(req);
+        return { ok: true, frameless: req.frameless ?? true };
+      },
+    });
+    activeServers.push(server);
+
+    const modeRes = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/pin",
+      headers: { "Content-Type": "application/json", "X-Context-Tally-Token": server.token },
+      body: JSON.stringify({ mode: "smart" }),
+    });
+    assert.equal(modeRes.status, 200);
+    assert.deepEqual(JSON.parse(modeRes.body), {
+      ok: true,
+      onTopMode: "smart",
+      alwaysOnTop: true,
+      alwaysOnTopSupported: true,
+    });
+
+    const dragRes = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/window",
+      headers: { "Content-Type": "application/json", "X-Context-Tally-Token": server.token },
+      body: JSON.stringify({ action: "drag" }),
+    });
+    assert.equal(dragRes.status, 200);
+
+    const frameRes = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/window",
+      headers: { "Content-Type": "application/json", "X-Context-Tally-Token": server.token },
+      body: JSON.stringify({ action: "frameless", frameless: false }),
+    });
+    assert.equal(frameRes.status, 200);
+    assert.equal((JSON.parse(frameRes.body) as { frameless: boolean }).frameless, false);
+
+    const badAction = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/window",
+      headers: { "Content-Type": "application/json", "X-Context-Tally-Token": server.token },
+      body: JSON.stringify({ action: "exec_shell" }),
+    });
+    assert.equal(badAction.status, 400);
+
+    assert.deepEqual(modeCalls, ["smart"]);
+    assert.deepEqual(windowActions, [
+      { action: "drag" },
+      { action: "frameless", frameless: false },
+    ]);
   });
 
   it("supports browser F5 reload via HttpOnly SameSite=Strict cookie and closes keep-alive sockets promptly", async () => {

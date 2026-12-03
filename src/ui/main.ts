@@ -51,12 +51,14 @@ import { createStackedBar, type BarView } from "./components/StackedBar.ts";
 import { createTaxonomyPanel } from "./components/TaxonomyPanel.ts";
 import { createTracePanel, type TracePanelTab } from "./components/TracePanel.ts";
 import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
-import { el, setHidden, setPressed, setText } from "./components/dom.ts";
+import { createMiniView, type MiniView } from "./components/MiniView.ts";
+import { el, setHidden, setText } from "./components/dom.ts";
 import {
   createMiniBridge,
   parseMiniLaunchParams,
   scrubTokenFromUrl,
   type MiniBridge,
+  type MiniOnTopMode,
 } from "./mini-bridge.ts";
 import {
   backgroundConversationId,
@@ -122,8 +124,8 @@ function requireElement(id: string): HTMLElement {
   return node;
 }
 
+const tallyShell = requireElement("tally");
 const connectionStatus = requireElement("connection-status");
-const miniPinButton = requireElement("mini-pin-btn") as HTMLButtonElement;
 const banner = requireElement("banner");
 const footer = requireElement("footer");
 const primaryColumn = requireElement("primary-column");
@@ -212,11 +214,15 @@ let pendingRefresh = false;
 let busy = false;
 let restartRequired = false;
 let miniOpening = false;
-let miniAlwaysOnTop = false;
+let miniOnTopMode: MiniOnTopMode = "off";
 let miniAlwaysOnTopSupported = false;
+let miniFrameless = false;
+let miniFramelessSupported = false;
+let miniConnected = true;
 let lastMiniRequestSeq = 0;
 let lastMiniPollAt = 0;
 let miniStateTickCounter = 0;
+let miniView: MiniView | null = null;
 
 const MINI_TOKEN_STORAGE_KEY = "context-tally:mini-token";
 
@@ -236,29 +242,21 @@ const miniParams = parseMiniLaunchParams(
 const miniSurface = miniParams.isMini;
 const miniBridge: MiniBridge | null = miniSurface ? createMiniBridge(miniParams) : null;
 
-function syncMiniPinButton(): void {
-  const show = miniSurface && miniAlwaysOnTopSupported;
-  setHidden(miniPinButton, !show);
-  if (!show) return;
-  setText(
-    miniPinButton,
-    t(state.locale, miniAlwaysOnTop ? "mini.unpinOnTop" : "mini.pinOnTop"),
-  );
-  setPressed(miniPinButton, miniAlwaysOnTop);
+function syncMiniView(): void {
+  if (!miniSurface || miniView === null) return;
+  miniView.update({
+    payload: state.payload,
+    locale: state.locale,
+    scale: state.scale,
+    autoFollow: selectedConversationId === null,
+    busy,
+    connected: miniConnected,
+    onTopMode: miniOnTopMode,
+    alwaysOnTopSupported: miniAlwaysOnTopSupported,
+    frameless: miniFrameless,
+    framelessSupported: miniFramelessSupported,
+  });
 }
-
-miniPinButton.addEventListener("click", () => {
-  if (!miniBridge || !miniAlwaysOnTopSupported) return;
-  void (async () => {
-    const res = await miniBridge.setAlwaysOnTop(!miniAlwaysOnTop);
-    if (res.ok) {
-      miniAlwaysOnTop = res.alwaysOnTop;
-      syncMiniPinButton();
-    } else {
-      controls.showNotice(t(state.locale, "mini.pinFailed"));
-    }
-  })();
-});
 
 /**
  * Latched `true` once the frame is known to be the inline chat card.
@@ -634,7 +632,6 @@ function syncControls(): void {
     taxonomyOpen: taxonomyPanel.isOpen(),
     efficiencyOpen: efficiencyPanel.isOpen(),
     miniOpening,
-    isMini: miniSurface,
   });
 }
 
@@ -684,7 +681,7 @@ function render(): void {
     efficiencyPanel.updateLocale(state.locale);
   }
   syncControls();
-  syncMiniPinButton();
+  syncMiniView();
   updateFooter();
 }
 
@@ -843,17 +840,23 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
         // Nothing changed: skip the DOM entirely and slow the next poll down.
         backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
         if (miniSurface) {
+          miniConnected = true;
           setText(connectionStatus, t(state.locale, "status.connected"));
+          syncMiniView();
         }
         updateFooter();
       } else if (applyPayload(result.structuredContent)) {
+        miniConnected = true;
         currentRevision = state.payload?.revision ?? currentRevision;
         backoffMs = POLL_START_MS;
+        syncMiniView();
       }
     }
   } catch {
     if (miniSurface) {
+      miniConnected = false;
       setText(connectionStatus, t(state.locale, "status.disconnected"));
+      syncMiniView();
     }
     if (options.force) {
       controls.showNotice(t(state.locale, "status.waiting"));
@@ -886,7 +889,7 @@ function togglePause(): void {
   }
 
   syncControls();
-  syncMiniPinButton();
+  syncMiniView();
   updateFooter();
 }
 
@@ -2045,13 +2048,54 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
   canSendMessage = false;
   setText(connectionStatus, t(state.locale, "status.connected"));
 
+  miniView = createMiniView({
+    onScaleChange: (scale) => {
+      state.scale = scale;
+      syncMiniView();
+    },
+    onSelectConversation: (conversationId) => {
+      selectedConversationId = conversationId;
+      currentRevision = null;
+      backoffMs = POLL_START_MS;
+      void poll({ force: true });
+    },
+    onTogglePinChat: () => {
+      togglePin();
+    },
+    onRefresh: () => {
+      backoffMs = POLL_START_MS;
+      void poll({ force: true });
+    },
+    onSetOnTopMode: (mode) => {
+      void bridge.setOnTopMode(mode).then((res) => {
+        if (res.ok) {
+          miniOnTopMode = res.mode;
+          syncMiniView();
+        } else {
+          miniView?.showNotice(t(state.locale, "mini.pinFailed"));
+        }
+      });
+    },
+    onWindowAction: (action, frameless) => {
+      void bridge.windowAction(action, frameless).then((res) => {
+        if (action === "frameless" && res.ok && typeof res.frameless === "boolean") {
+          miniFrameless = res.frameless;
+          syncMiniView();
+        }
+      });
+    },
+  });
+  tallyShell.append(miniView.element);
+
   const initialState = await bridge.getMiniState();
   if (initialState !== null) {
     miniAlwaysOnTopSupported = initialState.alwaysOnTopSupported;
-    miniAlwaysOnTop = initialState.alwaysOnTop;
+    miniOnTopMode = initialState.onTopMode;
+    miniFramelessSupported = initialState.framelessSupported;
+    miniFrameless = initialState.frameless;
     lastMiniRequestSeq = initialState.requestSeq;
   }
-  syncMiniPinButton();
+  syncMiniView();
 
   await poll({ force: true });
 
@@ -2064,8 +2108,10 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
       void bridge.getMiniState().then((nextState) => {
         if (!nextState) return;
         miniAlwaysOnTopSupported = nextState.alwaysOnTopSupported;
-        miniAlwaysOnTop = nextState.alwaysOnTop;
-        syncMiniPinButton();
+        miniOnTopMode = nextState.onTopMode;
+        miniFramelessSupported = nextState.framelessSupported;
+        miniFrameless = nextState.frameless;
+        syncMiniView();
         if (nextState.requestSeq > lastMiniRequestSeq) {
           lastMiniRequestSeq = nextState.requestSeq;
           selectedConversationId = nextState.requestedConversationId;

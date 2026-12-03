@@ -50,8 +50,6 @@ export type ControlsBarView = {
   efficiencyOpen?: boolean;
   /** Floating mini-window launch is currently in flight. */
   miniOpening?: boolean;
-  /** The view itself is rendered inside the floating mini window. */
-  isMini?: boolean;
 };
 
 export type ControlsBarOptions = {
@@ -185,7 +183,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
   const pinButton = createButton("", "tally-button--ghost");
   pinButton.addEventListener("click", () => options.onTogglePin());
 
-  const refreshButton = createButton("", "tally-button--refresh");
+  const refreshButton = createButton("");
   refreshButton.addEventListener("click", () => options.onRefresh());
 
   const pauseButton = createButton("", "tally-button--ghost");
@@ -869,7 +867,7 @@ export function createControlsBar(options: ControlsBarOptions): ControlsBar {
       t(locale, view.miniOpening ? "controls.miniOpening" : "controls.miniWindow"),
     );
     miniButton.disabled = Boolean(view.miniOpening);
-    setHidden(miniButton, !view.canRefresh || Boolean(view.isMini));
+    setHidden(miniButton, !view.canRefresh);
 
     setText(settingsSummary, t(locale, "controls.settings"));
     setText(languageLegend, t(locale, "controls.language"));

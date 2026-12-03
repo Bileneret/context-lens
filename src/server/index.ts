@@ -64,7 +64,12 @@ import {
 import { loadSettings, saveSettings } from "./storage.ts";
 import { isSchemaChanged } from "./schema.ts";
 import { createMiniServer, type MiniServer, type MiniToolResponse } from "./mini-server.ts";
-import { openMiniWindow, setMiniWindowAlwaysOnTop } from "./mini-window.ts";
+import {
+  createWin32MiniController,
+  openMiniWindow,
+  setMiniWindowAlwaysOnTop,
+  type Win32MiniController,
+} from "./mini-window.ts";
 import { buildSubagentTree } from "./subagents.ts";
 import {
   conversationSummariesPath,
@@ -531,15 +536,53 @@ async function dispatchSharedTool(
 
 let miniServerPromise: Promise<MiniServer> | null = null;
 let miniWindowOwned = false;
+let miniWin32Controller: Win32MiniController | null = null;
+
+function ensureWin32Controller(): Win32MiniController {
+  if (miniWin32Controller === null) {
+    miniWin32Controller = createWin32MiniController({
+      initialMode: "smart",
+      initialFrameless: true,
+    });
+  }
+  return miniWin32Controller;
+}
 
 function ensureMiniServer(): Promise<MiniServer> {
   if (miniServerPromise === null) {
+    const winSupported = process.platform === "win32";
     miniServerPromise = createMiniServer({
       loadHtml: loadAppHtml,
       dispatchTool: dispatchSharedTool,
-      setAlwaysOnTop: (pinned) => setMiniWindowAlwaysOnTop(pinned),
-      alwaysOnTopSupported: process.platform === "win32",
-      initialAlwaysOnTop: process.platform === "win32",
+      alwaysOnTopSupported: winSupported,
+      initialOnTopMode: winSupported ? "smart" : "off",
+      framelessSupported: winSupported,
+      initialFrameless: winSupported,
+      setOnTopMode: async (mode) => {
+        if (!winSupported) return { ok: false, supported: false, mode: "off", error: "unsupported_platform" };
+        const ctrl = ensureWin32Controller();
+        if (ctrl.setOnTopMode(mode)) return { ok: true, supported: true, mode };
+        const fallback = await setMiniWindowAlwaysOnTop(mode !== "off");
+        return {
+          ok: fallback.ok,
+          supported: fallback.supported,
+          mode: fallback.alwaysOnTop ? mode : "off",
+          ...(fallback.error ? { error: fallback.error } : {}),
+        };
+      },
+      onWindowAction: async (req) => {
+        if (!winSupported) return { ok: false, error: "unsupported_platform" };
+        const ctrl = ensureWin32Controller();
+        if (req.action === "drag") return { ok: ctrl.startDrag() };
+        if (req.action === "resize") return { ok: ctrl.startResize() };
+        if (req.action === "close") {
+          const ok = ctrl.closeWindow();
+          if (ok) miniWindowOwned = false;
+          return { ok };
+        }
+        const nextFrameless = req.frameless === true;
+        return { ok: ctrl.setFrameless(nextFrameless), frameless: nextFrameless };
+      },
     }).catch((error) => {
       miniServerPromise = null;
       throw error;
@@ -552,6 +595,10 @@ async function closeMiniServer(): Promise<void> {
   const current = miniServerPromise;
   miniServerPromise = null;
   miniWindowOwned = false;
+  if (miniWin32Controller !== null) {
+    miniWin32Controller.stop();
+    miniWin32Controller = null;
+  }
   if (!current) return;
   try {
     const srv = await current;
@@ -1186,8 +1233,12 @@ registerAppTool(
       closeStale: !miniWindowOwned,
     });
     if (result.ok) {
-      if (result.launched) miniWindowOwned = true;
-      miniServer.setAlwaysOnTopState(result.alwaysOnTop);
+      if (result.launched) {
+        miniWindowOwned = true;
+        ensureWin32Controller().start();
+      }
+      miniServer.setOnTopModeState(process.platform === "win32" ? "smart" : "off");
+      miniServer.setFramelessState(process.platform === "win32");
     }
     logEvent("mini_window", {
       mode: result.mode,
@@ -1242,8 +1293,12 @@ if (miniCli.enabled) {
       closeStale: true,
     });
     if (result.ok) {
-      if (result.launched) miniWindowOwned = true;
-      miniServer.setAlwaysOnTopState(result.alwaysOnTop);
+      if (result.launched) {
+        miniWindowOwned = true;
+        ensureWin32Controller().start();
+      }
+      miniServer.setOnTopModeState(process.platform === "win32" ? "smart" : "off");
+      miniServer.setFramelessState(process.platform === "win32");
     }
     logEvent("mini_window", {
       mode: result.mode,

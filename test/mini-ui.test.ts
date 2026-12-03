@@ -5,6 +5,11 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { t, type MessageKey } from "../src/ui/i18n.ts";
 import {
+  DEFAULT_MINI_PREFS,
+  loadMiniPrefs,
+  saveMiniPrefs,
+} from "../src/ui/components/MiniView.ts";
+import {
   createMiniBridge,
   isLoopbackHostname,
   MINI_FETCH_TIMEOUT_MS,
@@ -81,7 +86,13 @@ describe("mini-bridge transport and timeout handling", () => {
       });
       if (String(input) === "/api/mini/pin") {
         return new Response(
-          JSON.stringify({ ok: true, alwaysOnTop: true, alwaysOnTopSupported: true }),
+          JSON.stringify({ ok: true, onTopMode: "always", alwaysOnTop: true, alwaysOnTopSupported: true }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (String(input) === "/api/mini/window") {
+        return new Response(
+          JSON.stringify({ ok: true, frameless: false }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -106,11 +117,16 @@ describe("mini-bridge transport and timeout handling", () => {
     const pinRes = await bridge.setAlwaysOnTop(true);
     assert.deepEqual(pinRes, { ok: true, alwaysOnTop: true, supported: true });
 
+    const winRes = await bridge.windowAction("frameless", false);
+    assert.deepEqual(winRes, { ok: true, frameless: false });
+
     assert.equal(seen[0]?.url, "/api/tool");
     assert.equal(seen[0]?.method, "POST");
     assert.equal(seen[0]?.token, "tok-99");
     assert.equal(seen[1]?.url, "/api/mini/pin");
     assert.equal(seen[1]?.token, "tok-99");
+    assert.equal(seen[2]?.url, "/api/mini/window");
+    assert.equal(seen[2]?.token, "tok-99");
   });
 
   it("aborts hung fetches after timeoutMs so polling cannot deadlock", async () => {
@@ -134,7 +150,7 @@ describe("mini-bridge transport and timeout handling", () => {
 });
 
 describe("mini surface UI adaptation", () => {
-  it("provides EN and RU localized strings for mini window controls", () => {
+  it("provides EN and RU localized strings for mini window controls and settings", () => {
     const keys = [
       "controls.miniWindow",
       "controls.miniOpening",
@@ -142,37 +158,70 @@ describe("mini surface UI adaptation", () => {
       "mini.pinOnTop",
       "mini.unpinOnTop",
       "mini.pinFailed",
+      "mini.settings",
+      "mini.back",
+      "mini.close",
+      "mini.usedPercent",
+      "mini.sectionsTitle",
+      "mini.section.bar",
+      "mini.section.categories",
+      "mini.section.badges",
+      "mini.section.scale",
+      "mini.section.cache",
+      "mini.section.alerts",
+      "mini.section.controls",
+      "mini.windowTitle",
+      "mini.onTopLabel",
+      "mini.onTop.always",
+      "mini.onTop.off",
+      "mini.frameless",
+      "mini.cacheCompact",
     ] as unknown as MessageKey[];
     for (const key of keys) {
       assert.ok(t("en", key).length > 0, `missing EN string for ${key}`);
       assert.ok(t("ru", key).length > 0, `missing RU string for ${key}`);
       assert.notEqual(t("en", key), t("ru", key), `expected distinct RU translation for ${key}`);
     }
+    assert.equal(t("en", "mini.onTop.smart" as MessageKey), "Antigravity");
+    assert.equal(t("ru", "mini.onTop.smart" as MessageKey), "Antigravity");
   });
 
-  it("includes mini pin button in index.html and mini surface rules in styles.css", () => {
+  it("persists and salvages MiniView visibility preferences", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    assert.deepEqual(loadMiniPrefs(storage), DEFAULT_MINI_PREFS);
+    saveMiniPrefs({ ...DEFAULT_MINI_PREFS, showBadges: false, showCache: false }, storage);
+    const loaded = loadMiniPrefs(storage);
+    assert.equal(loaded.showBadges, false);
+    assert.equal(loaded.showCache, false);
+    assert.equal(loaded.showCategories, true);
+
+    store.set("context-tally:mini-prefs-v1", "{bad json");
+    assert.deepEqual(loadMiniPrefs(storage), DEFAULT_MINI_PREFS);
+  });
+
+  it("keeps index.html upstream-clean and provides responsive mini surface styles", () => {
     const html = readFileSync(path.join(projectRoot, "src", "ui", "index.html"), "utf8");
-    assert.ok(html.includes('id="mini-pin-btn"'), "index.html must include #mini-pin-btn");
+    assert.equal(html.includes("mini-pin-btn"), false, "index.html should stay upstream-clean");
 
     const css = readFileSync(path.join(projectRoot, "src", "ui", "styles.css"), "utf8");
     assert.ok(css.includes(':root[data-surface="mini"]'), "styles.css must style data-surface=mini");
+    assert.ok(css.includes(".tally-mini__cats"), "styles.css must style category breakdown");
+    assert.ok(css.includes(".tally-mini__resize"), "styles.css must style frameless resize grip");
     assert.ok(
       css.includes(':root:not([data-surface="mini"])'),
-      "short-height media query must not hide controls in mini surface",
-    );
-    assert.ok(
-      css.includes(':root[data-surface="mini"] .tally-alert__action'),
-      "styles.css must hide alert action buttons in mini surface",
-    );
-    assert.ok(
-      css.includes(':root[data-surface="mini"] .tally-handoff'),
-      "styles.css must hide handoff panel in mini surface",
+      "short-height media query must not override mini surface",
     );
 
     const mainTs = readFileSync(path.join(projectRoot, "src", "ui", "main.ts"), "utf8");
     assert.ok(
       mainTs.includes("if (miniSurface) return;"),
-      "main.ts must guard interactive drawers/actions in mini mode",
+      "main.ts must guard interactive panel drawers in mini mode",
     );
     assert.ok(
       mainTs.includes('setText(connectionStatus, t(state.locale, "status.disconnected"))'),
