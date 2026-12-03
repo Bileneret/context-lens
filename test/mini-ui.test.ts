@@ -12,6 +12,7 @@ import {
   saveMiniPrefs,
 } from "../src/ui/components/MiniView.ts";
 import {
+  computeNextMiniBounds,
   createMiniBridge,
   isLoopbackHostname,
   MINI_FETCH_TIMEOUT_MS,
@@ -71,6 +72,41 @@ describe("mini-bridge URL parsing and token scrubbing", () => {
     assert.ok(scrubbed.includes("surface=mini"));
     assert.ok(scrubbed.includes("theme=dark"));
     assert.ok(scrubbed.includes("conversationId=c1"));
+  });
+
+  it("computes drift-free next mini bounds from viewport resize deltas", () => {
+    assert.equal(
+      computeNextMiniBounds({
+        configured: { width: 360, height: 420 },
+        baselineViewport: { width: 346, height: 382 },
+        currentViewport: { width: 346, height: 383 },
+      }),
+      null,
+    );
+    assert.equal(
+      computeNextMiniBounds({
+        configured: { width: 360, height: 420 },
+        baselineViewport: { width: 346, height: 382 },
+        currentViewport: { width: 0, height: 0 },
+      }),
+      null,
+    );
+    assert.deepEqual(
+      computeNextMiniBounds({
+        configured: { width: 360, height: 420 },
+        baselineViewport: { width: 346, height: 382 },
+        currentViewport: { width: 446, height: 462 },
+      }),
+      { width: 460, height: 500 },
+    );
+    assert.deepEqual(
+      computeNextMiniBounds({
+        configured: { width: 360, height: 420 },
+        baselineViewport: { width: 346, height: 382 },
+        currentViewport: { width: 1200, height: 200 },
+      }),
+      { width: 900, height: 238 },
+    );
   });
 });
 

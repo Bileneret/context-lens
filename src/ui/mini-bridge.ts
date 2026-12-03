@@ -22,7 +22,12 @@ export type MiniLaunchParams = {
 
 export type MiniOnTopMode = "smart" | "always" | "off";
 
-export type MiniWindowAction = "drag" | "close" | "border";
+export type MiniWindowAction = "drag" | "close" | "border" | "bounds";
+
+export type MiniBounds = {
+  width: number;
+  height: number;
+};
 
 export type MiniState = {
   onTopMode: MiniOnTopMode;
@@ -30,6 +35,7 @@ export type MiniState = {
   alwaysOnTopSupported: boolean;
   hideBorder: boolean;
   hideBorderSupported: boolean;
+  bounds: MiniBounds | null;
   requestedConversationId: string | null;
   requestSeq: number;
 };
@@ -49,8 +55,37 @@ export type MiniBridge = {
     action: MiniWindowAction,
     hideBorder?: boolean,
   ): Promise<{ ok: boolean; hideBorder?: boolean }>;
+  saveWindowBounds(bounds: MiniBounds): Promise<{ ok: boolean; bounds?: MiniBounds }>;
   startHeartbeat(onTick: (now: number) => void, intervalMs?: number): () => void;
 };
+
+/**
+ * Computes updated window bounds from viewport resize deltas relative to a
+ * post-startup baseline, avoiding OS frame-chrome/DPI drift across reopens.
+ * Returns `null` for minimized/collapsed viewports or sub-2px noise.
+ */
+export function computeNextMiniBounds(opts: {
+  configured: MiniBounds;
+  baselineViewport: MiniBounds;
+  currentViewport: MiniBounds;
+}): MiniBounds | null {
+  const { configured, baselineViewport, currentViewport } = opts;
+  if (
+    !Number.isFinite(currentViewport.width) ||
+    !Number.isFinite(currentViewport.height) ||
+    currentViewport.width < 180 ||
+    currentViewport.height < 100
+  ) {
+    return null;
+  }
+  const dw = Math.round(currentViewport.width - baselineViewport.width);
+  const dh = Math.round(currentViewport.height - baselineViewport.height);
+  if (Math.abs(dw) < 2 && Math.abs(dh) < 2) return null;
+  return {
+    width: Math.min(900, Math.max(260, Math.round(configured.width + dw))),
+    height: Math.min(900, Math.max(160, Math.round(configured.height + dh))),
+  };
+}
 
 export function isLoopbackHostname(hostname: string): boolean {
   if (typeof hostname !== "string") return false;
@@ -175,12 +210,22 @@ export function createMiniBridge(
             : data.alwaysOnTop === true
               ? "always"
               : "off";
+        const rawBounds = data.bounds as Partial<MiniBounds> | undefined;
+        const parsedBounds =
+          rawBounds &&
+          typeof rawBounds.width === "number" &&
+          Number.isFinite(rawBounds.width) &&
+          typeof rawBounds.height === "number" &&
+          Number.isFinite(rawBounds.height)
+            ? { width: Math.round(rawBounds.width), height: Math.round(rawBounds.height) }
+            : null;
         return {
           onTopMode: mode,
           alwaysOnTop: mode !== "off",
           alwaysOnTopSupported: data.alwaysOnTopSupported === true,
           hideBorder: data.hideBorder === true,
           hideBorderSupported: data.hideBorderSupported === true,
+          bounds: parsedBounds,
           requestedConversationId:
             typeof data.requestedConversationId === "string" ? data.requestedConversationId : null,
           requestSeq: typeof data.requestSeq === "number" ? data.requestSeq : 0,
@@ -251,6 +296,32 @@ export function createMiniBridge(
         return {
           ok: data.ok === true,
           ...(typeof data.hideBorder === "boolean" ? { hideBorder: data.hideBorder } : {}),
+        };
+      } catch {
+        return { ok: false };
+      }
+    },
+
+    async saveWindowBounds(bounds: MiniBounds): Promise<{ ok: boolean; bounds?: MiniBounds }> {
+      try {
+        const response = await requestEndpoint("/api/mini/window", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "bounds",
+            width: Math.round(bounds.width),
+            height: Math.round(bounds.height),
+          }),
+        });
+        if (!response.ok) return { ok: false };
+        const data = (await response.json()) as { ok?: boolean; width?: number; height?: number };
+        const saved =
+          typeof data.width === "number" && typeof data.height === "number"
+            ? { width: data.width, height: data.height }
+            : undefined;
+        return {
+          ok: data.ok === true,
+          ...(saved ? { bounds: saved } : {}),
         };
       } catch {
         return { ok: false };

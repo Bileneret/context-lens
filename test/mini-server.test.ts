@@ -275,7 +275,12 @@ describe("mini loopback HTTP server", () => {
 
   it("handles /api/mini/pin modes (smart/always/off) and /api/mini/window actions", async () => {
     const modeCalls: string[] = [];
-    const windowActions: Array<{ action: string; hideBorder?: boolean }> = [];
+    const windowActions: Array<{
+      action: string;
+      hideBorder?: boolean;
+      width?: number;
+      height?: number;
+    }> = [];
     const server = await createMiniServer({
       loadHtml: () => "<html></html>",
       dispatchTool: async () => ({ structuredContent: {} }),
@@ -283,12 +288,16 @@ describe("mini loopback HTTP server", () => {
       initialOnTopMode: "smart",
       hideBorderSupported: true,
       initialHideBorder: true,
+      initialBounds: { width: 360, height: 420 },
       setOnTopMode: async (mode) => {
         modeCalls.push(mode);
         return { ok: true, supported: true, mode };
       },
       onWindowAction: async (req) => {
         windowActions.push(req);
+        if (req.action === "bounds") {
+          return { ok: true, width: req.width, height: req.height };
+        }
         return { ok: true, hideBorder: req.hideBorder ?? true };
       },
     });
@@ -328,6 +337,22 @@ describe("mini loopback HTTP server", () => {
     assert.equal(borderRes.status, 200);
     assert.equal((JSON.parse(borderRes.body) as { hideBorder: boolean }).hideBorder, false);
 
+    const boundsRes = await rawRequest({
+      port: server.port,
+      method: "POST",
+      path: "/api/mini/window",
+      headers: { "Content-Type": "application/json", "X-Context-Tally-Token": server.token },
+      body: JSON.stringify({ action: "bounds", width: 440, height: 510 }),
+    });
+    assert.equal(boundsRes.status, 200);
+    assert.deepEqual(
+      {
+        width: (JSON.parse(boundsRes.body) as { width: number }).width,
+        height: (JSON.parse(boundsRes.body) as { height: number }).height,
+      },
+      { width: 440, height: 510 },
+    );
+
     const badAction = await rawRequest({
       port: server.port,
       method: "POST",
@@ -341,6 +366,7 @@ describe("mini loopback HTTP server", () => {
     assert.deepEqual(windowActions, [
       { action: "drag" },
       { action: "border", hideBorder: false },
+      { action: "bounds", width: 440, height: 510 },
     ]);
   });
 

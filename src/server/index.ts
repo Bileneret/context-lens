@@ -61,12 +61,20 @@ import {
   resolveGeminiPaths,
   type GeminiPaths,
 } from "./paths.ts";
-import { loadSettings, saveSettings } from "./storage.ts";
+import {
+  loadMiniWindowBounds,
+  loadSettings,
+  saveMiniWindowBounds,
+  saveSettings,
+} from "./storage.ts";
 import { isSchemaChanged } from "./schema.ts";
 import { createMiniServer, type MiniServer, type MiniToolResponse } from "./mini-server.ts";
 import {
+  clampMiniDimensions,
   createMacMiniController,
   createWin32MiniController,
+  DEFAULT_MINI_HEIGHT,
+  DEFAULT_MINI_WIDTH,
   openMiniWindow,
   setMiniWindowAlwaysOnTop,
   type MacMiniController,
@@ -541,6 +549,13 @@ let miniWindowOwned = false;
 let miniWin32Controller: Win32MiniController | null = null;
 let miniMacController: MacMiniController | null = null;
 let miniHideBorderPref = true;
+let miniWindowBounds = { width: DEFAULT_MINI_WIDTH, height: DEFAULT_MINI_HEIGHT };
+
+function currentMiniBounds(): { width: number; height: number } {
+  const persisted = loadMiniWindowBounds(dataDir);
+  if (persisted !== null) miniWindowBounds = persisted;
+  return miniWindowBounds;
+}
 
 function ensureWin32Controller(): Win32MiniController {
   if (miniWin32Controller === null) {
@@ -575,6 +590,7 @@ function ensureMiniServer(): Promise<MiniServer> {
     const macController = process.platform === "darwin" ? ensureMacController() : null;
     const macSupported = Boolean(macController?.supported);
     const onTopSupported = winSupported || macSupported;
+    const initialBounds = currentMiniBounds();
     miniServerPromise = createMiniServer({
       loadHtml: loadAppHtml,
       dispatchTool: dispatchSharedTool,
@@ -582,6 +598,7 @@ function ensureMiniServer(): Promise<MiniServer> {
       initialOnTopMode: onTopSupported ? "smart" : "off",
       hideBorderSupported: winSupported,
       initialHideBorder: winSupported ? miniHideBorderPref : false,
+      initialBounds,
       setOnTopMode: async (mode) => {
         if (macSupported && macController) {
           const ok = macController.setOnTopMode(mode);
@@ -601,6 +618,12 @@ function ensureMiniServer(): Promise<MiniServer> {
         };
       },
       onWindowAction: async (req) => {
+        if (req.action === "bounds") {
+          const clamped = clampMiniDimensions(req.width, req.height);
+          miniWindowBounds = clamped;
+          saveMiniWindowBounds(dataDir, clamped);
+          return { ok: true, width: clamped.width, height: clamped.height };
+        }
         if (macSupported && macController) {
           if (req.action === "drag") return { ok: macController.startDrag() };
           if (req.action === "close") {
@@ -1273,12 +1296,15 @@ registerAppTool(
       conversationId: conversationId ?? null,
       theme,
     });
+    const bounds = currentMiniBounds();
     const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
     const result =
       macCtrl?.supported
-        ? macCtrl.openOrFocus(url, { theme })
+        ? macCtrl.openOrFocus(url, { width: bounds.width, height: bounds.height, theme })
         : await openMiniWindow(url, {
             dataDir,
+            width: bounds.width,
+            height: bounds.height,
             alwaysOnTop: alwaysOnTop ?? true,
             focusExisting: miniWindowOwned,
             closeStale: !miniWindowOwned,
@@ -1294,6 +1320,7 @@ registerAppTool(
         miniServer.setOnTopModeState("off");
       }
       miniServer.setHideBorderState(process.platform === "win32" ? miniHideBorderPref : false);
+      miniServer.setBoundsState(bounds);
     }
     logEvent("mini_window", {
       mode: result.mode,
@@ -1341,12 +1368,15 @@ if (miniCli.enabled) {
   if (miniCli.noOpen) {
     logEvent("mini_window", { mode: "cli", code: "listening" });
   } else {
+    const bounds = currentMiniBounds();
     const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
     const result =
       macCtrl?.supported
-        ? macCtrl.openOrFocus(url, { theme: miniCli.theme })
+        ? macCtrl.openOrFocus(url, { width: bounds.width, height: bounds.height, theme: miniCli.theme })
         : await openMiniWindow(url, {
             dataDir,
+            width: bounds.width,
+            height: bounds.height,
             alwaysOnTop: true,
             focusExisting: false,
             closeStale: true,
@@ -1362,6 +1392,7 @@ if (miniCli.enabled) {
         miniServer.setOnTopModeState("off");
       }
       miniServer.setHideBorderState(process.platform === "win32" ? miniHideBorderPref : false);
+      miniServer.setBoundsState(bounds);
     }
     logEvent("mini_window", {
       mode: result.mode,

@@ -87,13 +87,15 @@ export type MiniOnTopModeHandler = (mode: MiniOnTopMode) => Promise<{
 }>;
 
 export type MiniWindowActionRequest = {
-  action: "drag" | "close" | "border";
+  action: "drag" | "close" | "border" | "bounds";
   hideBorder?: boolean;
+  width?: number;
+  height?: number;
 };
 
 export type MiniWindowActionHandler = (
   req: MiniWindowActionRequest,
-) => Promise<{ ok: boolean; hideBorder?: boolean; error?: string }>;
+) => Promise<{ ok: boolean; hideBorder?: boolean; width?: number; height?: number; error?: string }>;
 
 export type MiniServer = {
   readonly port: number;
@@ -103,6 +105,7 @@ export type MiniServer = {
   setAlwaysOnTopState(pinned: boolean): void;
   setOnTopModeState(mode: MiniOnTopMode): void;
   setHideBorderState(hideBorder: boolean): void;
+  setBoundsState(bounds: { width: number; height: number }): void;
   setRequestedConversation(conversationId: string | null): void;
   close(): Promise<void>;
 };
@@ -227,6 +230,7 @@ export async function createMiniServer(opts: {
   initialOnTopMode?: MiniOnTopMode;
   hideBorderSupported?: boolean;
   initialHideBorder?: boolean;
+  initialBounds?: { width: number; height: number };
 }): Promise<MiniServer> {
   const token = randomBytes(32).toString("hex");
   const alwaysOnTopSupported =
@@ -236,6 +240,12 @@ export async function createMiniServer(opts: {
     : opts.initialOnTopMode ?? (opts.initialAlwaysOnTop ? "always" : "off");
   const hideBorderSupported = opts.hideBorderSupported ?? false;
   let hideBorder = Boolean(hideBorderSupported && (opts.initialHideBorder ?? false));
+  let bounds: { width: number; height: number } | null =
+    opts.initialBounds &&
+    Number.isFinite(opts.initialBounds.width) &&
+    Number.isFinite(opts.initialBounds.height)
+      ? { width: Math.round(opts.initialBounds.width), height: Math.round(opts.initialBounds.height) }
+      : null;
   let requestedConversationId: string | null = null;
   let requestSeq = 0;
 
@@ -301,6 +311,7 @@ export async function createMiniServer(opts: {
           alwaysOnTopSupported,
           hideBorder,
           hideBorderSupported,
+          ...(bounds ? { bounds } : {}),
           requestedConversationId,
           requestSeq,
         });
@@ -374,12 +385,22 @@ export async function createMiniServer(opts: {
           return;
         }
         const action = body.value.action;
-        if (action !== "drag" && action !== "close" && action !== "border") {
+        if (action !== "drag" && action !== "close" && action !== "border" && action !== "bounds") {
           sendJson(res, 400, { error: "invalid_window_action" });
           return;
         }
         if (action === "border" && typeof body.value.hideBorder !== "boolean") {
           sendJson(res, 400, { error: "invalid_border_flag" });
+          return;
+        }
+        if (
+          action === "bounds" &&
+          (typeof body.value.width !== "number" ||
+            !Number.isFinite(body.value.width) ||
+            typeof body.value.height !== "number" ||
+            !Number.isFinite(body.value.height))
+        ) {
+          sendJson(res, 400, { error: "invalid_bounds" });
           return;
         }
         if (!opts.onWindowAction) {
@@ -389,14 +410,30 @@ export async function createMiniServer(opts: {
         const actionReq: MiniWindowActionRequest =
           action === "border"
             ? { action, hideBorder: body.value.hideBorder as boolean }
-            : { action };
+            : action === "bounds"
+              ? {
+                  action,
+                  width: body.value.width as number,
+                  height: body.value.height as number,
+                }
+              : { action };
         const actionRes = await opts.onWindowAction(actionReq);
         if (actionRes.ok && typeof actionRes.hideBorder === "boolean") {
           hideBorder = hideBorderSupported && actionRes.hideBorder;
         }
+        if (
+          actionRes.ok &&
+          typeof actionRes.width === "number" &&
+          Number.isFinite(actionRes.width) &&
+          typeof actionRes.height === "number" &&
+          Number.isFinite(actionRes.height)
+        ) {
+          bounds = { width: Math.round(actionRes.width), height: Math.round(actionRes.height) };
+        }
         sendJson(res, 200, {
           ok: actionRes.ok,
           hideBorder,
+          ...(bounds ? { width: bounds.width, height: bounds.height } : {}),
           ...(actionRes.error ? { error: actionRes.error } : {}),
         });
         return;
@@ -490,6 +527,11 @@ export async function createMiniServer(opts: {
     },
     setHideBorderState(nextHideBorder: boolean): void {
       hideBorder = Boolean(hideBorderSupported && nextHideBorder);
+    },
+    setBoundsState(nextBounds: { width: number; height: number }): void {
+      if (Number.isFinite(nextBounds.width) && Number.isFinite(nextBounds.height)) {
+        bounds = { width: Math.round(nextBounds.width), height: Math.round(nextBounds.height) };
+      }
     },
     setRequestedConversation(conversationId: string | null): void {
       requestedConversationId =

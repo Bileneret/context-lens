@@ -26,7 +26,11 @@ import {
   setMiniWindowAlwaysOnTop,
   WIN32_MINI_CONTROLLER_PS,
 } from "../src/server/mini-window.ts";
-import { prepareMiniProfileDir } from "../src/server/storage.ts";
+import {
+  loadMiniWindowBounds,
+  prepareMiniProfileDir,
+  saveMiniWindowBounds,
+} from "../src/server/storage.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -132,6 +136,21 @@ describe("prepareMiniProfileDir", () => {
     const res = prepareMiniProfileDir(dataDir, "edge");
     assert.equal(res.ok, false);
     assert.equal(existsSync(path.join(outside, "edge")), false);
+  });
+
+  it("persists and clamps mini-window bounds inside dataDir across reopens", () => {
+    const dataDir = makeTempDir();
+    assert.equal(loadMiniWindowBounds(dataDir), null);
+    assert.equal(loadMiniWindowBounds(null), null);
+
+    assert.equal(saveMiniWindowBounds(dataDir, { width: 480, height: 520 }), true);
+    assert.deepEqual(loadMiniWindowBounds(dataDir), { width: 480, height: 520 });
+
+    assert.equal(saveMiniWindowBounds(dataDir, { width: 100, height: 2500 }), true);
+    assert.deepEqual(loadMiniWindowBounds(dataDir), { width: 260, height: 900 });
+
+    writeFileSync(path.join(dataDir, "mini-window.json"), "{broken", "utf8");
+    assert.equal(loadMiniWindowBounds(dataDir), null);
   });
 });
 

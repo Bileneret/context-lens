@@ -54,9 +54,11 @@ import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
 import { createMiniView, type MiniView } from "./components/MiniView.ts";
 import { el, setHidden, setText } from "./components/dom.ts";
 import {
+  computeNextMiniBounds,
   createMiniBridge,
   parseMiniLaunchParams,
   scrubTokenFromUrl,
+  type MiniBounds,
   type MiniBridge,
   type MiniOnTopMode,
 } from "./mini-bridge.ts";
@@ -2210,6 +2212,7 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
   tallyShell.append(miniView.element);
 
   const initialState = await bridge.getMiniState();
+  let configuredBounds: MiniBounds = initialState?.bounds ?? { width: 360, height: 420 };
   if (initialState !== null) {
     miniAlwaysOnTopSupported = initialState.alwaysOnTopSupported;
     miniOnTopMode = initialState.onTopMode;
@@ -2218,6 +2221,47 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
     lastMiniRequestSeq = initialState.requestSeq;
   }
   syncMiniView();
+
+  // Persist user-chosen mini-window dimensions across reopens on all OSes.
+  // Absorb initial OS placement/DPI adjustments during the first 1.2s before
+  // tracking viewport resize deltas so reopened windows never drift in size.
+  const boundsStartupDeadline = Date.now() + 1_200;
+  let baselineViewport: MiniBounds = {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+  let boundsSaveTimer: number | null = null;
+  window.addEventListener("resize", () => {
+    const currentViewport: MiniBounds = {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    };
+    if (Date.now() < boundsStartupDeadline) {
+      if (currentViewport.width >= 180 && currentViewport.height >= 100) {
+        baselineViewport = currentViewport;
+      }
+      return;
+    }
+    if (boundsSaveTimer !== null) window.clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = window.setTimeout(() => {
+      boundsSaveTimer = null;
+      const latestViewport: MiniBounds = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      };
+      const nextBounds = computeNextMiniBounds({
+        configured: configuredBounds,
+        baselineViewport,
+        currentViewport: latestViewport,
+      });
+      if (nextBounds === null) return;
+      baselineViewport = latestViewport;
+      configuredBounds = nextBounds;
+      void bridge.saveWindowBounds(nextBounds).then((res) => {
+        if (res.ok && res.bounds) configuredBounds = res.bounds;
+      });
+    }, 400);
+  });
 
   await poll({ force: true });
 
