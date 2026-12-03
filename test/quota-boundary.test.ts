@@ -415,13 +415,19 @@ describe("src/server has no quota or network code", () => {
   it("imports neither fetch, http, https nor net", () => {
     const networkImport =
       /\bfrom\s+["'](?:node:)?(?:http|https|net)["']|\brequire\(\s*["'](?:node:)?(?:http|https|net)["']\s*\)|\bimport\(\s*["'](?:node:)?(?:http|https|net)["']\s*\)|\bfetch\s*\(/;
+    const outboundNetworkImport =
+      /\bfrom\s+["'](?:node:)?(?:https|net)["']|\brequire\(\s*["'](?:node:)?(?:https|net)["']\s*\)|\bimport\(\s*["'](?:node:)?(?:https|net)["']\s*\)|\bfetch\s*\(/;
 
     for (const file of serverFiles()) {
+      const relative = path.relative(REPO_ROOT, file).split(path.sep).join("/");
       const text = readFileSync(file, "utf8");
+      // The opt-in loopback-only mini server may import `node:http` to listen on
+      // 127.0.0.1; outbound clients (`https`, `net`, `fetch`) stay forbidden everywhere.
+      const rule = relative === "src/server/mini-server.ts" ? outboundNetworkImport : networkImport;
       assert.doesNotMatch(
         text,
-        networkImport,
-        `${path.relative(REPO_ROOT, file)} uses the network`,
+        rule,
+        `${relative} uses the network`,
       );
     }
   });

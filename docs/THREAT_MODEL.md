@@ -54,8 +54,9 @@ other process that can already read the user profile.
 
 | Control | Implementation | Verified by |
 |---|---|---|
-| No network | no `node:http(s)`, `net`, `dns`, `tls`, `dgram`, `fetch`, `WebSocket` | `test/privacy.test.ts` AST scan |
-| No child processes | no `node:child_process` / `child_process` | AST scan |
+| No outbound network | `node:http` confined strictly to `src/server/mini-server.ts` (`127.0.0.1:0` loopback only, 256-bit session token, strict Host/Origin check); `fetch` confined strictly to `src/ui/mini-bridge.ts` with literal `/api/*` relative paths only; no `https`/`net`/`dns`/`tls`/`dgram`/`WebSocket` anywhere | `test/privacy.test.ts` AST scan + `test/mini-server.test.ts` |
+| Confined child processes | `node:child_process` confined strictly to `src/server/mini-window.ts` (`shell: false`, validated loopback URLs only, Win32 helper targets only Chromium windows titled `Context Tally Mini`) | `test/privacy.test.ts` AST scan + `test/mini-window.test.ts` |
+| Isolated mini profile | `prepareMiniProfileDir` lives in `src/server/storage.ts` under `${PLUGIN_DATA}/mini-profile/<browser>` guarded by `isInsideRootReal` | `test/mini-window.test.ts` |
 | stdout is JSON-RPC only | no `console.*`, no `process.stdout.write` in `src/server`/`bin` | AST scan |
 | stderr is structured | `process.stderr.write` only in `src/server/log.ts`, `v: 1` lines | AST scan + smoke stderr check |
 | Path-safe writes | `isInsideRootReal` (symlink/junction aware) before every write, name must be one segment | `test/privacy.test.ts` traversal/symlink cases |
