@@ -366,6 +366,14 @@ body {
 :root[data-surface="mini"] .tally-header .tally-segmented,
 :root[data-surface="mini"] .tally-header__output,
 :root[data-surface="mini"] .tally-settings,
+:root[data-surface="mini"] .tally-alert__action,
+:root[data-surface="mini"] .tally-handoff,
+:root[data-surface="mini"] .tally-whatif,
+:root[data-surface="mini"] .tally-corpus,
+:root[data-surface="mini"] .tally-trace,
+:root[data-surface="mini"] .tally-hygiene,
+:root[data-surface="mini"] .tally-taxonomy,
+:root[data-surface="mini"] .tally-efficiency,
 :root[data-surface="mini"] .tally-controls__actions > button:not(.tally-button--refresh) {
   display: none;
 }

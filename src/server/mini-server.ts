@@ -23,6 +23,7 @@ export const MINI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
 
 const MAX_BODY_BYTES = 64 * 1024;
 const TOKEN_HEADER = "x-context-tally-token";
+const TOKEN_COOKIE = "ct_mini_token";
 
 const MINI_WORKER_JS = `/* Same-origin heartbeat worker for Context Tally Mini. */
 'use strict';
@@ -92,6 +93,17 @@ function constantTimeTokenMatch(expected: string, actual: string | null | undefi
   const right = Buffer.from(actual, "utf8");
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
+}
+
+function readCookieToken(cookieHeader: string | undefined): string | null {
+  if (typeof cookieHeader !== "string" || cookieHeader.length === 0) return null;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (name === TOKEN_COOKIE) return part.slice(eq + 1).trim();
+  }
+  return null;
 }
 
 function isAllowedHost(hostHeader: string | undefined, port: number): boolean {
@@ -221,13 +233,19 @@ export async function createMiniServer(opts: {
 
       if (method === "GET" && (parsed.pathname === "/" || parsed.pathname === "/index.html")) {
         const queryToken = parsed.searchParams.get("token");
-        if (!constantTimeTokenMatch(token, queryToken)) {
+        const cookieToken = readCookieToken(req.headers.cookie);
+        const queryValid = constantTimeTokenMatch(token, queryToken);
+        const cookieValid = !queryValid && constantTimeTokenMatch(token, cookieToken);
+        if (!queryValid && !cookieValid) {
           sendJson(res, 403, { error: "forbidden_token" });
           return;
         }
         sendText(res, 200, "text/html; charset=utf-8", opts.loadHtml(), {
           "Content-Security-Policy":
             "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          ...(queryValid
+            ? { "Set-Cookie": `${TOKEN_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/` }
+            : {}),
         });
         return;
       }
@@ -372,6 +390,7 @@ export async function createMiniServer(opts: {
     close(): Promise<void> {
       return new Promise((resolve) => {
         server.close(() => resolve());
+        server.closeAllConnections?.();
       });
     },
   };

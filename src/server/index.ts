@@ -530,6 +530,7 @@ async function dispatchSharedTool(
 }
 
 let miniServerPromise: Promise<MiniServer> | null = null;
+let miniWindowOwned = false;
 
 function ensureMiniServer(): Promise<MiniServer> {
   if (miniServerPromise === null) {
@@ -550,6 +551,7 @@ function ensureMiniServer(): Promise<MiniServer> {
 async function closeMiniServer(): Promise<void> {
   const current = miniServerPromise;
   miniServerPromise = null;
+  miniWindowOwned = false;
   if (!current) return;
   try {
     const srv = await current;
@@ -1180,10 +1182,11 @@ registerAppTool(
     const result = await openMiniWindow(url, {
       dataDir,
       alwaysOnTop: alwaysOnTop ?? true,
-      focusExisting: true,
-      closeStale: false,
+      focusExisting: miniWindowOwned,
+      closeStale: !miniWindowOwned,
     });
     if (result.ok) {
+      if (result.launched) miniWindowOwned = true;
       miniServer.setAlwaysOnTopState(result.alwaysOnTop);
     }
     logEvent("mini_window", {
@@ -1235,10 +1238,11 @@ if (miniCli.enabled) {
     const result = await openMiniWindow(url, {
       dataDir,
       alwaysOnTop: true,
-      focusExisting: true,
+      focusExisting: false,
       closeStale: true,
     });
     if (result.ok) {
+      if (result.launched) miniWindowOwned = true;
       miniServer.setAlwaysOnTopState(result.alwaysOnTop);
     }
     logEvent("mini_window", {

@@ -218,7 +218,21 @@ let lastMiniRequestSeq = 0;
 let lastMiniPollAt = 0;
 let miniStateTickCounter = 0;
 
-const miniParams = parseMiniLaunchParams(window.location.search, window.location.hostname);
+const MINI_TOKEN_STORAGE_KEY = "context-tally:mini-token";
+
+function readStoredMiniToken(): string | null {
+  try {
+    return window.sessionStorage?.getItem(MINI_TOKEN_STORAGE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const miniParams = parseMiniLaunchParams(
+  window.location.search,
+  window.location.hostname,
+  readStoredMiniToken(),
+);
 const miniSurface = miniParams.isMini;
 const miniBridge: MiniBridge | null = miniSurface ? createMiniBridge(miniParams) : null;
 
@@ -461,6 +475,7 @@ const efficiencyPanel = createEfficiencyPanel({
 
 const alertStrip = createAlertStrip({
   onAction: (action) => {
+    if (miniSurface) return;
     switch (action) {
       case "handoff":
         openHandoffPanel();
@@ -827,6 +842,9 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
         currentRevision = classified.payload.revision;
         // Nothing changed: skip the DOM entirely and slow the next poll down.
         backoffMs = Math.min(Math.max(POLL_START_MS, backoffMs * 2), POLL_MAX_MS);
+        if (miniSurface) {
+          setText(connectionStatus, t(state.locale, "status.connected"));
+        }
         updateFooter();
       } else if (applyPayload(result.structuredContent)) {
         currentRevision = state.payload?.revision ?? currentRevision;
@@ -834,6 +852,9 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
       }
     }
   } catch {
+    if (miniSurface) {
+      setText(connectionStatus, t(state.locale, "status.disconnected"));
+    }
     if (options.force) {
       controls.showNotice(t(state.locale, "status.waiting"));
     } else {
@@ -1015,6 +1036,7 @@ function matchesActiveConversation(payloadConvId: string | null | undefined): bo
 }
 
 async function inspectCategory(categoryId: CategoryId | null): Promise<void> {
+  if (miniSurface) return;
   openCategoryId = categoryId;
   categoryReqSeq += 1;
   const seq = categoryReqSeq;
@@ -1062,6 +1084,7 @@ async function inspectCategory(categoryId: CategoryId | null): Promise<void> {
 }
 
 async function inspectCache(open: boolean): Promise<void> {
+  if (miniSurface) return;
   cacheDiagOpen = open;
   cacheReqSeq += 1;
   const seq = cacheReqSeq;
@@ -1985,6 +2008,14 @@ document.addEventListener("visibilitychange", () => {
 async function startMiniMode(bridge: MiniBridge): Promise<void> {
   document.documentElement.dataset.surface = "mini";
   document.title = "Context Tally Mini";
+
+  try {
+    if (bridge.params.token) {
+      window.sessionStorage?.setItem(MINI_TOKEN_STORAGE_KEY, bridge.params.token);
+    }
+  } catch {
+    // Ignore restricted storage APIs.
+  }
 
   try {
     window.history.replaceState(null, "", scrubTokenFromUrl(window.location.href));

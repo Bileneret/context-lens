@@ -409,6 +409,17 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "Write-Output ('CONFIGURED:' + $isTop)",
 ].join("\n");
 
+function classifyProcessError(error: unknown, fallback: string): string {
+  const err = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string }) | null;
+  if (err?.killed || err?.signal === "SIGTERM" || err?.code === "ETIMEDOUT") {
+    return `${fallback}_timeout`;
+  }
+  if (typeof err?.code === "string" && /^[A-Za-z0-9_]{1,24}$/.test(err.code)) {
+    return `${fallback}_${err.code.toLowerCase()}`;
+  }
+  return fallback;
+}
+
 function runWin32MiniHelper(opts: {
   action: "focus" | "pin" | "configure" | "close";
   title?: string;
@@ -461,7 +472,11 @@ function runWin32MiniHelper(opts: {
         },
         (error, stdout) => {
           if (error) {
-            resolve({ ok: false, stdout: String(stdout || ""), error: error.message || "win32_helper_failed" });
+            resolve({
+              ok: false,
+              stdout: String(stdout || ""),
+              error: classifyProcessError(error, "win32_helper_failed"),
+            });
             return;
           }
           resolve({ ok: true, stdout: String(stdout || "").trim() });
@@ -471,7 +486,7 @@ function runWin32MiniHelper(opts: {
       resolve({
         ok: false,
         stdout: "",
-        error: error instanceof Error ? error.message : "win32_helper_failed",
+        error: classifyProcessError(error, "win32_helper_failed"),
       });
     }
   });
@@ -628,7 +643,7 @@ export async function openMiniWindow(
 
   const { width: safeW, height: safeH } = clampMiniDimensions(opts.width, opts.height);
 
-  if (alwaysOnTopSupported && opts.focusExisting !== false) {
+  if (alwaysOnTopSupported && opts.focusExisting !== false && opts.closeStale !== true) {
     const existing = await focusExistingMiniWindow({
       title,
       alwaysOnTop: wantPin,
@@ -743,7 +758,7 @@ export async function openMiniWindow(
       browser: spec.browser,
       alwaysOnTopSupported,
       alwaysOnTop: false,
-      error: error instanceof Error ? error.message : "mini_launch_failed",
+      error: classifyProcessError(error, "mini_launch_failed"),
     };
   }
 }

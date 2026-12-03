@@ -268,6 +268,58 @@ describe("mini loopback HTTP server", () => {
     });
     assert.deepEqual(pinCalls, [false]);
   });
+
+  it("supports browser F5 reload via HttpOnly SameSite=Strict cookie and closes keep-alive sockets promptly", async () => {
+    const server = await createMiniServer({
+      loadHtml: () => "<!doctype html><title>Context Tally</title>",
+      dispatchTool: async () => ({ structuredContent: {} }),
+    });
+    activeServers.push(server);
+
+    const first = await rawRequest({
+      port: server.port,
+      path: `/?surface=mini&token=${server.token}`,
+      headers: { Connection: "keep-alive" },
+    });
+    assert.equal(first.status, 200);
+    const setCookie = first.headers["set-cookie"]?.[0] ?? "";
+    assert.ok(setCookie.includes("HttpOnly"), "expected HttpOnly cookie");
+    assert.ok(setCookie.includes("SameSite=Strict"), "expected SameSite=Strict cookie");
+
+    const cookiePair = setCookie.split(";")[0] ?? "";
+    const reloaded = await rawRequest({
+      port: server.port,
+      path: "/?surface=mini",
+      headers: { Cookie: cookiePair, Connection: "keep-alive" },
+    });
+    assert.equal(reloaded.status, 200);
+
+    // Keep an idle keep-alive agent open and ensure server.close() still finishes fast.
+    const agent = new http.Agent({ keepAlive: true });
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: server.port,
+          path: "/mini-worker.js",
+          agent,
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve());
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+    const started = Date.now();
+    await server.close();
+    const elapsed = Date.now() - started;
+    agent.destroy();
+    activeServers.pop();
+    assert.ok(elapsed < 1_000, `server.close() stalled for ${elapsed}ms with keep-alive socket`);
+  });
 });
 
 class MiniMcpTestClient {

@@ -335,4 +335,70 @@ describe("mini-window launcher and Win32 controller", () => {
     });
     assert.deepEqual(unpinned, { ok: true, supported: true, alwaysOnTop: false });
   });
+
+  it("closes stale windows instead of focusing when closeStale is true", async () => {
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const actions: string[] = [];
+    let spawned = 0;
+
+    const res = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: true,
+      closeStale: true,
+      spawnFn: () => {
+        spawned += 1;
+        return { on() {}, unref() {} } as never;
+      },
+      execFileFn: (_f, _a, opts, cb) => {
+        const action = ((opts as { env?: Record<string, string> }).env ?? {})
+          .CONTEXT_TALLY_MINI_WIN_ACTION ?? "";
+        actions.push(action);
+        if (action === "close") cb(null, "CLOSED:1\n", "");
+        else if (action === "configure") cb(null, "CONFIGURED:1\n", "");
+        else cb(null, "FOCUSED:1\n", "");
+        return {} as never;
+      },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.launched, true);
+    assert.equal(res.focusedExisting, false);
+    assert.equal(spawned, 1);
+    assert.equal(actions.includes("focus"), false);
+    assert.equal(actions[0], "close");
+  });
+
+  it("never leaks raw OS paths or PowerShell scripts in error codes", async () => {
+    const edgePath = "C:\\Users\\secretuser\\AppData\\Local\\Microsoft\\Edge\\msedge.exe";
+    const spawnFail = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { LOCALAPPDATA: "C:\\Users\\secretuser\\AppData\\Local" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: false,
+      spawnFn: () => {
+        const err = new Error(`spawn ${edgePath} ENOENT`) as NodeJS.ErrnoException;
+        err.code = "ENOENT";
+        throw err;
+      },
+    });
+    assert.equal(spawnFail.ok, false);
+    assert.equal(spawnFail.error?.includes("secretuser"), false);
+    assert.match(spawnFail.error ?? "", /^[a-z0-9_]+$/);
+
+    const pinFail = await setMiniWindowAlwaysOnTop(true, {
+      platform: "win32",
+      execFileFn: (_f, _a, _o, cb) => {
+        const err = new Error(
+          "Command failed: powershell.exe -Command Add-Type secret-script",
+        ) as NodeJS.ErrnoException;
+        cb(err, "", "");
+        return {} as never;
+      },
+    });
+    assert.equal(pinFail.ok, false);
+    assert.equal(pinFail.error?.includes("powershell"), false);
+    assert.match(pinFail.error ?? "", /^[a-z0-9_]+$/);
+  });
 });

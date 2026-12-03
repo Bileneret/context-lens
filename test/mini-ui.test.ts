@@ -42,6 +42,17 @@ describe("mini-bridge URL parsing and token scrubbing", () => {
     );
     assert.equal(parseMiniLaunchParams("?surface=inline&token=abc123", "127.0.0.1").isMini, false);
     assert.equal(parseMiniLaunchParams("?surface=mini", "127.0.0.1").isMini, false);
+
+    // After token scrub + F5 reload, fallback storedToken keeps mini mode active.
+    assert.deepEqual(
+      parseMiniLaunchParams("?surface=mini&theme=dark", "127.0.0.1", "stored-tok"),
+      {
+        isMini: true,
+        token: "stored-tok",
+        theme: "dark",
+        conversationId: null,
+      },
+    );
   });
 
   it("scrubs token from URL while preserving surface and theme", () => {
@@ -148,6 +159,24 @@ describe("mini surface UI adaptation", () => {
     assert.ok(
       css.includes(':root:not([data-surface="mini"])'),
       "short-height media query must not hide controls in mini surface",
+    );
+    assert.ok(
+      css.includes(':root[data-surface="mini"] .tally-alert__action'),
+      "styles.css must hide alert action buttons in mini surface",
+    );
+    assert.ok(
+      css.includes(':root[data-surface="mini"] .tally-handoff'),
+      "styles.css must hide handoff panel in mini surface",
+    );
+
+    const mainTs = readFileSync(path.join(projectRoot, "src", "ui", "main.ts"), "utf8");
+    assert.ok(
+      mainTs.includes("if (miniSurface) return;"),
+      "main.ts must guard interactive drawers/actions in mini mode",
+    );
+    assert.ok(
+      mainTs.includes('setText(connectionStatus, t(state.locale, "status.disconnected"))'),
+      "main.ts must reflect disconnected status on mini poll failures",
     );
   });
 });

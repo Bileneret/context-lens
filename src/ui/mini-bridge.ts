@@ -43,7 +43,11 @@ export function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
 }
 
-export function parseMiniLaunchParams(search: string, hostname: string): MiniLaunchParams {
+export function parseMiniLaunchParams(
+  search: string,
+  hostname: string,
+  storedToken?: string | null,
+): MiniLaunchParams {
   const empty: MiniLaunchParams = {
     isMini: false,
     token: null,
@@ -55,7 +59,9 @@ export function parseMiniLaunchParams(search: string, hostname: string): MiniLau
   const query = new URLSearchParams(search);
   if (query.get("surface") !== "mini") return empty;
 
-  const rawToken = query.get("token")?.trim() ?? "";
+  const queryToken = query.get("token")?.trim() ?? "";
+  const fallbackToken = typeof storedToken === "string" ? storedToken.trim() : "";
+  const rawToken = queryToken.length > 0 ? queryToken : fallbackToken;
   if (rawToken.length === 0) return empty;
 
   const rawTheme = query.get("theme");
