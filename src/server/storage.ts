@@ -928,3 +928,139 @@ export function writeHandoffBundle(
   rotateHandoffBundles(directory, path.basename(target));
   return target;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Isolated mini-window Chromium profile                                      */
+/* -------------------------------------------------------------------------- */
+
+/** Subdirectory of `${PLUGIN_DATA}` that holds isolated mini-window profiles. */
+export const MINI_PROFILE_DIR_NAME = "mini-profile";
+
+const MINI_BROWSER_PATTERN = /^[a-z0-9_-]{1,32}$/i;
+
+export type MiniProfileResult =
+  | { ok: true; profileDir: string; wrotePrefs: boolean }
+  | { ok: false; code: string };
+
+/**
+ * Prepares an isolated Chromium user-data directory under `${PLUGIN_DATA}/mini-profile/<browser>`
+ * with background-throttling and sleeping-tab features disabled.
+ *
+ * Every path is verified with {@link isInsideRootReal} so symlinks/junctions
+ * cannot escape `${PLUGIN_DATA}`. Malformed existing `Preferences` files are
+ * left untouched so concurrent browser flushes are never clobbered.
+ */
+export function prepareMiniProfileDir(
+  dataDir: string | null | undefined,
+  browser: string,
+): MiniProfileResult {
+  if (typeof dataDir !== "string" || dataDir.trim().length === 0) {
+    return { ok: false, code: "no_data_dir" };
+  }
+  const trimmedBrowser = typeof browser === "string" ? browser.trim() : "";
+  if (!MINI_BROWSER_PATTERN.test(trimmedBrowser)) {
+    return { ok: false, code: "invalid_browser" };
+  }
+  const safeBrowser = trimmedBrowser.toLowerCase();
+  const miniRoot = path.join(dataDir, MINI_PROFILE_DIR_NAME);
+  const profileDir = path.join(miniRoot, safeBrowser);
+  const defaultDir = path.join(profileDir, "Default");
+  const firstRunFile = path.join(profileDir, "First Run");
+  const prefsFile = path.join(defaultDir, "Preferences");
+
+  if (
+    !isInsideRootReal(miniRoot, dataDir) ||
+    !isInsideRootReal(profileDir, dataDir) ||
+    !isInsideRootReal(defaultDir, dataDir)
+  ) {
+    return { ok: false, code: "path_rejected" };
+  }
+
+  try {
+    mkdirSync(defaultDir, { recursive: true });
+  } catch {
+    return { ok: false, code: "mkdir_failed" };
+  }
+
+  if (
+    !isInsideRootReal(miniRoot, dataDir) ||
+    !isInsideRootReal(profileDir, dataDir) ||
+    !isInsideRootReal(defaultDir, dataDir) ||
+    !isInsideRootReal(firstRunFile, dataDir) ||
+    !isInsideRootReal(prefsFile, dataDir)
+  ) {
+    return { ok: false, code: "path_rejected" };
+  }
+
+  try {
+    try {
+      writeFileSync(firstRunFile, "", { flag: "wx" });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "EEXIST") throw error;
+    }
+
+    let existing: Record<string, unknown> = {};
+    let hadFile = false;
+    try {
+      const raw = readFileSync(prefsFile, "utf8");
+      hadFile = true;
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPlainObject(parsed)) {
+        return { ok: true, profileDir, wrotePrefs: false };
+      }
+      existing = parsed;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "ENOENT") {
+        return { ok: true, profileDir, wrotePrefs: false };
+      }
+    }
+
+    const curBg = isPlainObject(existing.background_mode) ? existing.background_mode : {};
+    const curSleep = isPlainObject(existing.sleeping_tabs) ? existing.sleeping_tabs : {};
+    const curEff = isPlainObject(existing.efficiency_mode) ? existing.efficiency_mode : {};
+    const curBrowser = isPlainObject(existing.browser) ? existing.browser : {};
+    const curProfile = isPlainObject(existing.profile) ? existing.profile : {};
+
+    const needsWrite =
+      !hadFile ||
+      curBg.enabled !== false ||
+      curSleep.enabled !== false ||
+      curEff.enabled !== 0 ||
+      curBrowser.has_seen_welcome_page !== true ||
+      curProfile.exit_type !== "Normal" ||
+      curProfile.exited_cleanly !== true;
+
+    if (needsWrite) {
+      const merged = {
+        ...existing,
+        background_mode: { ...curBg, enabled: false },
+        sleeping_tabs: { ...curSleep, enabled: false },
+        efficiency_mode: { ...curEff, enabled: 0 },
+        browser: { ...curBrowser, has_seen_welcome_page: true },
+        profile: { ...curProfile, exit_type: "Normal", exited_cleanly: true },
+      };
+      bundleTempCounter += 1;
+      const tmpFile = path.join(
+        defaultDir,
+        `.Preferences.${process.pid}.${Date.now()}.${bundleTempCounter}.${randomBytes(2).toString("hex")}.tmp`,
+      );
+      writeFileSync(tmpFile, JSON.stringify(merged), "utf8");
+      try {
+        renameSync(tmpFile, prefsFile);
+      } catch (renameErr) {
+        try {
+          unlinkSync(tmpFile);
+        } catch {
+          // Best-effort cleanup.
+        }
+        throw renameErr;
+      }
+    }
+
+    return { ok: true, profileDir, wrotePrefs: needsWrite };
+  } catch {
+    return { ok: false, code: "profile_write_failed" };
+  }
+}
