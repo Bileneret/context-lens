@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { t, type MessageKey } from "../src/ui/i18n.ts";
 import {
   createMiniBridge,
   isLoopbackHostname,
@@ -7,6 +11,8 @@ import {
   parseMiniLaunchParams,
   scrubTokenFromUrl,
 } from "../src/ui/mini-bridge.ts";
+
+const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 
 describe("mini-bridge URL parsing and token scrubbing", () => {
   it("detects loopback hostnames and valid mini launch parameters", () => {
@@ -112,6 +118,36 @@ describe("mini-bridge transport and timeout handling", () => {
     await assert.rejects(
       () => bridge.callServerTool({ name: "refresh_context_usage", arguments: {} }),
       /aborted/,
+    );
+  });
+});
+
+describe("mini surface UI adaptation", () => {
+  it("provides EN and RU localized strings for mini window controls", () => {
+    const keys = [
+      "controls.miniWindow",
+      "controls.miniOpening",
+      "controls.miniFailed",
+      "mini.pinOnTop",
+      "mini.unpinOnTop",
+      "mini.pinFailed",
+    ] as unknown as MessageKey[];
+    for (const key of keys) {
+      assert.ok(t("en", key).length > 0, `missing EN string for ${key}`);
+      assert.ok(t("ru", key).length > 0, `missing RU string for ${key}`);
+      assert.notEqual(t("en", key), t("ru", key), `expected distinct RU translation for ${key}`);
+    }
+  });
+
+  it("includes mini pin button in index.html and mini surface rules in styles.css", () => {
+    const html = readFileSync(path.join(projectRoot, "src", "ui", "index.html"), "utf8");
+    assert.ok(html.includes('id="mini-pin-btn"'), "index.html must include #mini-pin-btn");
+
+    const css = readFileSync(path.join(projectRoot, "src", "ui", "styles.css"), "utf8");
+    assert.ok(css.includes(':root[data-surface="mini"]'), "styles.css must style data-surface=mini");
+    assert.ok(
+      css.includes(':root:not([data-surface="mini"])'),
+      "short-height media query must not hide controls in mini surface",
     );
   });
 });

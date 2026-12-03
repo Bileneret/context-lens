@@ -298,29 +298,123 @@ body {
   background: transparent;
 }
 
+/* Floating mini window: compact live Context Tally view for the active chat. */
+.tally-mini-pin {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+:root[data-surface="mini"] html,
+:root[data-surface="mini"] body {
+  font-size: 12.5px;
+}
+
+:root[data-surface="mini"] .tally {
+  max-width: none;
+  margin: 0;
+  padding: 8px;
+  gap: 6px;
+}
+
+:root[data-surface="mini"] .tally__layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+:root[data-surface="mini"] .tally__column {
+  gap: 6px;
+}
+
+:root[data-surface="mini"] .tally__masthead {
+  gap: 7px;
+}
+
+:root[data-surface="mini"] .tally__mark {
+  width: 18px;
+  height: 18px;
+}
+
+:root[data-surface="mini"] .tally__heading {
+  font-size: 13px;
+}
+
+:root[data-surface="mini"] .tally__status {
+  font-size: 11px;
+}
+
+:root[data-surface="mini"] .tally-card {
+  padding: 7px 9px;
+  gap: 5px;
+}
+
+:root[data-surface="mini"] .tally-header__readout {
+  font-size: 15px;
+}
+
+:root[data-surface="mini"] .tally-bar__track {
+  height: 10px;
+}
+
+:root[data-surface="mini"] .tally-heavy,
+:root[data-surface="mini"] .tally-sparkline,
+:root[data-surface="mini"] .tally-cats-card,
+:root[data-surface="mini"] .tally-drilldown,
+:root[data-surface="mini"] .tally-cache-diag,
+:root[data-surface="mini"] .tally-session-totals,
+:root[data-surface="mini"] .tally__footer,
+:root[data-surface="mini"] .tally-bar__head,
+:root[data-surface="mini"] .tally-header .tally-segmented,
+:root[data-surface="mini"] .tally-header__output,
+:root[data-surface="mini"] .tally-settings,
+:root[data-surface="mini"] .tally-controls__actions > button:not(.tally-button--refresh) {
+  display: none;
+}
+
+:root[data-surface="mini"] .tally-controls {
+  padding: 6px 8px;
+  gap: 5px;
+}
+
+:root[data-surface="mini"] .tally-controls__label {
+  display: none;
+}
+
+:root[data-surface="mini"] .tally-controls__actions {
+  gap: 5px;
+}
+
+:root[data-surface="mini"] .tally-cache__row--interactive {
+  cursor: default;
+}
+
+:root[data-surface="mini"] .tally-cache__row--interactive:hover,
+:root[data-surface="mini"] .tally-cache__row--interactive[aria-expanded="true"] {
+  background: transparent;
+}
+
 /* Short inline-style container: summary card, no clutter. */
 @media (max-height: 380px) {
-  .tally {
+  :root:not([data-surface="mini"]) .tally {
     padding: 8px;
     gap: 8px;
   }
 
-  .tally-heavy,
-  .tally-controls,
-  .tally-sparkline,
-  .tally-drilldown,
-  .tally-cache-diag,
-  .tally-session-totals,
-  .tally__footer {
+  :root:not([data-surface="mini"]) .tally-heavy,
+  :root:not([data-surface="mini"]) .tally-controls,
+  :root:not([data-surface="mini"]) .tally-sparkline,
+  :root:not([data-surface="mini"]) .tally-drilldown,
+  :root:not([data-surface="mini"]) .tally-cache-diag,
+  :root:not([data-surface="mini"]) .tally-session-totals,
+  :root:not([data-surface="mini"]) .tally__footer {
     display: none;
   }
 
-  .tally-card {
+  :root:not([data-surface="mini"]) .tally-card {
     padding: 8px;
     gap: 6px;
   }
 
-  .tally-bar__head {
+  :root:not([data-surface="mini"]) .tally-bar__head {
     display: none;
   }
 }

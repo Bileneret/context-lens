@@ -51,7 +51,13 @@ import { createStackedBar, type BarView } from "./components/StackedBar.ts";
 import { createTaxonomyPanel } from "./components/TaxonomyPanel.ts";
 import { createTracePanel, type TracePanelTab } from "./components/TracePanel.ts";
 import { createWhatIfPanel } from "./components/WhatIfPanel.ts";
-import { el, setHidden, setText } from "./components/dom.ts";
+import { el, setHidden, setPressed, setText } from "./components/dom.ts";
+import {
+  createMiniBridge,
+  parseMiniLaunchParams,
+  scrubTokenFromUrl,
+  type MiniBridge,
+} from "./mini-bridge.ts";
 import {
   backgroundConversationId,
   buildAiHandoffPrompt,
@@ -117,6 +123,7 @@ function requireElement(id: string): HTMLElement {
 }
 
 const connectionStatus = requireElement("connection-status");
+const miniPinButton = requireElement("mini-pin-btn") as HTMLButtonElement;
 const banner = requireElement("banner");
 const footer = requireElement("footer");
 const primaryColumn = requireElement("primary-column");
@@ -204,6 +211,40 @@ let inFlight = false;
 let pendingRefresh = false;
 let busy = false;
 let restartRequired = false;
+let miniOpening = false;
+let miniAlwaysOnTop = false;
+let miniAlwaysOnTopSupported = false;
+let lastMiniRequestSeq = 0;
+let lastMiniPollAt = 0;
+let miniStateTickCounter = 0;
+
+const miniParams = parseMiniLaunchParams(window.location.search, window.location.hostname);
+const miniSurface = miniParams.isMini;
+const miniBridge: MiniBridge | null = miniSurface ? createMiniBridge(miniParams) : null;
+
+function syncMiniPinButton(): void {
+  const show = miniSurface && miniAlwaysOnTopSupported;
+  setHidden(miniPinButton, !show);
+  if (!show) return;
+  setText(
+    miniPinButton,
+    t(state.locale, miniAlwaysOnTop ? "mini.unpinOnTop" : "mini.pinOnTop"),
+  );
+  setPressed(miniPinButton, miniAlwaysOnTop);
+}
+
+miniPinButton.addEventListener("click", () => {
+  if (!miniBridge || !miniAlwaysOnTopSupported) return;
+  void (async () => {
+    const res = await miniBridge.setAlwaysOnTop(!miniAlwaysOnTop);
+    if (res.ok) {
+      miniAlwaysOnTop = res.alwaysOnTop;
+      syncMiniPinButton();
+    } else {
+      controls.showNotice(t(state.locale, "mini.pinFailed"));
+    }
+  })();
+});
 
 /**
  * Latched `true` once the frame is known to be the inline chat card.
@@ -236,6 +277,7 @@ function schedulePoll(delayMs: number): void {
   clearPollTimer();
   // Inline cards are frozen snapshots: never schedule background refreshes.
   if (inlineSurface) return;
+  if (miniSurface) return;
   if (!canRefresh || state.paused || document.visibilityState !== "visible") return;
 
   pollTimer = window.setTimeout(() => {
@@ -534,6 +576,9 @@ const controls = createControlsBar({
     if (efficiencyPanel.isOpen()) closeEfficiencyPanel();
     else openEfficiencyPanel();
   },
+  onOpenMiniWindow: () => {
+    void openMiniWindowAction();
+  },
 });
 
 primaryColumn.append(
@@ -573,6 +618,8 @@ function syncControls(): void {
     hygieneOpen: hygienePanel.isOpen(),
     taxonomyOpen: taxonomyPanel.isOpen(),
     efficiencyOpen: efficiencyPanel.isOpen(),
+    miniOpening,
+    isMini: miniSurface,
   });
 }
 
@@ -622,6 +669,7 @@ function render(): void {
     efficiencyPanel.updateLocale(state.locale);
   }
   syncControls();
+  syncMiniPinButton();
   updateFooter();
 }
 
@@ -745,10 +793,11 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
     return;
   }
   if (!canRefresh) return;
-  if (!options.force && (state.paused || document.visibilityState !== "visible")) {
+  if (!options.force && (state.paused || (!miniSurface && document.visibilityState !== "visible"))) {
     return;
   }
 
+  lastMiniPollAt = Date.now();
   inFlight = true;
   setBusy(true);
 
@@ -759,7 +808,7 @@ async function poll(options: { force?: boolean } = {}): Promise<void> {
     // produce a full snapshot.
     if (!options.force && currentRevision !== null) args.lastRevision = currentRevision;
 
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "refresh_context_usage",
       arguments: args,
     });
@@ -816,6 +865,7 @@ function togglePause(): void {
   }
 
   syncControls();
+  syncMiniPinButton();
   updateFooter();
 }
 
@@ -841,7 +891,7 @@ async function saveSettings(patch: TallySettingsPatch): Promise<void> {
     const args: Record<string, unknown> = { ...patch };
     if (selectedConversationId !== null) args.conversationId = selectedConversationId;
 
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "save_view_settings",
       arguments: args,
     });
@@ -979,7 +1029,7 @@ async function inspectCategory(categoryId: CategoryId | null): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         kind: "category",
@@ -1031,11 +1081,11 @@ async function inspectCache(open: boolean): Promise<void> {
     // Drops and the per-step timeline are independent reads of the same
     // window: one round-trip each, in parallel.
     const [dropsResult, dynamicsResult] = await Promise.all([
-      app.callServerTool({
+      invokeServerTool({
         name: "get_context_diagnostics",
         arguments: { kind: "cache", ...baseArgs },
       }),
-      app.callServerTool({
+      invokeServerTool({
         name: "get_context_diagnostics",
         arguments: { kind: "cache_dynamics", ...baseArgs },
       }),
@@ -1132,7 +1182,7 @@ async function requestHandoff(): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "build_handoff_summary",
       arguments: buildHandoffToolArgs({
         mode,
@@ -1314,7 +1364,7 @@ async function inspectWhatIf(): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         kind: "what_if",
@@ -1385,7 +1435,7 @@ async function inspectCorpus(refresh: boolean): Promise<void> {
   corpusPanel.setState({ status: "loading" });
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_corpus_overview",
       arguments: refresh ? { refresh: true } : {},
     });
@@ -1444,7 +1494,7 @@ async function inspectTrace(tab: TracePanelTab): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         // The panel tab is "timeline"; the payload kind is "trace".
@@ -1536,7 +1586,7 @@ async function inspectHygiene(tab: HygieneTab): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         kind: tab,
@@ -1613,7 +1663,7 @@ async function inspectTaxonomy(): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         kind: "taxonomy",
@@ -1668,7 +1718,7 @@ async function inspectEfficiency(): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         kind: "efficiency",
@@ -1703,7 +1753,7 @@ async function copyDiagnosticInfo(): Promise<void> {
   const convId = activeDiagnosticsConversationId();
 
   try {
-    const result = await app.callServerTool({
+    const result = await invokeServerTool({
       name: "get_context_diagnostics",
       arguments: {
         kind: "env",
@@ -1809,6 +1859,39 @@ async function openLocalFile(fileUri: string): Promise<void> {
 
 const app = new App({ name: "context-tally", version: APP_VERSION }, {});
 
+async function invokeServerTool(req: {
+  name: string;
+  arguments?: Record<string, unknown>;
+}): Promise<{ isError?: boolean; structuredContent?: unknown }> {
+  if (miniBridge !== null) {
+    return miniBridge.callServerTool(req);
+  }
+  return app.callServerTool(req);
+}
+
+async function openMiniWindowAction(): Promise<void> {
+  if (miniSurface || inlineSurface || !canRefresh || miniOpening) return;
+  miniOpening = true;
+  syncControls();
+  try {
+    const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    const args: Record<string, unknown> = { theme, alwaysOnTop: true };
+    if (selectedConversationId !== null) args.conversationId = selectedConversationId;
+    const result = await app.callServerTool({
+      name: "open_mini_window",
+      arguments: args,
+    });
+    if (result.isError) {
+      controls.showNotice(t(state.locale, "controls.miniFailed"));
+    }
+  } catch {
+    controls.showNotice(t(state.locale, "controls.miniFailed"));
+  } finally {
+    miniOpening = false;
+    syncControls();
+  }
+}
+
 /**
  * Set as soon as any tool result arrives, so the post-`connect()` bootstrap can
  * never overwrite a snapshot the host already delivered.
@@ -1882,6 +1965,13 @@ app.onhostcontextchanged = (context) => {
 };
 
 document.addEventListener("visibilitychange", () => {
+  if (miniSurface) {
+    if (document.visibilityState === "visible") {
+      backoffMs = POLL_START_MS;
+      void poll();
+    }
+    return;
+  }
   if (document.visibilityState === "visible") {
     // Returning to the tab must not refresh a frozen inline snapshot.
     if (inlineSurface) return;
@@ -1892,7 +1982,76 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+async function startMiniMode(bridge: MiniBridge): Promise<void> {
+  document.documentElement.dataset.surface = "mini";
+  document.title = "Context Tally Mini";
+
+  try {
+    window.history.replaceState(null, "", scrubTokenFromUrl(window.location.href));
+  } catch {
+    // Ignore restricted history APIs.
+  }
+
+  const darkQuery =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)")
+      : null;
+  const initialTheme =
+    bridge.params.theme ?? (darkQuery?.matches ? "dark" : "light");
+  applyDocumentTheme(initialTheme);
+  if (bridge.params.theme === null && darkQuery) {
+    darkQuery.addEventListener?.("change", (ev) => {
+      applyDocumentTheme(ev.matches ? "dark" : "light");
+    });
+  }
+
+  if (bridge.params.conversationId !== null) {
+    selectedConversationId = bridge.params.conversationId;
+  }
+
+  canRefresh = true;
+  canAttach = false;
+  canSendMessage = false;
+  setText(connectionStatus, t(state.locale, "status.connected"));
+
+  const initialState = await bridge.getMiniState();
+  if (initialState !== null) {
+    miniAlwaysOnTopSupported = initialState.alwaysOnTopSupported;
+    miniAlwaysOnTop = initialState.alwaysOnTop;
+    lastMiniRequestSeq = initialState.requestSeq;
+  }
+  syncMiniPinButton();
+
+  await poll({ force: true });
+
+  bridge.startHeartbeat((now) => {
+    if (!inFlight && !state.paused && now - lastMiniPollAt >= backoffMs) {
+      void poll();
+    }
+    miniStateTickCounter += 1;
+    if (miniStateTickCounter % 2 === 0) {
+      void bridge.getMiniState().then((nextState) => {
+        if (!nextState) return;
+        miniAlwaysOnTopSupported = nextState.alwaysOnTopSupported;
+        miniAlwaysOnTop = nextState.alwaysOnTop;
+        syncMiniPinButton();
+        if (nextState.requestSeq > lastMiniRequestSeq) {
+          lastMiniRequestSeq = nextState.requestSeq;
+          selectedConversationId = nextState.requestedConversationId;
+          currentRevision = null;
+          backoffMs = POLL_START_MS;
+          void poll({ force: true });
+        }
+      });
+    }
+  }, 1_000);
+}
+
 async function start(): Promise<void> {
+  if (miniBridge !== null) {
+    await startMiniMode(miniBridge);
+    return;
+  }
   try {
     await app.connect();
     applyHostContext(app.getHostContext());
