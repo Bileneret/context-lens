@@ -56,7 +56,7 @@ other process that can already read the user profile.
 |---|---|---|
 | No outbound network | `node:http` confined strictly to `src/server/mini-server.ts` (`127.0.0.1:0` loopback only, 256-bit session token, strict Host/Origin check); `fetch` confined strictly to `src/ui/mini-bridge.ts` with literal `/api/*` relative paths only; no `https`/`net`/`dns`/`tls`/`dgram`/`WebSocket` anywhere | `test/privacy.test.ts` AST scan + `test/mini-server.test.ts` |
 | Confined child processes | `node:child_process` confined strictly to `src/server/mini-window.ts` (`shell: false`, validated loopback URLs only; Win32 helper targets only Chromium windows matching `Context Tally Mini`; macOS launches built-in `/usr/bin/osascript -l JavaScript` `NSPanel` + `WKWebView`) | `test/privacy.test.ts` AST scan + `test/mini-window.test.ts` |
-| Isolated mini profile & bounds | `prepareMiniProfileDir` (`${PLUGIN_DATA}/mini-profile/<browser>`) and `loadMiniWindowBounds`/`saveMiniWindowBounds` (`${PLUGIN_DATA}/mini-window.json`) live in `src/server/storage.ts`, guarded by `isInsideRootReal` | `test/mini-window.test.ts` |
+| Isolated mini profile & state | `prepareMiniProfileDir` (`${PLUGIN_DATA}/mini-profile/<browser>`) and `loadMiniWindowState`/`saveMiniWindowState` (`${PLUGIN_DATA}/mini-window.json`, schema `v: 2`) live in `src/server/storage.ts`, guarded by `isInsideRootReal` | `test/mini-window.test.ts` |
 | stdout is JSON-RPC only | no `console.*`, no `process.stdout.write` in `src/server`/`bin` | AST scan |
 | stderr is structured | `process.stderr.write` only in `src/server/log.ts`, `v: 1` lines | AST scan + smoke stderr check |
 | Path-safe writes | `isInsideRootReal` (symlink/junction aware) before every write, name must be one segment | `test/privacy.test.ts` traversal/symlink cases |
@@ -101,11 +101,13 @@ Not covered (accepted):
 | Stderr leaks a path through a future helper | closed `LogFields` type + AST scan + smoke stderr assertions |
 | Corrupt `settings.json` loses user settings | per-field salvage and `settings.json.bak` before overwrite |
 | Dependency compromise | `npm audit --audit-level=high` in CI |
+| Loopback token is visible in the Chromium `--app=` argv and the `osascript` environment | The model treats other processes of the same user as trusted; the token is per-process, compared in constant time, and scrubbed from the page URL after load. It is not written to disk. |
+| `/favicon.ico` and `/mini-worker.js` are served without the session token | Both are static responses with no user data; a local page can fingerprint the ephemeral port but cannot read state or call tools. |
 
 ## 9. Review checklist for new code
 
 1. Does it read a new path? Add it to `paths.ts` and classify it.
 2. Does it write? Route it through `storage.ts` and check `isInsideRootReal`.
 3. Does it log? Use `logEvent` with allowlisted fields.
-4. Does it fetch or spawn? It must not; the AST scan will fail.
+4. Does it fetch or spawn? It must not; only the documented mini-window files are allowlisted (`mini-server.ts` → `createServer`, `mini-window.ts` → `spawn`/`execFile`), and the AST scan rejects any other value import.
 5. Does it put text into a payload? Redact first and keep only labels.

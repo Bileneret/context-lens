@@ -15,6 +15,16 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { isInsideRootReal } from "../shared/pathsafe.ts";
 import {
+  MINI_MAX_HEIGHT,
+  MINI_MAX_WIDTH,
+  MINI_MIN_HEIGHT,
+  MINI_MIN_WIDTH,
+  isMiniOnTopMode,
+  sanitizeMiniPrefs,
+  type MiniOnTopMode,
+  type MiniPrefs,
+} from "../shared/mini.ts";
+import {
   DEFAULT_ALERT_SETTINGS,
   DEFAULT_EFFICIENCY_GOALS,
   DEFAULT_TALLY_SETTINGS,
@@ -1081,7 +1091,7 @@ export function prepareMiniProfileDir(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Persisted mini-window bounds (cross-OS, inside ${PLUGIN_DATA})             */
+/* Persisted mini-window state (cross-OS, inside ${PLUGIN_DATA})              */
 /* -------------------------------------------------------------------------- */
 
 export const MINI_WINDOW_BOUNDS_FILE_NAME = "mini-window.json";
@@ -1091,69 +1101,142 @@ export type MiniWindowBounds = {
   height: number;
 };
 
-const MINI_BOUNDS_MIN_W = 260;
-const MINI_BOUNDS_MAX_W = 900;
-const MINI_BOUNDS_MIN_H = 160;
-const MINI_BOUNDS_MAX_H = 900;
+export type MiniWindowState = {
+  bounds: MiniWindowBounds | null;
+  prefs: MiniPrefs | null;
+  onTopMode: MiniOnTopMode | null;
+  hideBorder: boolean | null;
+};
 
 function clampMiniWindowBounds(width: number, height: number): MiniWindowBounds {
   return {
-    width: Math.min(MINI_BOUNDS_MAX_W, Math.max(MINI_BOUNDS_MIN_W, Math.round(width))),
-    height: Math.min(MINI_BOUNDS_MAX_H, Math.max(MINI_BOUNDS_MIN_H, Math.round(height))),
+    width: Math.min(MINI_MAX_WIDTH, Math.max(MINI_MIN_WIDTH, Math.round(width))),
+    height: Math.min(MINI_MAX_HEIGHT, Math.max(MINI_MIN_HEIGHT, Math.round(height))),
   };
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function parseMiniWindowState(parsed: unknown): MiniWindowState | null {
+  if (!isPlainObject(parsed)) return null;
+  const state: MiniWindowState = {
+    bounds: null,
+    prefs: null,
+    onTopMode: null,
+    hideBorder: null,
+  };
+
+  // Legacy `v: 1` stored `{ v, width, height }` at the root.
+  if (isFiniteNumber(parsed.width) && isFiniteNumber(parsed.height)) {
+    state.bounds = clampMiniWindowBounds(parsed.width, parsed.height);
+  } else if (isPlainObject(parsed.bounds)) {
+    const bounds = parsed.bounds;
+    if (isFiniteNumber(bounds.width) && isFiniteNumber(bounds.height)) {
+      state.bounds = clampMiniWindowBounds(bounds.width, bounds.height);
+    }
+  }
+
+  const prefs = sanitizeMiniPrefs(parsed.prefs);
+  if (prefs !== null) state.prefs = prefs;
+  if (isMiniOnTopMode(parsed.onTopMode)) state.onTopMode = parsed.onTopMode;
+  if (typeof parsed.hideBorder === "boolean") state.hideBorder = parsed.hideBorder;
+  return state;
+}
+
 /**
- * Loads the last user-resized mini-window dimensions from `${PLUGIN_DATA}/mini-window.json`.
- * Returns `null` when absent, malformed, or outside `dataDir`.
+ * Loads persisted mini-window bounds, section preferences, on-top mode and
+ * border preference from `${PLUGIN_DATA}/mini-window.json`.
+ * Returns `null` when the file is absent, malformed or outside `dataDir`.
  */
-export function loadMiniWindowBounds(
+export function loadMiniWindowState(
   dataDir: string | null | undefined,
-): MiniWindowBounds | null {
+): MiniWindowState | null {
   if (typeof dataDir !== "string" || dataDir.trim().length === 0) return null;
   const target = path.join(dataDir, MINI_WINDOW_BOUNDS_FILE_NAME);
   if (!isInsideRootReal(target, dataDir)) return null;
   try {
     const raw = readFileSync(target, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!isPlainObject(parsed)) return null;
-    if (
-      typeof parsed.width !== "number" ||
-      !Number.isFinite(parsed.width) ||
-      typeof parsed.height !== "number" ||
-      !Number.isFinite(parsed.height)
-    ) {
-      return null;
-    }
-    return clampMiniWindowBounds(parsed.width, parsed.height);
+    return parseMiniWindowState(JSON.parse(raw));
   } catch {
     return null;
   }
 }
 
 /**
- * Atomically persists the last mini-window dimensions inside `${PLUGIN_DATA}/mini-window.json`.
- * All paths are verified with {@link isInsideRootReal}.
+ * Atomically persists a partial mini-window state merge inside
+ * `${PLUGIN_DATA}/mini-window.json` (schema `v: 2`). All paths are verified
+ * with {@link isInsideRootReal}.
  */
-export function saveMiniWindowBounds(
+export function saveMiniWindowState(
   dataDir: string | null | undefined,
-  bounds: MiniWindowBounds,
-): boolean {
-  if (typeof dataDir !== "string" || dataDir.trim().length === 0) return false;
-  if (!Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) return false;
+  patch: Partial<MiniWindowState>,
+): MiniWindowState | null {
+  if (typeof dataDir !== "string" || dataDir.trim().length === 0) return null;
   const target = path.join(dataDir, MINI_WINDOW_BOUNDS_FILE_NAME);
-  if (!isInsideRootReal(target, dataDir)) return false;
+  if (!isInsideRootReal(target, dataDir)) return null;
+
+  const existing = loadMiniWindowState(dataDir);
+  if (
+    patch.bounds !== undefined &&
+    patch.bounds !== null &&
+    (!isFiniteNumber(patch.bounds.width) || !isFiniteNumber(patch.bounds.height))
+  ) {
+    return null;
+  }
+  if (patch.prefs !== undefined && patch.prefs !== null && sanitizeMiniPrefs(patch.prefs) === null) {
+    return null;
+  }
+  if (patch.onTopMode !== undefined && patch.onTopMode !== null && !isMiniOnTopMode(patch.onTopMode)) {
+    return null;
+  }
+  const next: MiniWindowState = {
+    bounds:
+      patch.bounds !== undefined
+        ? patch.bounds === null
+          ? null
+          : clampMiniWindowBounds(patch.bounds.width, patch.bounds.height)
+        : (existing?.bounds ?? null),
+    prefs:
+      patch.prefs !== undefined
+        ? patch.prefs === null
+          ? null
+          : sanitizeMiniPrefs(patch.prefs)
+        : (existing?.prefs ?? null),
+    onTopMode:
+      patch.onTopMode !== undefined
+        ? patch.onTopMode === null
+          ? null
+          : isMiniOnTopMode(patch.onTopMode)
+            ? patch.onTopMode
+            : null
+        : (existing?.onTopMode ?? null),
+    hideBorder:
+      patch.hideBorder !== undefined
+        ? patch.hideBorder
+        : (existing?.hideBorder ?? null),
+  };
+
+  const record: Record<string, unknown> = { v: 2 };
+  if (next.bounds !== null) {
+    record.width = next.bounds.width;
+    record.height = next.bounds.height;
+  }
+  if (next.prefs !== null) record.prefs = next.prefs;
+  if (next.onTopMode !== null) record.onTopMode = next.onTopMode;
+  if (next.hideBorder !== null) record.hideBorder = next.hideBorder;
+
   try {
     mkdirSync(dataDir, { recursive: true });
-    if (!isInsideRootReal(target, dataDir)) return false;
-    const clamped = clampMiniWindowBounds(bounds.width, bounds.height);
+    if (!isInsideRootReal(target, dataDir)) return null;
     bundleTempCounter += 1;
     const tmpFile = path.join(
       dataDir,
       `.mini-window.${process.pid}.${Date.now()}.${bundleTempCounter}.${randomBytes(2).toString("hex")}.tmp`,
     );
-    if (!isInsideRootReal(tmpFile, dataDir)) return false;
-    writeFileSync(tmpFile, JSON.stringify({ v: 1, ...clamped }), "utf8");
+    if (!isInsideRootReal(tmpFile, dataDir)) return null;
+    writeFileSync(tmpFile, JSON.stringify(record), "utf8");
     try {
       renameSync(tmpFile, target);
     } catch (renameErr) {
@@ -1164,8 +1247,24 @@ export function saveMiniWindowBounds(
       }
       throw renameErr;
     }
-    return true;
+    return next;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Backwards-compatible bounds reader; returns `null` when no bounds exist. */
+export function loadMiniWindowBounds(
+  dataDir: string | null | undefined,
+): MiniWindowBounds | null {
+  return loadMiniWindowState(dataDir)?.bounds ?? null;
+}
+
+/** Backwards-compatible bounds writer preserving the v2 state file. */
+export function saveMiniWindowBounds(
+  dataDir: string | null | undefined,
+  bounds: MiniWindowBounds,
+): boolean {
+  if (!isFiniteNumber(bounds.width) || !isFiniteNumber(bounds.height)) return false;
+  return saveMiniWindowState(dataDir, { bounds }) !== null;
 }

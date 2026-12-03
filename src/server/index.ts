@@ -62,24 +62,30 @@ import {
   type GeminiPaths,
 } from "./paths.ts";
 import {
-  loadMiniWindowBounds,
+  loadMiniWindowState,
   loadSettings,
-  saveMiniWindowBounds,
+  saveMiniWindowState,
   saveSettings,
 } from "./storage.ts";
 import { isSchemaChanged } from "./schema.ts";
 import { createMiniServer, type MiniServer, type MiniToolResponse } from "./mini-server.ts";
 import {
-  clampMiniDimensions,
   createMacMiniController,
   createWin32MiniController,
-  DEFAULT_MINI_HEIGHT,
-  DEFAULT_MINI_WIDTH,
   openMiniWindow,
   setMiniWindowAlwaysOnTop,
   type MacMiniController,
+  type MiniWindowResult,
   type Win32MiniController,
 } from "./mini-window.ts";
+import {
+  clampMiniDimensions,
+  DEFAULT_MINI_HEIGHT,
+  DEFAULT_MINI_PREFS,
+  DEFAULT_MINI_WIDTH,
+  type MiniOnTopMode,
+  type MiniPrefs,
+} from "../shared/mini.ts";
 import { buildSubagentTree } from "./subagents.ts";
 import {
   conversationSummariesPath,
@@ -544,24 +550,82 @@ async function dispatchSharedTool(
   return entry.handler(parsed.data, signal ? { signal } : undefined);
 }
 
+const miniCli = parseMiniCliOptions(process.argv.slice(2));
+
 let miniServerPromise: Promise<MiniServer> | null = null;
 let miniWindowOwned = false;
 let miniWin32Controller: Win32MiniController | null = null;
 let miniMacController: MacMiniController | null = null;
+let miniBrowserChild: {
+  kill?: () => boolean;
+  exitCode?: number | null;
+  killed?: boolean;
+} | null = null;
 let miniHideBorderPref = true;
+let miniOnTopMode: MiniOnTopMode =
+  process.platform === "win32" || process.platform === "darwin" ? "smart" : "off";
+let miniPrefs: MiniPrefs = { ...DEFAULT_MINI_PREFS };
 let miniWindowBounds = { width: DEFAULT_MINI_WIDTH, height: DEFAULT_MINI_HEIGHT };
+let miniStateLoaded = false;
+let shuttingDown = false;
+
+function loadMiniStateFromDisk(): void {
+  if (miniStateLoaded) return;
+  miniStateLoaded = true;
+  const persisted = loadMiniWindowState(dataDir);
+  if (persisted === null) return;
+  if (persisted.bounds !== null) miniWindowBounds = persisted.bounds;
+  if (persisted.prefs !== null) miniPrefs = persisted.prefs;
+  if (persisted.onTopMode !== null) miniOnTopMode = persisted.onTopMode;
+  if (persisted.hideBorder !== null) miniHideBorderPref = persisted.hideBorder;
+}
+
+function persistMiniState(patch: {
+  bounds?: { width: number; height: number };
+  prefs?: MiniPrefs;
+  onTopMode?: MiniOnTopMode;
+  hideBorder?: boolean;
+}): void {
+  const saved = saveMiniWindowState(dataDir, patch);
+  if (saved === null) return;
+  if (saved.bounds !== null) miniWindowBounds = saved.bounds;
+  if (saved.prefs !== null) miniPrefs = saved.prefs;
+  if (saved.onTopMode !== null) miniOnTopMode = saved.onTopMode;
+  if (saved.hideBorder !== null) miniHideBorderPref = saved.hideBorder;
+}
 
 function currentMiniBounds(): { width: number; height: number } {
-  const persisted = loadMiniWindowBounds(dataDir);
-  if (persisted !== null) miniWindowBounds = persisted;
+  loadMiniStateFromDisk();
   return miniWindowBounds;
+}
+
+function handleMiniWindowExit(): void {
+  miniWindowOwned = false;
+  miniBrowserChild = null;
+  if (miniCli.enabled && !miniCli.noOpen) {
+    void shutdownMini("window_closed");
+  }
+}
+
+/**
+ * Linux has no native title/Win32 controller, so a live Chromium child is the
+ * only reliable "the window is still open" signal.
+ */
+function isOwnedBrowserAlive(): boolean {
+  return (
+    miniWindowOwned &&
+    miniBrowserChild !== null &&
+    typeof miniBrowserChild.exitCode !== "number" &&
+    miniBrowserChild.killed !== true
+  );
 }
 
 function ensureWin32Controller(): Win32MiniController {
   if (miniWin32Controller === null) {
     miniWin32Controller = createWin32MiniController({
-      initialMode: "smart",
+      initialMode: miniOnTopMode,
       initialHideBorder: miniHideBorderPref,
+      onExit: handleMiniWindowExit,
     });
   }
   return miniWin32Controller;
@@ -578,7 +642,8 @@ function restartWin32Controller(): void {
 function ensureMacController(): MacMiniController {
   if (miniMacController === null) {
     miniMacController = createMacMiniController({
-      initialMode: "smart",
+      initialMode: miniOnTopMode,
+      onExit: handleMiniWindowExit,
     });
   }
   return miniMacController;
@@ -586,42 +651,67 @@ function ensureMacController(): MacMiniController {
 
 function ensureMiniServer(): Promise<MiniServer> {
   if (miniServerPromise === null) {
+    loadMiniStateFromDisk();
     const winSupported = process.platform === "win32";
     const macController = process.platform === "darwin" ? ensureMacController() : null;
     const macSupported = Boolean(macController?.supported);
     const onTopSupported = winSupported || macSupported;
-    const initialBounds = currentMiniBounds();
+    const initialBounds = miniWindowBounds;
     miniServerPromise = createMiniServer({
       loadHtml: loadAppHtml,
       dispatchTool: dispatchSharedTool,
       alwaysOnTopSupported: onTopSupported,
-      initialOnTopMode: onTopSupported ? "smart" : "off",
+      initialOnTopMode: onTopSupported ? miniOnTopMode : "off",
       hideBorderSupported: winSupported,
       initialHideBorder: winSupported ? miniHideBorderPref : false,
       initialBounds,
+      initialPrefs: miniPrefs,
       setOnTopMode: async (mode) => {
         if (macSupported && macController) {
           const ok = macController.setOnTopMode(mode);
+          if (ok) {
+            miniOnTopMode = mode;
+            persistMiniState({ onTopMode: mode });
+          }
           return { ok, supported: true, mode: ok ? mode : "off" };
         }
         if (!winSupported) {
           return { ok: false, supported: false, mode: "off", error: "unsupported_platform" };
         }
         const ctrl = ensureWin32Controller();
-        if (ctrl.setOnTopMode(mode)) return { ok: true, supported: true, mode };
+        if (ctrl.setOnTopMode(mode)) {
+          miniOnTopMode = mode;
+          persistMiniState({ onTopMode: mode });
+          return { ok: true, supported: true, mode };
+        }
         const fallback = await setMiniWindowAlwaysOnTop(mode !== "off");
+        const appliedMode: MiniOnTopMode = fallback.alwaysOnTop
+          ? mode === "smart"
+            ? "always"
+            : mode
+          : "off";
+        if (fallback.ok) {
+          miniOnTopMode = appliedMode;
+          persistMiniState({ onTopMode: appliedMode });
+        }
         return {
           ok: fallback.ok,
           supported: fallback.supported,
-          mode: fallback.alwaysOnTop ? mode : "off",
+          mode: appliedMode,
           ...(fallback.error ? { error: fallback.error } : {}),
         };
+      },
+      setOnPrefs: async (prefs) => {
+        const saved = saveMiniWindowState(dataDir, { prefs });
+        if (saved === null) return { ok: false, error: "save_failed" };
+        miniPrefs = saved.prefs ?? prefs;
+        return { ok: true, prefs: miniPrefs };
       },
       onWindowAction: async (req) => {
         if (req.action === "bounds") {
           const clamped = clampMiniDimensions(req.width, req.height);
           miniWindowBounds = clamped;
-          saveMiniWindowBounds(dataDir, clamped);
+          persistMiniState({ bounds: clamped });
           return { ok: true, width: clamped.width, height: clamped.height };
         }
         if (macSupported && macController) {
@@ -640,6 +730,7 @@ function ensureMiniServer(): Promise<MiniServer> {
           const nextHide = Boolean(req.hideBorder);
           miniHideBorderPref = nextHide;
           const ok = ctrl.setHideBorder(nextHide);
+          if (ok) persistMiniState({ hideBorder: nextHide });
           return { ok, hideBorder: nextHide };
         }
         if (req.action === "close") {
@@ -661,13 +752,32 @@ async function closeMiniServer(): Promise<void> {
   const current = miniServerPromise;
   miniServerPromise = null;
   miniWindowOwned = false;
-  if (miniWin32Controller !== null) {
-    miniWin32Controller.stop();
-    miniWin32Controller = null;
+  const winController = miniWin32Controller;
+  const macController = miniMacController;
+  miniWin32Controller = null;
+  miniMacController = null;
+  if (winController !== null) {
+    try {
+      await winController.closeAndStop();
+    } catch {
+      // Best-effort cleanup on exit.
+    }
   }
-  if (miniMacController !== null) {
-    miniMacController.stop();
-    miniMacController = null;
+  if (macController !== null) {
+    try {
+      await macController.closeAndStop();
+    } catch {
+      // Best-effort cleanup on exit.
+    }
+  }
+  const browser = miniBrowserChild;
+  miniBrowserChild = null;
+  if (browser?.kill) {
+    try {
+      browser.kill();
+    } catch {
+      // Browser already closed.
+    }
   }
   if (!current) return;
   try {
@@ -676,6 +786,79 @@ async function closeMiniServer(): Promise<void> {
   } catch {
     // Best-effort cleanup on exit.
   }
+}
+
+async function shutdownMini(reason: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent("mini_window", { mode: miniCli.enabled ? "cli" : "app", code: reason });
+  try {
+    await closeMiniServer();
+  } catch {
+    // Best-effort cleanup on exit.
+  }
+  process.exit(0);
+}
+
+async function shutdownStdio(): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    await closeMiniServer();
+  } catch {
+    // Best-effort cleanup on exit.
+  }
+  try {
+    await server.close();
+  } catch {
+    // Transport already closed.
+  }
+  process.exit(0);
+}
+
+async function launchMiniWindow(
+  url: string,
+  opts: {
+    width: number;
+    height: number;
+    theme?: "light" | "dark";
+    alwaysOnTop: boolean;
+    focusExisting: boolean;
+    closeStale: boolean;
+  },
+): Promise<MiniWindowResult> {
+  const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
+  const launchOptions = {
+    dataDir,
+    width: opts.width,
+    height: opts.height,
+    alwaysOnTop: opts.alwaysOnTop,
+    hideBorder: miniHideBorderPref,
+    focusExisting: opts.focusExisting,
+    closeStale: opts.closeStale,
+    awaitConfigure: false,
+    onSpawn: (child: { kill?: () => boolean }) => {
+      miniBrowserChild = child;
+    },
+    onExit: handleMiniWindowExit,
+  };
+
+  if (macCtrl?.supported) {
+    const macResult = await macCtrl.openOrFocus(url, {
+      width: opts.width,
+      height: opts.height,
+      theme: opts.theme,
+    });
+    if (macResult.ok) return macResult;
+    const fallback = await openMiniWindow(url, launchOptions);
+    if (fallback.ok) {
+      miniOnTopMode = "off";
+      persistMiniState({ onTopMode: "off" });
+      return { ...fallback, alwaysOnTopSupported: false, alwaysOnTop: false };
+    }
+    return fallback;
+  }
+  return openMiniWindow(url, launchOptions);
 }
 
 registerAppResource(
@@ -1296,31 +1479,47 @@ registerAppTool(
       conversationId: conversationId ?? null,
       theme,
     });
+    loadMiniStateFromDisk();
     const bounds = currentMiniBounds();
-    const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
-    const result =
-      macCtrl?.supported
-        ? macCtrl.openOrFocus(url, { width: bounds.width, height: bounds.height, theme })
-        : await openMiniWindow(url, {
-            dataDir,
-            width: bounds.width,
-            height: bounds.height,
-            alwaysOnTop: alwaysOnTop ?? true,
-            focusExisting: miniWindowOwned,
-            closeStale: !miniWindowOwned,
-          });
+    let desiredMode = miniOnTopMode;
+    if (alwaysOnTop === false) desiredMode = "off";
+    else if (alwaysOnTop === true && desiredMode === "off") desiredMode = "always";
+    if (desiredMode !== miniOnTopMode) {
+      miniOnTopMode = desiredMode;
+      persistMiniState({ onTopMode: desiredMode });
+    }
+    const isLinux = process.platform !== "win32" && process.platform !== "darwin";
+    let result: MiniWindowResult;
+    if (isLinux && isOwnedBrowserAlive()) {
+      result = {
+        ok: true,
+        launched: false,
+        focusedExisting: true,
+        mode: "app",
+        browser: "existing",
+        alwaysOnTopSupported: false,
+        alwaysOnTop: false,
+      };
+    } else {
+      result = await launchMiniWindow(url, {
+        width: bounds.width,
+        height: bounds.height,
+        theme,
+        alwaysOnTop: desiredMode !== "off",
+        focusExisting: miniWindowOwned,
+        closeStale: false,
+      });
+    }
     if (result.ok) {
       if (result.launched) {
         miniWindowOwned = true;
         if (process.platform === "win32") restartWin32Controller();
       }
-      if (process.platform === "win32" || macCtrl?.supported) {
-        miniServer.setOnTopModeState("smart");
-      } else {
-        miniServer.setOnTopModeState("off");
-      }
+      miniServer.setOnTopSupportedState(result.alwaysOnTopSupported);
+      miniServer.setOnTopModeState(result.alwaysOnTopSupported ? miniOnTopMode : "off");
       miniServer.setHideBorderState(process.platform === "win32" ? miniHideBorderPref : false);
       miniServer.setBoundsState(bounds);
+      miniServer.setPrefsState(miniPrefs);
     }
     logEvent("mini_window", {
       mode: result.mode,
@@ -1356,8 +1555,6 @@ registerAppTool(
   },
 );
 
-const miniCli = parseMiniCliOptions(process.argv.slice(2));
-
 if (miniCli.enabled) {
   const miniServer = await ensureMiniServer();
   miniServer.setRequestedConversation(miniCli.conversationId ?? null);
@@ -1365,34 +1562,29 @@ if (miniCli.enabled) {
     conversationId: miniCli.conversationId ?? null,
     theme: miniCli.theme,
   });
+  loadMiniStateFromDisk();
   if (miniCli.noOpen) {
     logEvent("mini_window", { mode: "cli", code: "listening" });
   } else {
     const bounds = currentMiniBounds();
-    const macCtrl = process.platform === "darwin" ? ensureMacController() : null;
-    const result =
-      macCtrl?.supported
-        ? macCtrl.openOrFocus(url, { width: bounds.width, height: bounds.height, theme: miniCli.theme })
-        : await openMiniWindow(url, {
-            dataDir,
-            width: bounds.width,
-            height: bounds.height,
-            alwaysOnTop: true,
-            focusExisting: false,
-            closeStale: true,
-          });
+    const result = await launchMiniWindow(url, {
+      width: bounds.width,
+      height: bounds.height,
+      theme: miniCli.theme,
+      alwaysOnTop: miniOnTopMode !== "off",
+      focusExisting: false,
+      closeStale: false,
+    });
     if (result.ok) {
       if (result.launched) {
         miniWindowOwned = true;
         if (process.platform === "win32") restartWin32Controller();
       }
-      if (process.platform === "win32" || macCtrl?.supported) {
-        miniServer.setOnTopModeState("smart");
-      } else {
-        miniServer.setOnTopModeState("off");
-      }
+      miniServer.setOnTopSupportedState(result.alwaysOnTopSupported);
+      miniServer.setOnTopModeState(result.alwaysOnTopSupported ? miniOnTopMode : "off");
       miniServer.setHideBorderState(process.platform === "win32" ? miniHideBorderPref : false);
       miniServer.setBoundsState(bounds);
+      miniServer.setPrefsState(miniPrefs);
     }
     logEvent("mini_window", {
       mode: result.mode,
@@ -1403,23 +1595,22 @@ if (miniCli.enabled) {
         : (result.error ?? "failed"),
     });
   }
-  const shutdown = (): void => {
-    void closeMiniServer().finally(() => {
-      process.exit(0);
-    });
-  };
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", () => {
+    void shutdownMini("sigint");
+  });
+  process.once("SIGTERM", () => {
+    void shutdownMini("sigterm");
+  });
 } else {
   const transport = new StdioServerTransport();
   transport.onclose = () => {
-    void closeMiniServer();
+    void shutdownStdio();
   };
   process.once("SIGINT", () => {
-    void closeMiniServer();
+    void shutdownStdio();
   });
   process.once("SIGTERM", () => {
-    void closeMiniServer();
+    void shutdownStdio();
   });
   await server.connect(transport);
 }

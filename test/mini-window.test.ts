@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -28,9 +29,12 @@ import {
 } from "../src/server/mini-window.ts";
 import {
   loadMiniWindowBounds,
+  loadMiniWindowState,
   prepareMiniProfileDir,
   saveMiniWindowBounds,
+  saveMiniWindowState,
 } from "../src/server/storage.ts";
+import { DEFAULT_MINI_PREFS } from "../src/shared/mini.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -152,6 +156,61 @@ describe("prepareMiniProfileDir", () => {
     writeFileSync(path.join(dataDir, "mini-window.json"), "{broken", "utf8");
     assert.equal(loadMiniWindowBounds(dataDir), null);
   });
+
+  it("persists section prefs, on-top mode and border in the v2 state file", () => {
+    const dataDir = makeTempDir();
+    const prefs = { ...DEFAULT_MINI_PREFS, showGrowth: true, barStyle: "grid" as const };
+    const saved = saveMiniWindowState(dataDir, {
+      bounds: { width: 300, height: 400 },
+      prefs,
+      onTopMode: "always",
+      hideBorder: false,
+    });
+    assert.ok(saved !== null);
+    assert.deepEqual(loadMiniWindowState(dataDir), {
+      bounds: { width: 300, height: 400 },
+      prefs,
+      onTopMode: "always",
+      hideBorder: false,
+    });
+
+    // A partial update keeps the other fields.
+    saveMiniWindowState(dataDir, { onTopMode: "off" });
+    const reloaded = loadMiniWindowState(dataDir);
+    assert.deepEqual(reloaded?.prefs, prefs);
+    assert.deepEqual(reloaded?.bounds, { width: 300, height: 400 });
+    assert.equal(reloaded?.onTopMode, "off");
+    assert.equal(reloaded?.hideBorder, false);
+
+    // Legacy `v: 1` files from earlier builds remain readable.
+    writeFileSync(
+      path.join(dataDir, "mini-window.json"),
+      JSON.stringify({ v: 1, width: 420, height: 380 }),
+      "utf8",
+    );
+    const legacy = loadMiniWindowState(dataDir);
+    assert.deepEqual(legacy?.bounds, { width: 420, height: 380 });
+    assert.equal(legacy?.prefs, null);
+    assert.equal(legacy?.onTopMode, null);
+  });
+
+  it("refuses a mini-window.json symlink pointing outside dataDir", () => {
+    const root = makeTempDir();
+    const dataDir = path.join(root, "data");
+    const outside = path.join(root, "outside");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    const outsideFile = path.join(outside, "mini-window.json");
+    writeFileSync(outsideFile, JSON.stringify({ v: 2, width: 300, height: 400 }), "utf8");
+    try {
+      symlinkSync(outsideFile, path.join(dataDir, "mini-window.json"), "file");
+    } catch {
+      return;
+    }
+    assert.equal(loadMiniWindowState(dataDir), null);
+    assert.equal(saveMiniWindowState(dataDir, { onTopMode: "always" }), null);
+    assert.equal(readFileSync(outsideFile, "utf8").includes("always"), false);
+  });
 });
 
 describe("mini_window log event", () => {
@@ -195,6 +254,16 @@ describe("mini-window launcher and Win32 controller", () => {
   it("clamps window bounds and builds Chromium --app launch spec", () => {
     assert.deepEqual(clampMiniDimensions(100, 50), { width: 260, height: 160 });
     assert.deepEqual(clampMiniDimensions(360, 420), { width: 360, height: 420 });
+    assert.deepEqual(clampMiniDimensions(2000, 2000), { width: 900, height: 900 });
+
+    const bravePath = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe";
+    const braveSpec = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === bravePath,
+    });
+    assert.equal(braveSpec?.browser, "brave");
+    assert.equal(braveSpec?.cmd, bravePath);
 
     const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     const spec = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini&token=abc", {
@@ -294,6 +363,7 @@ describe("mini-window launcher and Win32 controller", () => {
       existsSync: (p) => p === edgePath,
       focusExisting: true,
       alwaysOnTop: true,
+      awaitConfigure: true,
       spawnFn: (cmd, args, opts) => {
         spawnedCalls.push({ cmd, args, opts: opts as Record<string, unknown> });
         return { on() {}, unref() {} } as never;
@@ -323,6 +393,53 @@ describe("mini-window launcher and Win32 controller", () => {
       spawnedCalls[0]?.args.includes(`--user-data-dir=${path.join(dataDir, "mini-profile", "edge")}`),
     );
     assert.equal(execCalls.some((c) => c.action === "configure" && c.title === MINI_WINDOW_TITLE), true);
+  });
+
+  it("passes the persisted border preference to the Win32 helper", async () => {
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const borders: string[] = [];
+    const result = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: true,
+      hideBorder: false,
+      awaitConfigure: true,
+      spawnFn: () => ({ on() {}, unref() {} }) as never,
+      execFileFn: (_file, _args, opts, cb) => {
+        const env = (opts as { env?: Record<string, string> }).env ?? {};
+        const action = env.CONTEXT_TALLY_MINI_WIN_ACTION ?? "";
+        if (action === "focus") {
+          borders.push(env.CONTEXT_TALLY_MINI_HIDE_BORDER ?? "");
+          cb(null, "NOT_FOUND\n", "");
+        } else {
+          borders.push(env.CONTEXT_TALLY_MINI_HIDE_BORDER ?? "");
+          cb(null, "CONFIGURED:1\n", "");
+        }
+        return {} as never;
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.ok(borders.length >= 2);
+    assert.ok(borders.every((value) => value === "0"));
+  });
+
+  it("returns before the blocking Win32 configure wait by default", async () => {
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const started = Date.now();
+    const result = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: false,
+      spawnFn: () => ({ on() {}, unref() {} }) as never,
+      execFileFn: () => ({}) as never,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(result.ok, true);
+    assert.equal(result.launched, true);
+    assert.equal(result.configured, false);
+    assert.ok(elapsed < 500, `openMiniWindow blocked for ${elapsed} ms`);
   });
 
   it("focuses an existing mini window without spawning a duplicate", async () => {
@@ -500,7 +617,106 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(macWinCtrl.start(), false);
   });
 
-  it("drives native macOS floating NSPanel + WKWebView via built-in JXA controller", () => {
+  it("survives an asynchronous EPIPE/EOF on the Win32 controller stdin", async () => {
+    let spawns = 0;
+    const makeChild = (): EventEmitter => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: EventEmitter & {
+          writable: boolean;
+          destroyed: boolean;
+          write: (chunk: string, cb?: (error?: Error) => void) => boolean;
+          end: () => void;
+        };
+        unref: () => void;
+        kill: () => void;
+      };
+      const stdin = new EventEmitter() as typeof child.stdin;
+      stdin.writable = true;
+      stdin.destroyed = false;
+      stdin.write = (_chunk, cb) => {
+        setImmediate(() => {
+          const error = new Error("EPIPE");
+          stdin.emit("error", error);
+          cb?.(error);
+        });
+        return false;
+      };
+      stdin.end = () => {};
+      child.stdin = stdin;
+      child.unref = () => {};
+      child.kill = () => {};
+      return child;
+    };
+
+    const ctrl = createWin32MiniController({
+      platform: "win32",
+      spawnFn: () => {
+        spawns += 1;
+        return makeChild() as never;
+      },
+    });
+    assert.equal(ctrl.start(), true);
+    assert.equal(ctrl.setOnTopMode("always"), true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // The failed stdin was discarded; a later command respawns instead of crashing.
+    assert.equal(ctrl.setOnTopMode("off"), true);
+    assert.equal(spawns, 2);
+  });
+
+  it("survives an asynchronous EPIPE/EOF on the macOS controller stdin", async () => {
+    let child: (EventEmitter & {
+      stdin: EventEmitter & {
+        writable: boolean;
+        destroyed: boolean;
+        write: (chunk: string, cb?: (error?: Error) => void) => boolean;
+        end: () => void;
+      };
+      stdout: EventEmitter;
+      unref: () => void;
+      kill: () => void;
+    }) | null = null;
+
+    const macCtrl = createMacMiniController({
+      platform: "darwin",
+      existsSync: (p) => p === "/usr/bin/osascript",
+      spawnFn: () => {
+        const instance = new EventEmitter() as NonNullable<typeof child>;
+        const stdin = new EventEmitter() as typeof instance.stdin;
+        stdin.writable = true;
+        stdin.destroyed = false;
+        stdin.write = (_chunk, cb) => {
+          setImmediate(() => {
+            const error = new Error("EOF");
+            stdin.emit("error", error);
+            cb?.(error);
+          });
+          return false;
+        };
+        stdin.end = () => {};
+        const stdout = new EventEmitter();
+        stdout.on = ((event: string, cb: (chunk: string) => void) => {
+          if (event === "data") setImmediate(() => cb("READY\n"));
+          return stdout;
+        }) as typeof stdout.on;
+        instance.stdin = stdin;
+        instance.stdout = stdout;
+        instance.unref = () => {};
+        instance.kill = () => {};
+        child = instance;
+        return instance as never;
+      },
+    });
+
+    const result = await macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc");
+    assert.equal(result.ok, true);
+    assert.equal(macCtrl.isRunning(), true);
+    assert.ok(child !== null);
+    (child as unknown as { stdin: EventEmitter }).stdin.emit("error", new Error("EOF"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(macCtrl.isRunning(), false);
+  });
+
+  it("drives native macOS floating NSPanel + WKWebView via built-in JXA controller", async () => {
     assert.ok(MAC_MINI_WINDOW_JXA.includes("WKWebView"));
     assert.ok(MAC_MINI_WINDOW_JXA.includes("nonPersistentDataStore"));
     assert.ok(MAC_MINI_WINDOW_JXA.includes("NSFloatingWindowLevel"));
@@ -509,6 +725,7 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.ok(MAC_MINI_WINDOW_JXA.includes("waitForDataInBackgroundAndNotifyForModes"));
     assert.ok(MAC_MINI_WINDOW_JXA.includes("pressedMouseButtons"));
     assert.ok(MAC_MINI_WINDOW_JXA.includes("setFrameOrigin"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("READY"));
     assert.equal(MAC_MINI_WINDOW_JXA.includes("readInBackgroundAndNotify()"), false);
     assert.equal(MAC_MINI_WINDOW_JXA.includes("app.run()"), false);
     assert.equal(MAC_MINI_WINDOW_JXA.includes("win.close()"), false);
@@ -534,7 +751,14 @@ describe("mini-window launcher and Win32 controller", () => {
             },
             end: () => {},
           },
+          stdout: {
+            on: (event: string, cb: (chunk: string) => void) => {
+              if (event === "data") setTimeout(() => cb("READY\n"), 0);
+            },
+            off: () => {},
+          },
           on: () => {},
+          once: () => {},
           kill: () => {
             killed = true;
           },
@@ -544,11 +768,11 @@ describe("mini-window launcher and Win32 controller", () => {
     });
 
     assert.equal(macCtrl.supported, true);
-    const bad = macCtrl.openOrFocus("https://evil.example/");
+    const bad = await macCtrl.openOrFocus("https://evil.example/");
     assert.equal(bad.ok, false);
     assert.equal(bad.error, "invalid_mini_url");
 
-    const opened = macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc", {
+    const opened = await macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc", {
       theme: "dark",
     });
     assert.equal(opened.ok, true);
@@ -560,7 +784,7 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(spawns[0]?.opts.shell, false);
 
     // Second open focuses existing panel instead of spawning a duplicate.
-    const focused = macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc");
+    const focused = await macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc");
     assert.equal(focused.ok, true);
     assert.equal(focused.focusedExisting, true);
     assert.equal(spawns.length, 1);
@@ -576,5 +800,94 @@ describe("mini-window launcher and Win32 controller", () => {
 
     const winMacCtrl = createMacMiniController({ platform: "win32" });
     assert.equal(winMacCtrl.supported, false);
+  });
+
+  it("notifies onExit on a real window close and stays quiet during stop()", async () => {
+    type FakeChild = EventEmitter & {
+      stdin: EventEmitter & {
+        writable: boolean;
+        destroyed: boolean;
+        write: (chunk: string, cb?: () => void) => boolean;
+        end: () => void;
+      };
+      unref: () => void;
+      kill: () => void;
+    };
+    const makeChild = (): FakeChild => {
+      const child = new EventEmitter() as FakeChild;
+      const stdin = new EventEmitter() as FakeChild["stdin"];
+      stdin.writable = true;
+      stdin.destroyed = false;
+      stdin.write = () => true;
+      stdin.end = () => {};
+      child.stdin = stdin;
+      child.unref = () => {};
+      child.kill = () => {};
+      return child;
+    };
+
+    let exits = 0;
+    const child = makeChild();
+    const ctrl = createWin32MiniController({
+      platform: "win32",
+      spawnFn: () => child as never,
+      onExit: () => {
+        exits += 1;
+      },
+    });
+    ctrl.start();
+    child.emit("exit", 0);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(exits, 1);
+
+    exits = 0;
+    const second = makeChild();
+    let killed = false;
+    second.kill = () => {
+      killed = true;
+    };
+    const stoppingCtrl = createWin32MiniController({
+      platform: "win32",
+      spawnFn: () => second as never,
+      onExit: () => {
+        exits += 1;
+      },
+    });
+    stoppingCtrl.start();
+    await stoppingCtrl.closeAndStop(50);
+    assert.equal(killed, true);
+    assert.equal(exits, 0);
+  });
+
+  it("reports macos_jxa_not_ready when the panel never signals READY", async () => {
+    let killed = false;
+    const macCtrl = createMacMiniController({
+      platform: "darwin",
+      existsSync: (p) => p === "/usr/bin/osascript",
+      spawnFn: () => {
+        const child = new EventEmitter() as EventEmitter & {
+          stdin: EventEmitter & { writable: boolean; destroyed: boolean };
+          stdout: EventEmitter;
+          unref: () => void;
+          kill: () => void;
+        };
+        const stdin = new EventEmitter() as typeof child.stdin;
+        stdin.writable = true;
+        stdin.destroyed = false;
+        child.stdin = stdin;
+        child.stdout = new EventEmitter();
+        child.unref = () => {};
+        child.kill = () => {
+          killed = true;
+        };
+        setImmediate(() => child.emit("exit", 1));
+        return child as never;
+      },
+    });
+    const result = await macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc");
+    assert.equal(result.ok, false);
+    assert.equal(result.error, "macos_jxa_not_ready");
+    assert.equal(killed, true);
+    assert.equal(macCtrl.isRunning(), false);
   });
 });

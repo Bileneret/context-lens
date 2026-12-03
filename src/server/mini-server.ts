@@ -11,6 +11,14 @@
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  DEFAULT_MINI_PREFS,
+  sanitizeMiniPrefs,
+  type MiniOnTopMode,
+  type MiniPrefs,
+} from "../shared/mini.ts";
+
+export type { MiniOnTopMode };
 
 export const MINI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "show_context_usage",
@@ -77,14 +85,16 @@ export type MiniPinHandler = (pinned: boolean) => Promise<{
   error?: string;
 }>;
 
-export type MiniOnTopMode = "smart" | "always" | "off";
-
 export type MiniOnTopModeHandler = (mode: MiniOnTopMode) => Promise<{
   ok: boolean;
   supported: boolean;
   mode: MiniOnTopMode;
   error?: string;
 }>;
+
+export type MiniPrefsHandler = (
+  prefs: MiniPrefs,
+) => Promise<{ ok: boolean; prefs?: MiniPrefs; error?: string }>;
 
 export type MiniWindowActionRequest = {
   action: "drag" | "close" | "border" | "bounds";
@@ -104,8 +114,10 @@ export type MiniServer = {
   buildMiniUrl(opts?: { conversationId?: string | null; theme?: "light" | "dark" }): string;
   setAlwaysOnTopState(pinned: boolean): void;
   setOnTopModeState(mode: MiniOnTopMode): void;
+  setOnTopSupportedState(supported: boolean): void;
   setHideBorderState(hideBorder: boolean): void;
   setBoundsState(bounds: { width: number; height: number }): void;
+  setPrefsState(prefs: MiniPrefs): void;
   setRequestedConversation(conversationId: string | null): void;
   close(): Promise<void>;
 };
@@ -192,6 +204,7 @@ function readJsonBody(
       if (total > MAX_BODY_BYTES) {
         tooLarge = true;
         chunks.length = 0;
+        req.pause();
         finish({ ok: false, status: 413, error: "payload_too_large" });
         return;
       }
@@ -215,6 +228,27 @@ function readJsonBody(
   });
 }
 
+function sendBodyError(
+  req: IncomingMessage,
+  res: ServerResponse,
+  status: number,
+  error: string,
+): void {
+  if (status === 413) {
+    res.setHeader("Connection", "close");
+    sendJson(res, status, { error });
+    res.once("finish", () => {
+      try {
+        req.destroy();
+      } catch {
+        // Connection already gone.
+      }
+    });
+    return;
+  }
+  sendJson(res, status, { error });
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -224,6 +258,7 @@ export async function createMiniServer(opts: {
   dispatchTool: MiniToolDispatcher;
   setAlwaysOnTop?: MiniPinHandler;
   setOnTopMode?: MiniOnTopModeHandler;
+  setOnPrefs?: MiniPrefsHandler;
   onWindowAction?: MiniWindowActionHandler;
   alwaysOnTopSupported?: boolean;
   initialAlwaysOnTop?: boolean;
@@ -231,9 +266,10 @@ export async function createMiniServer(opts: {
   hideBorderSupported?: boolean;
   initialHideBorder?: boolean;
   initialBounds?: { width: number; height: number };
+  initialPrefs?: MiniPrefs;
 }): Promise<MiniServer> {
   const token = randomBytes(32).toString("hex");
-  const alwaysOnTopSupported =
+  let alwaysOnTopSupported =
     opts.alwaysOnTopSupported ?? (process.platform === "win32" || process.platform === "darwin");
   let onTopMode: MiniOnTopMode = !alwaysOnTopSupported
     ? "off"
@@ -248,6 +284,7 @@ export async function createMiniServer(opts: {
       : null;
   let requestedConversationId: string | null = null;
   let requestSeq = 0;
+  let prefs: MiniPrefs = sanitizeMiniPrefs(opts.initialPrefs) ?? { ...DEFAULT_MINI_PREFS };
 
   let boundPort = 0;
 
@@ -264,7 +301,13 @@ export async function createMiniServer(opts: {
       }
 
       const method = (req.method ?? "GET").toUpperCase();
-      const parsed = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
+      let parsed: URL;
+      try {
+        parsed = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
+      } catch {
+        sendJson(res, 400, { error: "invalid_url" });
+        return;
+      }
 
       if (method === "GET" && parsed.pathname === "/mini-worker.js") {
         sendText(res, 200, "application/javascript; charset=utf-8", MINI_WORKER_JS);
@@ -312,6 +355,7 @@ export async function createMiniServer(opts: {
           hideBorder,
           hideBorderSupported,
           ...(bounds ? { bounds } : {}),
+          prefs,
           requestedConversationId,
           requestSeq,
         });
@@ -321,7 +365,7 @@ export async function createMiniServer(opts: {
       if (method === "POST" && parsed.pathname === "/api/mini/pin") {
         const body = await readJsonBody(req);
         if (!body.ok) {
-          sendJson(res, body.status, { error: body.error });
+          sendBodyError(req, res, body.status, body.error);
           return;
         }
         if (!isPlainRecord(body.value)) {
@@ -377,7 +421,7 @@ export async function createMiniServer(opts: {
       if (method === "POST" && parsed.pathname === "/api/mini/window") {
         const body = await readJsonBody(req);
         if (!body.ok) {
-          sendJson(res, body.status, { error: body.error });
+          sendBodyError(req, res, body.status, body.error);
           return;
         }
         if (!isPlainRecord(body.value)) {
@@ -439,10 +483,42 @@ export async function createMiniServer(opts: {
         return;
       }
 
+      if (method === "POST" && parsed.pathname === "/api/mini/prefs") {
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          sendBodyError(req, res, body.status, body.error);
+          return;
+        }
+        if (!isPlainRecord(body.value)) {
+          sendJson(res, 400, { error: "invalid_prefs_payload" });
+          return;
+        }
+        const nextPrefs = sanitizeMiniPrefs(body.value.prefs);
+        if (nextPrefs === null) {
+          sendJson(res, 400, { error: "invalid_prefs" });
+          return;
+        }
+        if (!opts.setOnPrefs) {
+          prefs = nextPrefs;
+          sendJson(res, 200, { ok: true, prefs });
+          return;
+        }
+        const prefsResult = await opts.setOnPrefs(nextPrefs);
+        if (prefsResult.ok) {
+          prefs = sanitizeMiniPrefs(prefsResult.prefs) ?? nextPrefs;
+        }
+        sendJson(res, 200, {
+          ok: prefsResult.ok,
+          prefs,
+          ...(prefsResult.error ? { error: prefsResult.error } : {}),
+        });
+        return;
+      }
+
       if (method === "POST" && parsed.pathname === "/api/tool") {
         const body = await readJsonBody(req);
         if (!body.ok) {
-          sendJson(res, body.status, { error: body.error });
+          sendBodyError(req, res, body.status, body.error);
           return;
         }
         if (!isPlainRecord(body.value) || typeof body.value.name !== "string") {
@@ -489,6 +565,10 @@ export async function createMiniServer(opts: {
     }
   });
 
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -525,6 +605,10 @@ export async function createMiniServer(opts: {
     setOnTopModeState(mode: MiniOnTopMode): void {
       onTopMode = alwaysOnTopSupported ? mode : "off";
     },
+    setOnTopSupportedState(supported: boolean): void {
+      alwaysOnTopSupported = supported;
+      if (!supported) onTopMode = "off";
+    },
     setHideBorderState(nextHideBorder: boolean): void {
       hideBorder = Boolean(hideBorderSupported && nextHideBorder);
     },
@@ -532,6 +616,10 @@ export async function createMiniServer(opts: {
       if (Number.isFinite(nextBounds.width) && Number.isFinite(nextBounds.height)) {
         bounds = { width: Math.round(nextBounds.width), height: Math.round(nextBounds.height) };
       }
+    },
+    setPrefsState(nextPrefs: MiniPrefs): void {
+      const sanitized = sanitizeMiniPrefs(nextPrefs);
+      if (sanitized !== null) prefs = sanitized;
     },
     setRequestedConversation(conversationId: string | null): void {
       requestedConversationId =

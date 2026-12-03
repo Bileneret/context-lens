@@ -178,10 +178,10 @@ compaction begins.
 The compact `inline` card hides these diagnostic blocks and keeps background polling
 disabled.
 
-### Floating mini window (v0.9.0)
+### Floating mini window
 - **Open on demand** from the compact picture-in-picture icon in the top-right corner of
   the Context Tally header (`open_mini_window`, app-only, **0 prompt tokens**), or
-  standalone via `npx context-tally --mini` (`--no-open`, `--theme=dark|light`,
+  standalone via `npx context-tally --mini` (`--theme=dark|light`,
   `--conversation=<id>`).
 - **Compact two-page UI** built from the same Context Tally payload and `--cl-*` tokens:
   - *Main view:* live connection indicator, active model and step delta (`+X`),
@@ -191,7 +191,8 @@ disabled.
     Context Tally icon are shown in the native OS titlebar.
   - *Settings page (`⚙`):* toggle individual sections on/off (including optional
     **Context growth** sparkline, full **Cache, compaction & session** card, and **Top-5
-    heaviest steps**), choose Bar/Grid, set **Always on top** (`Antigravity` smart mode,
+    heaviest steps**), optionally reveal the tools bar and the full Context Tally
+    settings, choose Bar/Grid, set **Always on top** (`Antigravity` smart mode,
     `Always`, or `Off`), and toggle the Windows 11 system window border.
 - **How it works (cross-OS, zero extra dependencies):**
   - Lazily starts an ephemeral loopback-only HTTP server (`127.0.0.1:0`) protected by a
@@ -209,9 +210,13 @@ disabled.
     back to Chromium `--app=` or `open` if `osascript` is unavailable.
   - **Linux:** opens a Chromium `--app=` window with an isolated anti-throttle profile,
     falling back to `xdg-open`.
-  - **Remembered size (all OSes):** user-resized dimensions are saved to
-    `${PLUGIN_DATA}/mini-window.json` using viewport-delta tracking so reopening preserves
-    the chosen size without DPI/frame drift.
+  - **Remembered size and preferences (all OSes):** user-resized dimensions, visible
+    sections and window settings are saved to `${PLUGIN_DATA}/mini-window.json` using
+    viewport-delta tracking, so reopening preserves them across MCP server restarts and
+    ephemeral loopback ports without DPI/frame drift.
+  - **Multiple instances:** each MCP server instance owns and focuses only its own mini
+    window; opening the mini window never closes a window owned by another Antigravity
+    instance.
 
 ### Four surfaces from one bundle
 | Surface | Default | Prompt tokens | Notes |
