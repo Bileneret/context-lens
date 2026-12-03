@@ -26,9 +26,11 @@ import {
   hasDrawableBreakdown,
   scaleLimit,
   statusHeadline,
+  stepKindLabel,
   t,
 } from "../i18n.ts";
 import type { MiniOnTopMode, MiniWindowAction } from "../mini-bridge.ts";
+import { createCacheFooter } from "./CacheFooter.ts";
 import type { ScaleMode } from "./ContextHeader.ts";
 import { createSparklineCard } from "./SparklineCard.ts";
 import { sliceWidthPercent, type BarView } from "./StackedBar.ts";
@@ -42,6 +44,8 @@ export type MiniPrefs = {
   showBadges: boolean;
   showScaleSwitch: boolean;
   showCache: boolean;
+  showCacheDetails: boolean;
+  showHeavySteps: boolean;
   showAlerts: boolean;
   showControls: boolean;
   borderPx: number;
@@ -63,6 +67,8 @@ export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
   showBadges: true,
   showScaleSwitch: true,
   showCache: true,
+  showCacheDetails: false,
+  showHeavySteps: false,
   showAlerts: true,
   showControls: true,
   borderPx: 0,
@@ -79,6 +85,8 @@ const BOOLEAN_PREF_KEYS: readonly MiniBooleanPrefKey[] = [
   "showBadges",
   "showScaleSwitch",
   "showCache",
+  "showCacheDetails",
+  "showHeavySteps",
   "showAlerts",
   "showControls",
 ];
@@ -147,7 +155,7 @@ export type MiniView = {
 };
 
 const INTERACTIVE_SELECTOR =
-  "button, select, option, input, label, a, textarea, .tally-mini__resize";
+  "button, select, option, input, label, a, textarea, summary, .tally-mini__resize";
 
 function alertSummaryText(alert: ContextAlert, locale: Language): string {
   switch (alert.kind) {
@@ -330,6 +338,21 @@ export function createMiniView(options: MiniViewOptions): MiniView {
   });
   setHidden(noticeEl, true);
 
+  const cacheDetails = createCacheFooter();
+  setHidden(cacheDetails.element, true);
+
+  const heavyList = el("ol", { className: "tally-heavy__list" });
+  const heavySummary = el("summary", {
+    className: "tally-heavy__summary",
+    text: t("en", "heavy.title"),
+  });
+  const heavyDetails = el("details", {
+    className: "tally-card tally-heavy tally-mini__heavy",
+    attrs: { open: "" },
+    children: [heavySummary, heavyList],
+  });
+  setHidden(heavyDetails, true);
+
   const mainPage = el("div", {
     className: "tally-mini__page",
     children: [
@@ -340,6 +363,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       catList,
       alertsBox,
       cacheRow,
+      cacheDetails.element,
+      heavyDetails,
       controlsRow,
       noticeEl,
     ],
@@ -368,6 +393,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     "showBadges",
     "showScaleSwitch",
     "showCache",
+    "showCacheDetails",
+    "showHeavySteps",
     "showAlerts",
     "showControls",
   ];
@@ -595,6 +622,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       showBadges: "mini.section.badges",
       showScaleSwitch: "mini.section.scale",
       showCache: "mini.section.cache",
+      showCacheDetails: "mini.section.cacheDetails",
+      showHeavySteps: "mini.section.heavySteps",
       showAlerts: "mini.section.alerts",
       showControls: "mini.section.controls",
     };
@@ -640,6 +669,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       setHidden(catList, true);
       setHidden(alertsBox, true);
       setHidden(cacheRow, true);
+      setHidden(cacheDetails.element, true);
+      setHidden(heavyDetails, true);
       setHidden(controlsRow, true);
       return;
     }
@@ -747,9 +778,10 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       }
     }
 
-    // Cache
-    setHidden(cacheRow, !prefs.showCache);
-    if (prefs.showCache) {
+    // Cache: compact 1-line bar (superseded when full Cache/Compaction/Session card is enabled)
+    const showCompactCache = prefs.showCache && !prefs.showCacheDetails;
+    setHidden(cacheRow, !showCompactCache);
+    if (showCompactCache) {
       setText(cacheLabel, t(locale, "cache.title"));
       const lastHit = payload.cache.lastTurnHitRate;
       const winHit = payload.cache.activeWindowHitRate;
@@ -761,6 +793,42 @@ export function createMiniView(options: MiniViewOptions): MiniView {
           t(locale, "mini.cacheCompact", {
             last: lastHit === null ? DASH : formatPercent(lastHit),
             window: winHit === null ? DASH : formatPercent(winHit),
+          }),
+        );
+      }
+    }
+
+    // Detailed Cache, Compaction & Session totals card (reuses upstream CacheFooter)
+    setHidden(cacheDetails.element, !prefs.showCacheDetails);
+    if (prefs.showCacheDetails) {
+      cacheDetails.update(payload, locale);
+    }
+
+    // Top-5 heaviest steps card (reuses upstream topHeavySteps data & badges)
+    const steps = payload.topHeavySteps.slice(0, 5);
+    setHidden(heavyDetails, !prefs.showHeavySteps || steps.length === 0);
+    if (prefs.showHeavySteps && steps.length > 0) {
+      setText(heavySummary, t(locale, "heavy.title"));
+      clear(heavyList);
+      for (const step of steps) {
+        heavyList.append(
+          el("li", {
+            className: "tally-heavy__item",
+            children: [
+              el("span", {
+                className: `tally-badge tally-badge--kind tally-badge--${step.kind}`,
+                text: stepKindLabel(locale, step.kind),
+              }),
+              el("span", {
+                className: "tally-heavy__label",
+                text: step.label,
+                attrs: { title: step.label },
+              }),
+              el("span", {
+                className: "tally-heavy__meta",
+                text: `${t(locale, "heavy.step", { index: step.stepIndex })} · ${formatTokens(step.tokens)}`,
+              }),
+            ],
           }),
         );
       }
