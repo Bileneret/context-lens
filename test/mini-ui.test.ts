@@ -94,7 +94,7 @@ describe("mini-bridge transport and timeout handling", () => {
       }
       if (String(input) === "/api/mini/window") {
         return new Response(
-          JSON.stringify({ ok: true, frameless: false }),
+          JSON.stringify({ ok: true, hideBorder: false }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -119,8 +119,8 @@ describe("mini-bridge transport and timeout handling", () => {
     const pinRes = await bridge.setAlwaysOnTop(true);
     assert.deepEqual(pinRes, { ok: true, alwaysOnTop: true, supported: true });
 
-    const winRes = await bridge.windowAction("frameless", false);
-    assert.deepEqual(winRes, { ok: true, frameless: false });
+    const winRes = await bridge.windowAction("border", false);
+    assert.deepEqual(winRes, { ok: true, hideBorder: false });
 
     assert.equal(seen[0]?.url, "/api/tool");
     assert.equal(seen[0]?.method, "POST");
@@ -180,7 +180,7 @@ describe("mini surface UI adaptation", () => {
       "mini.onTopLabel",
       "mini.onTop.always",
       "mini.onTop.off",
-      "mini.frameless",
+      "mini.hideBorder",
       "mini.cacheCompact",
     ] as unknown as MessageKey[];
     for (const key of keys) {

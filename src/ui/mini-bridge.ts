@@ -22,14 +22,14 @@ export type MiniLaunchParams = {
 
 export type MiniOnTopMode = "smart" | "always" | "off";
 
-export type MiniWindowAction = "drag" | "resize" | "close" | "frameless";
+export type MiniWindowAction = "drag" | "close" | "border";
 
 export type MiniState = {
   onTopMode: MiniOnTopMode;
   alwaysOnTop: boolean;
   alwaysOnTopSupported: boolean;
-  frameless: boolean;
-  framelessSupported: boolean;
+  hideBorder: boolean;
+  hideBorderSupported: boolean;
   requestedConversationId: string | null;
   requestSeq: number;
 };
@@ -47,8 +47,8 @@ export type MiniBridge = {
   ): Promise<{ ok: boolean; mode: MiniOnTopMode; supported: boolean }>;
   windowAction(
     action: MiniWindowAction,
-    frameless?: boolean,
-  ): Promise<{ ok: boolean; frameless?: boolean }>;
+    hideBorder?: boolean,
+  ): Promise<{ ok: boolean; hideBorder?: boolean }>;
   startHeartbeat(onTick: (now: number) => void, intervalMs?: number): () => void;
 };
 
@@ -179,8 +179,8 @@ export function createMiniBridge(
           onTopMode: mode,
           alwaysOnTop: mode !== "off",
           alwaysOnTopSupported: data.alwaysOnTopSupported === true,
-          frameless: data.frameless === true,
-          framelessSupported: data.framelessSupported === true,
+          hideBorder: data.hideBorder === true,
+          hideBorderSupported: data.hideBorderSupported === true,
           requestedConversationId:
             typeof data.requestedConversationId === "string" ? data.requestedConversationId : null,
           requestSeq: typeof data.requestSeq === "number" ? data.requestSeq : 0,
@@ -237,20 +237,20 @@ export function createMiniBridge(
 
     async windowAction(
       action: MiniWindowAction,
-      frameless?: boolean,
-    ): Promise<{ ok: boolean; frameless?: boolean }> {
+      hideBorder?: boolean,
+    ): Promise<{ ok: boolean; hideBorder?: boolean }> {
       try {
-        const payload = action === "frameless" ? { action, frameless: Boolean(frameless) } : { action };
+        const payload = action === "border" ? { action, hideBorder: Boolean(hideBorder) } : { action };
         const response = await requestEndpoint("/api/mini/window", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
         if (!response.ok) return { ok: false };
-        const data = (await response.json()) as { ok?: boolean; frameless?: boolean };
+        const data = (await response.json()) as { ok?: boolean; hideBorder?: boolean };
         return {
           ok: data.ok === true,
-          ...(typeof data.frameless === "boolean" ? { frameless: data.frameless } : {}),
+          ...(typeof data.hideBorder === "boolean" ? { hideBorder: data.hideBorder } : {}),
         };
       } catch {
         return { ok: false };

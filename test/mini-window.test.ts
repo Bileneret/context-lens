@@ -15,9 +15,11 @@ import { formatLogEntry } from "../src/server/log.ts";
 import {
   buildMiniLaunchSpec,
   clampMiniDimensions,
+  createMacMiniController,
   createWin32MiniController,
   isMiniLaunchSuppressed,
   isSafeLoopbackUrl,
+  MAC_MINI_WINDOW_JXA,
   MINI_ANTI_THROTTLE_ARGS,
   MINI_WINDOW_TITLE,
   openMiniWindow,
@@ -458,6 +460,8 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(ctrl.start(), true);
     assert.equal(ctrl.setOnTopMode("always"), true);
     assert.equal(ctrl.setOnTopMode("smart"), true);
+    assert.equal(ctrl.setHideBorder(false), true);
+    assert.equal(ctrl.setHideBorder(true), true);
     assert.equal(ctrl.startDrag(), true);
     assert.equal(ctrl.closeWindow(), true);
     ctrl.stop();
@@ -465,13 +469,83 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.deepEqual(written, [
       "mode:always\n",
       "mode:smart\n",
+      "border:show\n",
+      "border:hide\n",
       "drag\n",
       "close\n",
     ]);
     assert.equal(killed, true);
 
-    const macCtrl = createWin32MiniController({ platform: "darwin" });
-    assert.equal(macCtrl.supported, false);
-    assert.equal(macCtrl.start(), false);
+    const macWinCtrl = createWin32MiniController({ platform: "darwin" });
+    assert.equal(macWinCtrl.supported, false);
+    assert.equal(macWinCtrl.start(), false);
+  });
+
+  it("drives native macOS floating NSPanel + WKWebView via built-in JXA controller", () => {
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("WKWebView"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("NSFloatingWindowLevel"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("antigravity"));
+    assert.ok(MAC_MINI_WINDOW_JXA.includes("NSFileHandleReadCompletionNotification"));
+
+    const written: string[] = [];
+    const spawns: Array<{ cmd: string; args: readonly string[]; opts: Record<string, unknown> }> = [];
+    let killed = false;
+
+    const macCtrl = createMacMiniController({
+      platform: "darwin",
+      initialMode: "smart",
+      existsSync: (p) => p === "/usr/bin/osascript",
+      spawnFn: (cmd, args, opts) => {
+        spawns.push({ cmd, args, opts: opts as Record<string, unknown> });
+        return {
+          stdin: {
+            writable: true,
+            write: (chunk: string) => {
+              written.push(chunk);
+              return true;
+            },
+            end: () => {},
+          },
+          on: () => {},
+          kill: () => {
+            killed = true;
+          },
+          unref: () => {},
+        } as never;
+      },
+    });
+
+    assert.equal(macCtrl.supported, true);
+    const bad = macCtrl.openOrFocus("https://evil.example/");
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, "invalid_mini_url");
+
+    const opened = macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      theme: "dark",
+    });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.launched, true);
+    assert.equal(opened.browser, "webkit");
+    assert.equal(opened.alwaysOnTopSupported, true);
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]?.cmd, "/usr/bin/osascript");
+    assert.equal(spawns[0]?.opts.shell, false);
+
+    // Second open focuses existing panel instead of spawning a duplicate.
+    const focused = macCtrl.openOrFocus("http://127.0.0.1:41234/?surface=mini&token=abc");
+    assert.equal(focused.ok, true);
+    assert.equal(focused.focusedExisting, true);
+    assert.equal(spawns.length, 1);
+
+    assert.equal(macCtrl.setOnTopMode("always"), true);
+    assert.equal(macCtrl.setOnTopMode("off"), true);
+    assert.equal(macCtrl.closeWindow(), true);
+    macCtrl.stop();
+
+    assert.deepEqual(written, ["focus\n", "mode:always\n", "mode:off\n", "close\n"]);
+    assert.equal(killed, true);
+
+    const winMacCtrl = createMacMiniController({ platform: "win32" });
+    assert.equal(winMacCtrl.supported, false);
   });
 });

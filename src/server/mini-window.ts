@@ -239,6 +239,7 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "$targetTitle = $env:CONTEXT_TALLY_MINI_TITLE",
   "$action = $env:CONTEXT_TALLY_MINI_WIN_ACTION",
   "$wantPin = $env:CONTEXT_TALLY_MINI_PIN -eq '1'",
+  "$hideBorder = $env:CONTEXT_TALLY_MINI_HIDE_BORDER -ne '0'",
   "$wantDedupe = $env:CONTEXT_TALLY_MINI_DEDUPE -eq '1'",
   "$exactOnly = $env:CONTEXT_TALLY_MINI_EXACT_ONLY -eq '1'",
   "$excludeRaw = $env:CONTEXT_TALLY_MINI_EXCLUDE_HWNDS",
@@ -289,10 +290,10 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "  public static void EnableDpiAwareness() {",
   "    try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {}",
   "  }",
-  "  public static void HideBorder(IntPtr hWnd) {",
+  "  public static void SetHideBorder(IntPtr hWnd, bool hide) {",
   "    try {",
-  "      uint colorNone = 0xFFFFFFFE;",
-  "      DwmSetWindowAttribute(hWnd, 34, ref colorNone, 4);",
+  "      uint color = hide ? 0xFFFFFFFE : 0xFFFFFFFF;",
+  "      DwmSetWindowAttribute(hWnd, 34, ref color, 4);",
   "    } catch {}",
   "  }",
   "  public static bool IsTopMost(IntPtr hWnd) {",
@@ -393,7 +394,7 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "$SWP_SHOWWINDOW = 0x0040",
   "if ($action -eq 'focus') {",
   "  if ([CtMiniWin32]::IsIconic($hWnd)) { [void][CtMiniWin32]::ShowWindow($hWnd, 9) }",
-  "  [CtMiniWin32]::HideBorder($hWnd)",
+  "  [CtMiniWin32]::SetHideBorder($hWnd, $hideBorder)",
   "  if ($wantPin) { [void][CtMiniWin32]::SetWindowPos($hWnd, $HWND_TOPMOST, 0, 0, 0, 0, $SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_SHOWWINDOW) }",
   "  [void][CtMiniWin32]::SetForegroundWindow($hWnd)",
   "  $isTop = if ([CtMiniWin32]::IsTopMost($hWnd)) { '1' } else { '0' }",
@@ -417,7 +418,7 @@ export const WIN32_MINI_WINDOW_HELPER_PS = [
   "$x = [Math]::Max($work.Left + $margin, $work.Right - $physW - $margin)",
   "$y = [Math]::Max($work.Top + $margin, $work.Bottom - $physH - $margin)",
   "$insertAfter = if ($wantPin) { $HWND_TOPMOST } else { $HWND_NOTOPMOST }",
-  "[CtMiniWin32]::HideBorder($hWnd)",
+  "[CtMiniWin32]::SetHideBorder($hWnd, $hideBorder)",
   "[void][CtMiniWin32]::SetWindowPos($hWnd, $insertAfter, $x, $y, $physW, $physH, $SWP_SHOWWINDOW)",
   "$isTop = if ([CtMiniWin32]::IsTopMost($hWnd)) { '1' } else { '0' }",
   "Write-Output ('CONFIGURED:' + $isTop)",
@@ -778,7 +779,7 @@ export async function openMiniWindow(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Persistent Windows companion controller (Smart On-Top, frameless, drag)    */
+/* Persistent Windows companion controller (Smart On-Top, DWM border, drag)   */
 /* -------------------------------------------------------------------------- */
 
 export const WIN32_MINI_CONTROLLER_PS = [
@@ -786,6 +787,7 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "$targetTitle = $env:CONTEXT_TALLY_MINI_TITLE",
   "$initMode = $env:CONTEXT_TALLY_MINI_ONTOP_MODE",
   "if ($initMode -ne 'always' -and $initMode -ne 'off') { $initMode = 'smart' }",
+  "$initHideBorder = $env:CONTEXT_TALLY_MINI_HIDE_BORDER -ne '0'",
   "$waitMs = 8000; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_WAIT_MS, [ref]$waitMs)",
   "if ([string]::IsNullOrWhiteSpace($targetTitle)) { exit 0 }",
   "Add-Type -TypeDefinition @'",
@@ -817,8 +819,8 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "  [DllImport(\"user32.dll\")] public static extern short GetAsyncKeyState(int vKey);",
   "  [DllImport(\"dwmapi.dll\")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int dwAttribute, ref uint pvAttribute, int cbAttribute);",
   "  public static void EnableDpiAwareness() { try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {} }",
-  "  public static void HideBorder(IntPtr hWnd) {",
-  "    try { uint colorNone = 0xFFFFFFFE; DwmSetWindowAttribute(hWnd, 34, ref colorNone, 4); } catch {}",
+  "  public static void SetHideBorder(IntPtr hWnd, bool hide) {",
+  "    try { uint color = hide ? 0xFFFFFFFE : 0xFFFFFFFF; DwmSetWindowAttribute(hWnd, 34, ref color, 4); } catch {}",
   "  }",
   "  public static bool IsTopMost(IntPtr hWnd) { return (GetWindowLong(hWnd, -20) & 0x0008) != 0; }",
   "  public static string GetProcName(IntPtr hWnd) {",
@@ -859,13 +861,13 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "      Thread.Sleep(8);",
   "    }",
   "  }",
-  "  public static void Loop(string title, string initialMode, int waitMs) {",
+  "  public static void Loop(string title, string initialMode, bool initialHideBorder, int waitMs) {",
   "    EnableDpiAwareness();",
   "    DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(500, waitMs));",
   "    IntPtr hWnd = FindMiniWindow(title);",
   "    while (hWnd == IntPtr.Zero && DateTime.UtcNow < deadline) { Thread.Sleep(100); hWnd = FindMiniWindow(title); }",
   "    if (hWnd == IntPtr.Zero) return;",
-  "    HideBorder(hWnd);",
+  "    SetHideBorder(hWnd, initialHideBorder);",
   "    string mode = initialMode;",
   "    var queue = new ConcurrentQueue<string>();",
   "    bool stdinClosed = false;",
@@ -886,6 +888,8 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "        if (cmd == \"mode:smart\") { mode = \"smart\"; lastAppliedZ = \"\"; }",
   "        else if (cmd == \"mode:always\") { mode = \"always\"; lastAppliedZ = \"\"; }",
   "        else if (cmd == \"mode:off\") { mode = \"off\"; lastAppliedZ = \"\"; }",
+  "        else if (cmd == \"border:hide\") { SetHideBorder(hWnd, true); }",
+  "        else if (cmd == \"border:show\") { SetHideBorder(hWnd, false); }",
   "        else if (cmd == \"drag\") { RunDrag(hWnd); }",
   "        else if (cmd == \"close\") { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); return; }",
   "      }",
@@ -920,13 +924,14 @@ export const WIN32_MINI_CONTROLLER_PS = [
   "  }",
   "}",
   "'@",
-  "[CtMiniCtrlWin32]::Loop($targetTitle, $initMode, $waitMs)",
+  "[CtMiniCtrlWin32]::Loop($targetTitle, $initMode, $initHideBorder, $waitMs)",
 ].join("\n");
 
 export type Win32MiniController = {
   readonly supported: boolean;
   start(): boolean;
   setOnTopMode(mode: MiniOnTopMode): boolean;
+  setHideBorder(hide: boolean): boolean;
   startDrag(): boolean;
   closeWindow(): boolean;
   stop(): void;
@@ -935,6 +940,7 @@ export type Win32MiniController = {
 export function createWin32MiniController(opts: {
   title?: string;
   initialMode?: MiniOnTopMode;
+  initialHideBorder?: boolean;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   spawnFn?: MiniSpawnFn;
@@ -944,6 +950,7 @@ export function createWin32MiniController(opts: {
   const supported = platform === "win32";
   const title = opts.title ?? MINI_WINDOW_TITLE;
   let currentMode: MiniOnTopMode = opts.initialMode ?? "smart";
+  let currentHideBorder = opts.initialHideBorder !== false;
   let child: ChildProcess | null = null;
 
   function ensureStarted(): boolean {
@@ -964,6 +971,7 @@ export function createWin32MiniController(opts: {
             ...env,
             CONTEXT_TALLY_MINI_TITLE: title,
             CONTEXT_TALLY_MINI_ONTOP_MODE: currentMode,
+            CONTEXT_TALLY_MINI_HIDE_BORDER: currentHideBorder ? "1" : "0",
             CONTEXT_TALLY_MINI_WAIT_MS: "8000",
           },
         },
@@ -1005,8 +1013,328 @@ export function createWin32MiniController(opts: {
       currentMode = mode;
       return sendCommand(`mode:${mode}`);
     },
+    setHideBorder(hide: boolean): boolean {
+      currentHideBorder = hide;
+      return sendCommand(hide ? "border:hide" : "border:show");
+    },
     startDrag(): boolean {
       return sendCommand("drag");
+    },
+    closeWindow(): boolean {
+      return sendCommand("close");
+    },
+    stop(): void {
+      const active = child;
+      child = null;
+      if (!active) return;
+      try {
+        active.stdin?.end?.();
+      } catch {
+        // Best-effort close.
+      }
+      try {
+        active.kill?.();
+      } catch {
+        // Best-effort kill.
+      }
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Native macOS floating NSPanel + WKWebView controller (via built-in JXA)    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Self-contained JavaScript for Automation (JXA) script run by macOS's built-in
+ * `/usr/bin/osascript -l JavaScript`. Hosts the local loopback mini UI inside a
+ * native Cocoa `NSPanel` + `WKWebView`, providing real `NSFloatingWindowLevel`
+ * always-on-top and Smart On-Top (only above Antigravity) without Accessibility
+ * permissions, external dependencies, or compiled binaries.
+ */
+export const MAC_MINI_WINDOW_JXA = [
+  "ObjC.import('Cocoa');",
+  "ObjC.import('WebKit');",
+  "ObjC.import('Foundation');",
+  "var procEnv = $.NSProcessInfo.processInfo.environment;",
+  "function readEnv(key, fallback) {",
+  "  var val = procEnv.objectForKey(key);",
+  "  return val && !val.isNil() ? ObjC.unwrap(val) : fallback;",
+  "}",
+  "var targetUrl = readEnv('CONTEXT_TALLY_MINI_URL', '');",
+  "if (!targetUrl) { $.exit(0); }",
+  "var initTitle = readEnv('CONTEXT_TALLY_MINI_TITLE', 'Context Tally Mini');",
+  "var reqW = Math.max(260, Math.min(900, parseInt(readEnv('CONTEXT_TALLY_MINI_WIDTH', '360'), 10) || 360));",
+  "var reqH = Math.max(160, Math.min(900, parseInt(readEnv('CONTEXT_TALLY_MINI_HEIGHT', '420'), 10) || 420));",
+  "var mode = readEnv('CONTEXT_TALLY_MINI_ONTOP_MODE', 'smart');",
+  "if (mode !== 'always' && mode !== 'off') { mode = 'smart'; }",
+  "var theme = readEnv('CONTEXT_TALLY_MINI_THEME', 'dark');",
+  "var app = $.NSApplication.sharedApplication;",
+  "app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);",
+  "var screen = $.NSScreen.mainScreen;",
+  "var vf = screen ? screen.visibleFrame : $.NSMakeRect(0, 0, 1280, 800);",
+  "var margin = 24;",
+  "var posX = Math.max(vf.origin.x + margin, vf.origin.x + vf.size.width - reqW - margin);",
+  "var posY = vf.origin.y + margin;",
+  "var rect = $.NSMakeRect(posX, posY, reqW, reqH);",
+  "var styleMask = $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskClosable | $.NSWindowStyleMaskMiniaturizable | $.NSWindowStyleMaskResizable;",
+  "var win = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(rect, styleMask, $.NSBackingStoreBuffered, false);",
+  "win.title = initTitle;",
+  "win.hidesOnDeactivate = false;",
+  "win.floatingPanel = mode !== 'off';",
+  "win.level = mode === 'off' ? $.NSNormalWindowLevel : $.NSFloatingWindowLevel;",
+  "win.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary;",
+  "win.titlebarAppearsTransparent = true;",
+  "win.movableByWindowBackground = true;",
+  "win.minSize = $.NSMakeSize(260, 160);",
+  "if (theme === 'dark') {",
+  "  win.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameDarkAqua);",
+  "  win.backgroundColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(15 / 255, 17 / 255, 21 / 255, 1.0);",
+  "} else {",
+  "  win.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameAqua);",
+  "  win.backgroundColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(1.0, 1.0, 1.0, 1.0);",
+  "}",
+  "var cfg = $.WKWebViewConfiguration.alloc.init;",
+  "var webView = $.WKWebView.alloc.initWithFrameConfiguration(win.contentView.bounds, cfg);",
+  "webView.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;",
+  "var nsUrl = $.NSURL.URLWithString(targetUrl);",
+  "webView.loadRequest($.NSURLRequest.requestWithURL(nsUrl));",
+  "win.contentView.addSubview(webView);",
+  "var selfPid = $.NSProcessInfo.processInfo.processIdentifier;",
+  "var stdinBuf = '';",
+  "var lastLevel = -1;",
+  "function applyLevel() {",
+  "  var wantFloat = false;",
+  "  if (mode === 'always') {",
+  "    wantFloat = true;",
+  "  } else if (mode === 'smart') {",
+  "    var front = $.NSWorkspace.sharedWorkspace.frontmostApplication;",
+  "    var fPid = front ? front.processIdentifier : -1;",
+  "    var fName = front && front.localizedName && !front.localizedName.isNil() ? ObjC.unwrap(front.localizedName).toLowerCase() : '';",
+  "    var fBid = front && front.bundleIdentifier && !front.bundleIdentifier.isNil() ? ObjC.unwrap(front.bundleIdentifier).toLowerCase() : '';",
+  "    wantFloat = fPid === selfPid || fName.indexOf('antigravity') >= 0 || fBid.indexOf('antigravity') >= 0;",
+  "  }",
+  "  var nextLevel = wantFloat ? $.NSFloatingWindowLevel : $.NSNormalWindowLevel;",
+  "  if (nextLevel !== lastLevel) {",
+  "    win.floatingPanel = wantFloat;",
+  "    win.level = nextLevel;",
+  "    lastLevel = nextLevel;",
+  "  }",
+  "}",
+  "function handleCommand(cmd) {",
+  "  if (cmd === 'mode:smart') { mode = 'smart'; lastLevel = -1; applyLevel(); }",
+  "  else if (cmd === 'mode:always') { mode = 'always'; lastLevel = -1; applyLevel(); }",
+  "  else if (cmd === 'mode:off') { mode = 'off'; lastLevel = -1; applyLevel(); }",
+  "  else if (cmd === 'focus') { win.deminiaturize(null); win.orderFrontRegardless(); app.activateIgnoringOtherApps(true); }",
+  "  else if (cmd === 'close') { win.close(); app.terminate(null); }",
+  "}",
+  "var stdinHandle = $.NSFileHandle.fileHandleWithStandardInput;",
+  "ObjC.registerSubclass({",
+  "  name: 'CtMiniMacDelegate',",
+  "  superclass: 'NSObject',",
+  "  protocols: ['NSWindowDelegate'],",
+  "  methods: {",
+  "    'windowWillClose:': {",
+  "      types: ['void', ['id']],",
+  "      implementation: function () { app.terminate(null); }",
+  "    },",
+  "    'onTick:': {",
+  "      types: ['void', ['id']],",
+  "      implementation: function () {",
+  "        try {",
+  "          var pageTitle = webView.title;",
+  "          if (pageTitle && !pageTitle.isNil()) {",
+  "            var str = ObjC.unwrap(pageTitle);",
+  "            if (str && str !== ObjC.unwrap(win.title)) { win.title = str; }",
+  "          }",
+  "        } catch (e) {}",
+  "        try { applyLevel(); } catch (e) {}",
+  "      }",
+  "    },",
+  "    'onStdinRead:': {",
+  "      types: ['void', ['id']],",
+  "      implementation: function (notif) {",
+  "        try {",
+  "          var data = notif.userInfo.objectForKey($.NSFileHandleNotificationDataItem);",
+  "          if (!data || data.isNil() || data.length === 0) { app.terminate(null); return; }",
+  "          var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);",
+  "          if (text && !text.isNil()) {",
+  "            stdinBuf += ObjC.unwrap(text);",
+  "            var lines = stdinBuf.split('\\n');",
+  "            stdinBuf = lines.pop() || '';",
+  "            for (var i = 0; i < lines.length; i += 1) {",
+  "              var trimmed = lines[i].trim();",
+  "              if (trimmed) handleCommand(trimmed);",
+  "            }",
+  "          }",
+  "          stdinHandle.readInBackgroundAndNotify();",
+  "        } catch (e) { app.terminate(null); }",
+  "      }",
+  "    }",
+  "  }",
+  "});",
+  "var delegate = $.CtMiniMacDelegate.alloc.init;",
+  "win.delegate = delegate;",
+  "$.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(delegate, 'onStdinRead:', $.NSFileHandleReadCompletionNotification, stdinHandle);",
+  "stdinHandle.readInBackgroundAndNotify();",
+  "$.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.25, delegate, 'onTick:', null, true);",
+  "applyLevel();",
+  "win.makeKeyAndOrderFront(null);",
+  "app.activateIgnoringOtherApps(true);",
+  "app.run();",
+].join("\n");
+
+export type MacMiniController = {
+  readonly supported: boolean;
+  isRunning(): boolean;
+  openOrFocus(
+    url: string,
+    opts?: { width?: number; height?: number; theme?: "light" | "dark" },
+  ): MiniWindowResult;
+  setOnTopMode(mode: MiniOnTopMode): boolean;
+  closeWindow(): boolean;
+  stop(): void;
+};
+
+export function createMacMiniController(opts: {
+  title?: string;
+  initialMode?: MiniOnTopMode;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  existsSync?: (p: string) => boolean;
+  spawnFn?: MiniSpawnFn;
+} = {}): MacMiniController {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const checkExists = opts.existsSync ?? fs.existsSync;
+  const osascriptPath = "/usr/bin/osascript";
+  const supported = platform === "darwin" && checkExists(osascriptPath);
+  const title = opts.title ?? MINI_WINDOW_TITLE;
+  let currentMode: MiniOnTopMode = opts.initialMode ?? "smart";
+  let child: ChildProcess | null = null;
+
+  function isAlive(): boolean {
+    return child !== null && Boolean(child.stdin?.writable);
+  }
+
+  function sendCommand(line: string): boolean {
+    if (!isAlive()) return false;
+    try {
+      child?.stdin?.write(`${line}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    supported,
+    isRunning(): boolean {
+      return isAlive();
+    },
+    openOrFocus(url, openOpts = {}): MiniWindowResult {
+      if (!supported) {
+        return {
+          ok: false,
+          launched: false,
+          focusedExisting: false,
+          mode: "none",
+          browser: "none",
+          alwaysOnTopSupported: false,
+          alwaysOnTop: false,
+          error: "unsupported_platform",
+        };
+      }
+      if (!isSafeLoopbackUrl(url)) {
+        return {
+          ok: false,
+          launched: false,
+          focusedExisting: false,
+          mode: "none",
+          browser: "none",
+          alwaysOnTopSupported: true,
+          alwaysOnTop: false,
+          error: "invalid_mini_url",
+        };
+      }
+      if (!opts.spawnFn && isMiniLaunchSuppressed(env)) {
+        return {
+          ok: false,
+          launched: false,
+          focusedExisting: false,
+          mode: "none",
+          browser: "none",
+          alwaysOnTopSupported: true,
+          alwaysOnTop: false,
+          error: "suppressed_in_test",
+        };
+      }
+      if (isAlive() && sendCommand("focus")) {
+        return {
+          ok: true,
+          launched: false,
+          focusedExisting: true,
+          mode: "app",
+          browser: "webkit",
+          alwaysOnTopSupported: true,
+          alwaysOnTop: currentMode !== "off",
+        };
+      }
+
+      const { width: safeW, height: safeH } = clampMiniDimensions(openOpts.width, openOpts.height);
+      const spawnFn = opts.spawnFn ?? (spawn as unknown as MiniSpawnFn);
+      try {
+        const next = spawnFn(
+          osascriptPath,
+          ["-l", "JavaScript", "-e", MAC_MINI_WINDOW_JXA],
+          {
+            stdio: ["pipe", "ignore", "ignore"],
+            shell: false,
+            env: {
+              ...env,
+              CONTEXT_TALLY_MINI_URL: url,
+              CONTEXT_TALLY_MINI_TITLE: title,
+              CONTEXT_TALLY_MINI_WIDTH: String(safeW),
+              CONTEXT_TALLY_MINI_HEIGHT: String(safeH),
+              CONTEXT_TALLY_MINI_ONTOP_MODE: currentMode,
+              CONTEXT_TALLY_MINI_THEME: openOpts.theme ?? "dark",
+            },
+          },
+        );
+        next?.on?.("exit", () => {
+          if (child === next) child = null;
+        });
+        next?.on?.("error", () => {
+          if (child === next) child = null;
+        });
+        next?.unref?.();
+        child = next;
+        return {
+          ok: true,
+          launched: true,
+          focusedExisting: false,
+          mode: "app",
+          browser: "webkit",
+          alwaysOnTopSupported: true,
+          alwaysOnTop: currentMode !== "off",
+        };
+      } catch (error) {
+        child = null;
+        return {
+          ok: false,
+          launched: false,
+          focusedExisting: false,
+          mode: "none",
+          browser: "none",
+          alwaysOnTopSupported: true,
+          alwaysOnTop: false,
+          error: classifyProcessError(error, "macos_launch_failed"),
+        };
+      }
+    },
+    setOnTopMode(mode: MiniOnTopMode): boolean {
+      currentMode = mode;
+      return sendCommand(`mode:${mode}`);
     },
     closeWindow(): boolean {
       return sendCommand("close");

@@ -264,8 +264,8 @@ let restartRequired = false;
 let miniOpening = false;
 let miniOnTopMode: MiniOnTopMode = "off";
 let miniAlwaysOnTopSupported = false;
-let miniFrameless = false;
-let miniFramelessSupported = false;
+let miniHideBorder = false;
+let miniHideBorderSupported = false;
 let miniConnected = true;
 let lastMiniRequestSeq = 0;
 let lastMiniPollAt = 0;
@@ -301,8 +301,8 @@ function syncMiniView(): void {
     connected: miniConnected,
     onTopMode: miniOnTopMode,
     alwaysOnTopSupported: miniAlwaysOnTopSupported,
-    frameless: miniFrameless,
-    framelessSupported: miniFramelessSupported,
+    hideBorder: miniHideBorder,
+    hideBorderSupported: miniHideBorderSupported,
   });
 }
 
@@ -2198,10 +2198,10 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
         }
       });
     },
-    onWindowAction: (action, frameless) => {
-      void bridge.windowAction(action, frameless).then((res) => {
-        if (action === "frameless" && res.ok && typeof res.frameless === "boolean") {
-          miniFrameless = res.frameless;
+    onWindowAction: (action, hideBorder) => {
+      void bridge.windowAction(action, hideBorder).then((res) => {
+        if (action === "border" && res.ok && typeof res.hideBorder === "boolean") {
+          miniHideBorder = res.hideBorder;
           syncMiniView();
         }
       });
@@ -2213,8 +2213,8 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
   if (initialState !== null) {
     miniAlwaysOnTopSupported = initialState.alwaysOnTopSupported;
     miniOnTopMode = initialState.onTopMode;
-    miniFramelessSupported = initialState.framelessSupported;
-    miniFrameless = initialState.frameless;
+    miniHideBorderSupported = initialState.hideBorderSupported;
+    miniHideBorder = initialState.hideBorder;
     lastMiniRequestSeq = initialState.requestSeq;
   }
   syncMiniView();
@@ -2231,8 +2231,8 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
         if (!nextState) return;
         miniAlwaysOnTopSupported = nextState.alwaysOnTopSupported;
         miniOnTopMode = nextState.onTopMode;
-        miniFramelessSupported = nextState.framelessSupported;
-        miniFrameless = nextState.frameless;
+        miniHideBorderSupported = nextState.hideBorderSupported;
+        miniHideBorder = nextState.hideBorder;
         syncMiniView();
         if (nextState.requestSeq > lastMiniRequestSeq) {
           lastMiniRequestSeq = nextState.requestSeq;

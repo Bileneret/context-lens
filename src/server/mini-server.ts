@@ -87,13 +87,13 @@ export type MiniOnTopModeHandler = (mode: MiniOnTopMode) => Promise<{
 }>;
 
 export type MiniWindowActionRequest = {
-  action: "drag" | "resize" | "close" | "frameless";
-  frameless?: boolean;
+  action: "drag" | "close" | "border";
+  hideBorder?: boolean;
 };
 
 export type MiniWindowActionHandler = (
   req: MiniWindowActionRequest,
-) => Promise<{ ok: boolean; frameless?: boolean; error?: string }>;
+) => Promise<{ ok: boolean; hideBorder?: boolean; error?: string }>;
 
 export type MiniServer = {
   readonly port: number;
@@ -102,7 +102,7 @@ export type MiniServer = {
   buildMiniUrl(opts?: { conversationId?: string | null; theme?: "light" | "dark" }): string;
   setAlwaysOnTopState(pinned: boolean): void;
   setOnTopModeState(mode: MiniOnTopMode): void;
-  setFramelessState(frameless: boolean): void;
+  setHideBorderState(hideBorder: boolean): void;
   setRequestedConversation(conversationId: string | null): void;
   close(): Promise<void>;
 };
@@ -225,16 +225,17 @@ export async function createMiniServer(opts: {
   alwaysOnTopSupported?: boolean;
   initialAlwaysOnTop?: boolean;
   initialOnTopMode?: MiniOnTopMode;
-  framelessSupported?: boolean;
-  initialFrameless?: boolean;
+  hideBorderSupported?: boolean;
+  initialHideBorder?: boolean;
 }): Promise<MiniServer> {
   const token = randomBytes(32).toString("hex");
-  const alwaysOnTopSupported = opts.alwaysOnTopSupported ?? process.platform === "win32";
+  const alwaysOnTopSupported =
+    opts.alwaysOnTopSupported ?? (process.platform === "win32" || process.platform === "darwin");
   let onTopMode: MiniOnTopMode = !alwaysOnTopSupported
     ? "off"
     : opts.initialOnTopMode ?? (opts.initialAlwaysOnTop ? "always" : "off");
-  const framelessSupported = opts.framelessSupported ?? false;
-  let frameless = Boolean(framelessSupported && (opts.initialFrameless ?? false));
+  const hideBorderSupported = opts.hideBorderSupported ?? false;
+  let hideBorder = Boolean(hideBorderSupported && (opts.initialHideBorder ?? false));
   let requestedConversationId: string | null = null;
   let requestSeq = 0;
 
@@ -298,8 +299,8 @@ export async function createMiniServer(opts: {
           onTopMode,
           alwaysOnTop: onTopMode !== "off",
           alwaysOnTopSupported,
-          frameless,
-          framelessSupported,
+          hideBorder,
+          hideBorderSupported,
           requestedConversationId,
           requestSeq,
         });
@@ -373,34 +374,29 @@ export async function createMiniServer(opts: {
           return;
         }
         const action = body.value.action;
-        if (
-          action !== "drag" &&
-          action !== "resize" &&
-          action !== "close" &&
-          action !== "frameless"
-        ) {
+        if (action !== "drag" && action !== "close" && action !== "border") {
           sendJson(res, 400, { error: "invalid_window_action" });
           return;
         }
-        if (action === "frameless" && typeof body.value.frameless !== "boolean") {
-          sendJson(res, 400, { error: "invalid_frameless_flag" });
+        if (action === "border" && typeof body.value.hideBorder !== "boolean") {
+          sendJson(res, 400, { error: "invalid_border_flag" });
           return;
         }
         if (!opts.onWindowAction) {
-          sendJson(res, 200, { ok: false, frameless, error: "unsupported_platform" });
+          sendJson(res, 200, { ok: false, hideBorder, error: "unsupported_platform" });
           return;
         }
         const actionReq: MiniWindowActionRequest =
-          action === "frameless"
-            ? { action, frameless: body.value.frameless as boolean }
+          action === "border"
+            ? { action, hideBorder: body.value.hideBorder as boolean }
             : { action };
         const actionRes = await opts.onWindowAction(actionReq);
-        if (actionRes.ok && typeof actionRes.frameless === "boolean") {
-          frameless = framelessSupported && actionRes.frameless;
+        if (actionRes.ok && typeof actionRes.hideBorder === "boolean") {
+          hideBorder = hideBorderSupported && actionRes.hideBorder;
         }
         sendJson(res, 200, {
           ok: actionRes.ok,
-          frameless,
+          hideBorder,
           ...(actionRes.error ? { error: actionRes.error } : {}),
         });
         return;
@@ -492,8 +488,8 @@ export async function createMiniServer(opts: {
     setOnTopModeState(mode: MiniOnTopMode): void {
       onTopMode = alwaysOnTopSupported ? mode : "off";
     },
-    setFramelessState(nextFrameless: boolean): void {
-      frameless = Boolean(framelessSupported && nextFrameless);
+    setHideBorderState(nextHideBorder: boolean): void {
+      hideBorder = Boolean(hideBorderSupported && nextHideBorder);
     },
     setRequestedConversation(conversationId: string | null): void {
       requestedConversationId =

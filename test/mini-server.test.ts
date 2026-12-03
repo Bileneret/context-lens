@@ -247,8 +247,8 @@ describe("mini loopback HTTP server", () => {
       onTopMode: "always",
       alwaysOnTop: true,
       alwaysOnTopSupported: true,
-      frameless: false,
-      framelessSupported: false,
+      hideBorder: false,
+      hideBorderSupported: false,
       requestedConversationId: "chat-next",
       requestSeq: 1,
     });
@@ -275,21 +275,21 @@ describe("mini loopback HTTP server", () => {
 
   it("handles /api/mini/pin modes (smart/always/off) and /api/mini/window actions", async () => {
     const modeCalls: string[] = [];
-    const windowActions: Array<{ action: string; frameless?: boolean }> = [];
+    const windowActions: Array<{ action: string; hideBorder?: boolean }> = [];
     const server = await createMiniServer({
       loadHtml: () => "<html></html>",
       dispatchTool: async () => ({ structuredContent: {} }),
       alwaysOnTopSupported: true,
       initialOnTopMode: "smart",
-      framelessSupported: true,
-      initialFrameless: true,
+      hideBorderSupported: true,
+      initialHideBorder: true,
       setOnTopMode: async (mode) => {
         modeCalls.push(mode);
         return { ok: true, supported: true, mode };
       },
       onWindowAction: async (req) => {
         windowActions.push(req);
-        return { ok: true, frameless: req.frameless ?? true };
+        return { ok: true, hideBorder: req.hideBorder ?? true };
       },
     });
     activeServers.push(server);
@@ -318,15 +318,15 @@ describe("mini loopback HTTP server", () => {
     });
     assert.equal(dragRes.status, 200);
 
-    const frameRes = await rawRequest({
+    const borderRes = await rawRequest({
       port: server.port,
       method: "POST",
       path: "/api/mini/window",
       headers: { "Content-Type": "application/json", "X-Context-Tally-Token": server.token },
-      body: JSON.stringify({ action: "frameless", frameless: false }),
+      body: JSON.stringify({ action: "border", hideBorder: false }),
     });
-    assert.equal(frameRes.status, 200);
-    assert.equal((JSON.parse(frameRes.body) as { frameless: boolean }).frameless, false);
+    assert.equal(borderRes.status, 200);
+    assert.equal((JSON.parse(borderRes.body) as { hideBorder: boolean }).hideBorder, false);
 
     const badAction = await rawRequest({
       port: server.port,
@@ -340,7 +340,7 @@ describe("mini loopback HTTP server", () => {
     assert.deepEqual(modeCalls, ["smart"]);
     assert.deepEqual(windowActions, [
       { action: "drag" },
-      { action: "frameless", frameless: false },
+      { action: "border", hideBorder: false },
     ]);
   });
 

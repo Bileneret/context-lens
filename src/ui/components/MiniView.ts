@@ -119,7 +119,7 @@ export type MiniViewOptions = {
   onTogglePinChat: () => void;
   onRefresh: () => void;
   onSetOnTopMode: (mode: MiniOnTopMode) => void;
-  onWindowAction: (action: MiniWindowAction, frameless?: boolean) => void;
+  onWindowAction: (action: MiniWindowAction, hideBorder?: boolean) => void;
 };
 
 export type MiniViewState = {
@@ -131,8 +131,8 @@ export type MiniViewState = {
   connected: boolean;
   onTopMode: MiniOnTopMode;
   alwaysOnTopSupported: boolean;
-  frameless: boolean;
-  framelessSupported: boolean;
+  hideBorder: boolean;
+  hideBorderSupported: boolean;
 };
 
 export type MiniView = {
@@ -142,7 +142,7 @@ export type MiniView = {
 };
 
 const INTERACTIVE_SELECTOR =
-  "button, select, option, input, label, a, textarea, summary, .tally-mini__resize";
+  "button, select, option, input, label, a, textarea, summary";
 
 function alertSummaryText(alert: ContextAlert, locale: Language): string {
   switch (alert.kind) {
@@ -215,19 +215,12 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     if (lastView) renderView(lastView);
   });
 
-  const closeBtn = el("button", {
-    className: "tally-mini__icon-btn tally-mini__close",
-    text: "×",
-    attrs: { type: "button" },
-  });
-  closeBtn.addEventListener("click", () => options.onWindowAction("close"));
-
   const topBar = el("header", {
     className: "tally-mini__topbar",
     children: [
       el("div", { className: "tally-mini__ident", children: [statusDot, titleEl, deltaBadge] }),
       scaleGroup,
-      el("div", { className: "tally-mini__win-btns", children: [settingsBtn, closeBtn] }),
+      el("div", { className: "tally-mini__win-btns", children: [settingsBtn] }),
     ],
   });
 
@@ -462,19 +455,19 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     children: [onTopLabel, onTopGroup],
   });
 
-  const framelessInput = el("input", { attrs: { type: "checkbox" } });
-  framelessInput.addEventListener("change", () => {
-    options.onWindowAction("frameless", framelessInput.checked);
+  const hideBorderInput = el("input", { attrs: { type: "checkbox" } });
+  hideBorderInput.addEventListener("change", () => {
+    options.onWindowAction("border", hideBorderInput.checked);
   });
-  const framelessText = el("span", { className: "tally-check__text" });
-  const framelessLabel = el("label", {
+  const hideBorderText = el("span", { className: "tally-check__text" });
+  const hideBorderLabel = el("label", {
     className: "tally-check",
-    children: [framelessInput, framelessText],
+    children: [hideBorderInput, hideBorderText],
   });
 
   const windowGroup = el("fieldset", {
     className: "tally-settings__group",
-    children: [windowLegend, onTopRow, framelessLabel],
+    children: [windowLegend, onTopRow, hideBorderLabel],
   });
 
   const settingsPage = el("div", {
@@ -483,20 +476,9 @@ export function createMiniView(options: MiniViewOptions): MiniView {
   });
   setHidden(settingsPage, true);
 
-  const resizeGrip = el("div", {
-    className: "tally-mini__resize",
-    attrs: { "aria-hidden": "true" },
-  });
-  resizeGrip.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    options.onWindowAction("resize");
-  });
-
   const element = el("section", {
     className: "tally-mini",
-    children: [topBar, mainPage, settingsPage, resizeGrip],
+    children: [topBar, mainPage, settingsPage],
   });
 
   // Drag the floating window by grabbing any non-interactive inner surface.
@@ -546,10 +528,6 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     setPressed(settingsBtn, settingsOpen);
     settingsBtn.title = t(locale, "mini.settings");
     settingsBtn.setAttribute("aria-label", t(locale, "mini.settings"));
-    closeBtn.title = t(locale, "mini.close");
-    closeBtn.setAttribute("aria-label", t(locale, "mini.close"));
-    setHidden(closeBtn, !view.framelessSupported);
-    setHidden(resizeGrip, !(view.framelessSupported && view.frameless));
 
     setHidden(mainPage, settingsOpen);
     setHidden(settingsPage, !settingsOpen);
@@ -594,7 +572,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     setPressed(barStyleBarBtn, prefs.barStyle === "bar");
     setPressed(barStyleGridBtn, prefs.barStyle === "grid");
     setHidden(barStyleRow, !prefs.showBar);
-    setHidden(windowGroup, !view.alwaysOnTopSupported && !view.framelessSupported);
+    setHidden(windowGroup, !view.alwaysOnTopSupported && !view.hideBorderSupported);
     setText(windowLegend, t(locale, "mini.windowTitle"));
     setText(onTopLabel, t(locale, "mini.onTopLabel"));
     setHidden(onTopRow, !view.alwaysOnTopSupported);
@@ -604,9 +582,9 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     for (const mode of onTopModes) {
       setPressed(onTopBtns.get(mode) ?? null, view.onTopMode === mode);
     }
-    setHidden(framelessLabel, !view.framelessSupported);
-    framelessInput.checked = view.frameless;
-    setText(framelessText, t(locale, "mini.frameless"));
+    setHidden(hideBorderLabel, !view.hideBorderSupported);
+    hideBorderInput.checked = view.hideBorder;
+    setText(hideBorderText, t(locale, "mini.hideBorder"));
 
     if (payload === null) {
       setText(headlineLeft, t(locale, "status.waiting"));
