@@ -260,6 +260,13 @@ export async function createMiniServer(opts: {
         return;
       }
 
+      if (method === "GET" && parsed.pathname === "/favicon.ico") {
+        res.statusCode = 204;
+        res.setHeader("Cache-Control", "no-store");
+        res.end();
+        return;
+      }
+
       if (method === "GET" && (parsed.pathname === "/" || parsed.pathname === "/index.html")) {
         const queryToken = parsed.searchParams.get("token");
         const cookieToken = readCookieToken(req.headers.cookie);

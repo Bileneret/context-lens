@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { t, type MessageKey } from "../src/ui/i18n.ts";
 import {
   DEFAULT_MINI_PREFS,
+  formatMiniWindowTitle,
   loadMiniPrefs,
+  MINI_WINDOW_TITLE_SUFFIX,
   saveMiniPrefs,
 } from "../src/ui/components/MiniView.ts";
 import {
@@ -217,6 +219,20 @@ describe("mini surface UI adaptation", () => {
 
     store.set("context-tally:mini-prefs-v1", "{bad json");
     assert.deepEqual(loadMiniPrefs(storage), DEFAULT_MINI_PREFS);
+  });
+
+  it("formats native OS titlebar text with chat title prefix and matching suffix", () => {
+    assert.equal(formatMiniWindowTitle(null), MINI_WINDOW_TITLE_SUFFIX);
+    assert.equal(formatMiniWindowTitle("   "), MINI_WINDOW_TITLE_SUFFIX);
+    assert.equal(
+      formatMiniWindowTitle("Refactor auth\nflow"),
+      `Refactor auth flow — ${MINI_WINDOW_TITLE_SUFFIX}`,
+    );
+    assert.equal(formatMiniWindowTitle(MINI_WINDOW_TITLE_SUFFIX), MINI_WINDOW_TITLE_SUFFIX);
+    const longTitle = "A".repeat(120);
+    const formatted = formatMiniWindowTitle(longTitle);
+    assert.ok(formatted.endsWith(`… — ${MINI_WINDOW_TITLE_SUFFIX}`));
+    assert.ok(formatted.length < longTitle.length);
   });
 
   it("keeps index.html upstream-clean and provides responsive mini surface styles", () => {

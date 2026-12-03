@@ -385,6 +385,19 @@ body {
   text-overflow: ellipsis;
 }
 
+.tally-mini__delta {
+  flex: 0 0 auto;
+  font-family: var(--cl-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--cl-border);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .tally-mini__scale {
   flex: 0 0 auto;
 }

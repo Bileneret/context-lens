@@ -20,6 +20,7 @@ import {
   allocateGridCells,
   categoryLabel,
   DASH,
+  formatDeltaTokens,
   formatPercent,
   formatTokens,
   hasDrawableBreakdown,
@@ -148,6 +149,24 @@ function alertSummaryText(alert: ContextAlert, locale: Language): string {
   }
 }
 
+export const MINI_WINDOW_TITLE_SUFFIX = "Context Tally Mini";
+
+/**
+ * Formats the native OS window titlebar text for the mini window.
+ * Keeps the active conversation title at the front for compact titlebars
+ * while preserving the {@link MINI_WINDOW_TITLE_SUFFIX} suffix so platform
+ * window helpers can still locate the window reliably.
+ */
+export function formatMiniWindowTitle(chatTitle: string | null | undefined): string {
+  const clean = (chatTitle ?? "").replace(/[\r\n\t]+/g, " ").trim();
+  if (!clean) return MINI_WINDOW_TITLE_SUFFIX;
+  const capped = clean.length > 96 ? `${clean.slice(0, 95).trimEnd()}…` : clean;
+  if (capped.toLowerCase() === MINI_WINDOW_TITLE_SUFFIX.toLowerCase()) {
+    return MINI_WINDOW_TITLE_SUFFIX;
+  }
+  return `${capped} — ${MINI_WINDOW_TITLE_SUFFIX}`;
+}
+
 export function createMiniView(options: MiniViewOptions): MiniView {
   let prefs = loadMiniPrefs(typeof window !== "undefined" ? window.localStorage : null);
   let settingsOpen = false;
@@ -158,6 +177,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
 
   const statusDot = el("span", { className: "tally-mini__dot", attrs: { "aria-hidden": "true" } });
   const titleEl = el("span", { className: "tally-mini__title", text: "Context Tally" });
+  const deltaBadge = el("span", { className: "tally-mini__delta" });
+  setHidden(deltaBadge, true);
 
   const scaleCompactionBtn = el("button", {
     className: "tally-segmented__button",
@@ -196,7 +217,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
   const topBar = el("header", {
     className: "tally-mini__topbar",
     children: [
-      el("div", { className: "tally-mini__ident", children: [statusDot, titleEl] }),
+      el("div", { className: "tally-mini__ident", children: [statusDot, titleEl, deltaBadge] }),
       scaleGroup,
       el("div", { className: "tally-mini__win-btns", children: [settingsBtn, closeBtn] }),
     ],
@@ -466,7 +487,34 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     statusDot.className = `tally-mini__dot ${
       view.connected ? "tally-mini__dot--ok" : "tally-mini__dot--off"
     }`;
-    setText(titleEl, payload?.conversation?.title || "Context Tally");
+    if (typeof document !== "undefined") {
+      document.title = formatMiniWindowTitle(payload?.conversation?.title);
+    }
+    const modelLabel = payload?.conversation?.model?.trim() || "Context Tally";
+    setText(titleEl, modelLabel);
+    titleEl.title = modelLabel;
+
+    const delta = payload?.delta;
+    if (
+      payload !== null &&
+      delta !== undefined &&
+      delta !== null &&
+      payload.status !== "empty" &&
+      payload.status !== "post_compaction"
+    ) {
+      const formattedDelta = formatDeltaTokens(delta.tokens);
+      const tone = delta.tokens > 0 ? "up" : delta.tokens < 0 ? "down" : "flat";
+      setHidden(deltaBadge, false);
+      setText(deltaBadge, formattedDelta);
+      deltaBadge.className = `tally-mini__delta tally-header__delta--${tone}`;
+      deltaBadge.title = delta.driverLabel
+        ? t(locale, "header.deltaDriver", { delta: formattedDelta, driver: delta.driverLabel })
+        : t(locale, "header.deltaTitle", { delta: formattedDelta });
+    } else {
+      setHidden(deltaBadge, true);
+      setText(deltaBadge, "");
+      deltaBadge.removeAttribute("title");
+    }
 
     setPressed(settingsBtn, settingsOpen);
     settingsBtn.title = t(locale, "mini.settings");

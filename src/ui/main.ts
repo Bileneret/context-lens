@@ -2008,9 +2008,64 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+/**
+ * Reuses the bundled upstream SVG brand mark (`svg.tally__mark`) as the mini
+ * window's favicon, rasterising a 64×64 PNG data URL so Chromium `--app=`
+ * updates the native OS window titlebar and taskbar icon reliably at any DPI.
+ */
+function installMiniFavicon(): void {
+  const mark = document.querySelector("svg.tally__mark");
+  if (!(mark instanceof SVGElement)) return;
+  const clone = mark.cloneNode(true) as SVGElement;
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("width", "128");
+  clone.setAttribute("height", "128");
+  clone.removeAttribute("class");
+  clone.removeAttribute("aria-hidden");
+  clone.removeAttribute("focusable");
+
+  const svgMarkup = new XMLSerializer().serializeToString(clone);
+  const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+
+  const setIconLink = (href: string, type: string, sizes?: string): void => {
+    let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "icon";
+      document.head.append(link);
+    }
+    link.type = type;
+    if (sizes) link.setAttribute("sizes", sizes);
+    else link.removeAttribute("sizes");
+    link.href = href;
+  };
+
+  setIconLink(svgUrl, "image/svg+xml");
+
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, 64, 64);
+      const pngUrl = canvas.toDataURL("image/png");
+      if (pngUrl.startsWith("data:image/png")) {
+        setIconLink(pngUrl, "image/png", "64x64");
+      }
+    } catch {
+      // SVG favicon above remains active.
+    }
+  };
+  img.src = svgUrl;
+}
+
 async function startMiniMode(bridge: MiniBridge): Promise<void> {
   document.documentElement.dataset.surface = "mini";
   document.title = "Context Tally Mini";
+  installMiniFavicon();
 
   try {
     if (bridge.params.token) {
