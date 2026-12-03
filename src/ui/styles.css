@@ -703,31 +703,6 @@ body {
   color: var(--cl-fg-muted);
 }
 
-.tally-mini__range-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 130px;
-  max-width: 170px;
-}
-
-.tally-mini__range {
-  flex: 1 1 auto;
-  min-width: 0;
-  accent-color: var(--cl-accent);
-  cursor: pointer;
-}
-
-.tally-mini__range-val {
-  flex: 0 0 auto;
-  min-width: 34px;
-  text-align: right;
-  font-family: var(--cl-mono);
-  font-size: 11px;
-  color: var(--cl-fg-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .tally-mini__resize {
   position: fixed;
   right: 2px;

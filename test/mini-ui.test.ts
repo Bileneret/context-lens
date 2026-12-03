@@ -5,7 +5,6 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { t, type MessageKey } from "../src/ui/i18n.ts";
 import {
-  clampMiniBorderPx,
   DEFAULT_MINI_PREFS,
   formatMiniWindowTitle,
   loadMiniPrefs,
@@ -179,7 +178,6 @@ describe("mini surface UI adaptation", () => {
       "mini.barStyle",
       "mini.windowTitle",
       "mini.onTopLabel",
-      "mini.borderLabel",
       "mini.onTop.always",
       "mini.onTop.off",
       "mini.frameless",
@@ -207,11 +205,6 @@ describe("mini surface UI adaptation", () => {
     assert.equal(DEFAULT_MINI_PREFS.showCacheDetails, false);
     assert.equal(DEFAULT_MINI_PREFS.showHeavySteps, false);
     assert.equal(DEFAULT_MINI_PREFS.barStyle, "bar");
-    assert.equal(DEFAULT_MINI_PREFS.borderPx, 0);
-    assert.equal(clampMiniBorderPx(-3), 0);
-    assert.equal(clampMiniBorderPx(42), 10);
-    assert.equal(clampMiniBorderPx(3.6), 4);
-    assert.equal(clampMiniBorderPx("bad"), 0);
     saveMiniPrefs(
       {
         ...DEFAULT_MINI_PREFS,
@@ -219,7 +212,6 @@ describe("mini surface UI adaptation", () => {
         showCache: false,
         showGrowth: true,
         barStyle: "grid",
-        borderPx: 4,
       },
       storage,
     );
@@ -229,16 +221,14 @@ describe("mini surface UI adaptation", () => {
     assert.equal(loaded.showCategories, true);
     assert.equal(loaded.showGrowth, true);
     assert.equal(loaded.barStyle, "grid");
-    assert.equal(loaded.borderPx, 4);
 
     store.set(
       "context-tally:mini-prefs-v1",
-      JSON.stringify({ barStyle: "invalid", showGrowth: true, borderPx: 99 }),
+      JSON.stringify({ barStyle: "invalid", showGrowth: true }),
     );
     const salvaged = loadMiniPrefs(storage);
     assert.equal(salvaged.barStyle, "bar");
     assert.equal(salvaged.showGrowth, true);
-    assert.equal(salvaged.borderPx, 10);
 
     store.set("context-tally:mini-prefs-v1", "{bad json");
     assert.deepEqual(loadMiniPrefs(storage), DEFAULT_MINI_PREFS);
