@@ -202,7 +202,11 @@ function loadAppHtml(): string {
   return `<!doctype html><meta charset="utf-8"><title>Context Tally</title><p>Context Tally UI bundle is missing. Run \`npm run build\`.</p>`;
 }
 
-const dataDir = parseDataDir(process.argv.slice(2));
+const dataDir =
+  parseDataDir(process.argv.slice(2)) ??
+  (parseMiniCliOptions(process.argv.slice(2)).enabled
+    ? path.join(resolveGeminiPaths().antigravityDir, "plugin_data", "agy_context")
+    : null);
 const paths: GeminiPaths = resolveGeminiPaths();
 const startupSettings = loadSettings(dataDir);
 const transcripts = new TranscriptCache();

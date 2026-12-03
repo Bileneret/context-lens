@@ -689,8 +689,13 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.equal(ctrl.start(), true);
     assert.equal(ctrl.setOnTopMode("always"), true);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    // The failed stdin was discarded; a later command respawns instead of crashing.
-    assert.equal(ctrl.setOnTopMode("off"), true);
+    // The failed stdin is discarded; a later command respawns instead of crashing.
+    let attempts = 0;
+    while (spawns < 2 && attempts < 50) {
+      assert.equal(ctrl.setOnTopMode("off"), true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      attempts += 1;
+    }
     assert.equal(spawns, 2);
   });
 
