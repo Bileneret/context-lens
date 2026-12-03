@@ -211,6 +211,8 @@ describe("mini surface UI adaptation", () => {
       "mini.section.growth",
       "mini.section.cacheDetails",
       "mini.section.heavySteps",
+      "mini.section.toolsPanel",
+      "mini.section.fullSettings",
       "mini.barStyle",
       "mini.windowTitle",
       "mini.onTopLabel",
@@ -240,6 +242,8 @@ describe("mini surface UI adaptation", () => {
     assert.equal(DEFAULT_MINI_PREFS.showGrowth, false);
     assert.equal(DEFAULT_MINI_PREFS.showCacheDetails, false);
     assert.equal(DEFAULT_MINI_PREFS.showHeavySteps, false);
+    assert.equal(DEFAULT_MINI_PREFS.showToolsPanel, false);
+    assert.equal(DEFAULT_MINI_PREFS.showFullSettings, false);
     assert.equal(DEFAULT_MINI_PREFS.barStyle, "bar");
     saveMiniPrefs(
       {
@@ -296,6 +300,7 @@ describe("mini surface UI adaptation", () => {
     assert.ok(css.includes(".tally-mini .tally-sparkline"), "styles.css must style compact mini sparkline");
     assert.ok(css.includes(".tally-mini .tally-cache"), "styles.css must style compact mini cache details");
     assert.ok(css.includes(".tally-mini__heavy"), "styles.css must style compact mini heavy steps");
+    assert.ok(css.includes(".tally-mini__tools"), "styles.css must style optional mini tools & settings slot");
     assert.ok(css.includes(".tally-mini__resize"), "styles.css must style frameless resize grip");
     assert.ok(
       css.includes(':root:not([data-surface="mini"])'),

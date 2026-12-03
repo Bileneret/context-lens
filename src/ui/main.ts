@@ -2210,6 +2210,16 @@ async function startMiniMode(bridge: MiniBridge): Promise<void> {
     },
   });
   tallyShell.append(miniView.element);
+  miniView.toolsSlot.append(
+    controls.element,
+    handoffPanel.element,
+    whatIfPanel.element,
+    corpusPanel.element,
+    tracePanel.element,
+    hygienePanel.element,
+    taxonomyPanel.element,
+    efficiencyPanel.element,
+  );
 
   const initialState = await bridge.getMiniState();
   let configuredBounds: MiniBounds = initialState?.bounds ?? { width: 360, height: 420 };

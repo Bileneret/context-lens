@@ -787,6 +787,56 @@ body {
   font-size: 10.5px;
 }
 
+/* Optional embedded upstream ControlsBar (tools pills + collapsible Settings) & panels. */
+.tally-mini__tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tally-mini__tools .tally-controls {
+  padding: 8px 10px;
+  gap: 8px;
+  border-radius: var(--cl-radius-sm);
+}
+
+/* Conversation selector is already controlled independently by the mini Chat selector toggle. */
+.tally-mini__tools .tally-controls__row {
+  display: none;
+}
+
+.tally-mini__tools--no-actions .tally-controls__actions,
+.tally-mini__tools--no-actions .tally-handoff,
+.tally-mini__tools--no-actions .tally-whatif,
+.tally-mini__tools--no-actions .tally-report {
+  display: none;
+}
+
+.tally-mini__tools--no-settings .tally-settings {
+  display: none;
+}
+
+.tally-mini__tools--no-actions .tally-settings {
+  border-top: none;
+  padding-top: 0;
+}
+
+.tally-mini__tools .tally-controls__actions {
+  gap: 5px;
+}
+
+.tally-mini__tools .tally-controls__actions .tally-button {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.tally-mini__tools .tally-card,
+.tally-mini__tools .tally-report {
+  padding: 8px 10px;
+  border-radius: var(--cl-radius-sm);
+}
+
 /* Responsive compaction when user resizes the mini window narrow. */
 @media (max-width: 295px) {
   .tally-mini {
@@ -2461,12 +2511,12 @@ body {
 }
 
 @media (max-height: 380px) {
-  .tally-alerts,
-  .tally-handoff,
-  .tally-whatif,
-  .tally-report,
-  .tally-header__alert,
-  .tally-footer__diag {
+  :root:not([data-surface="mini"]) .tally-alerts,
+  :root:not([data-surface="mini"]) .tally-handoff,
+  :root:not([data-surface="mini"]) .tally-whatif,
+  :root:not([data-surface="mini"]) .tally-report,
+  :root:not([data-surface="mini"]) .tally-header__alert,
+  :root:not([data-surface="mini"]) .tally-footer__diag {
     display: none;
   }
 }

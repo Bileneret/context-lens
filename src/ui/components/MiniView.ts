@@ -48,6 +48,8 @@ export type MiniPrefs = {
   showHeavySteps: boolean;
   showAlerts: boolean;
   showControls: boolean;
+  showToolsPanel: boolean;
+  showFullSettings: boolean;
 };
 
 export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
@@ -62,6 +64,8 @@ export const DEFAULT_MINI_PREFS: Readonly<MiniPrefs> = Object.freeze({
   showHeavySteps: false,
   showAlerts: true,
   showControls: true,
+  showToolsPanel: false,
+  showFullSettings: false,
 });
 
 const PREFS_STORAGE_KEY = "context-tally:mini-prefs-v1";
@@ -79,6 +83,8 @@ const BOOLEAN_PREF_KEYS: readonly MiniBooleanPrefKey[] = [
   "showHeavySteps",
   "showAlerts",
   "showControls",
+  "showToolsPanel",
+  "showFullSettings",
 ];
 
 export function loadMiniPrefs(storage?: Pick<Storage, "getItem"> | null): MiniPrefs {
@@ -137,6 +143,7 @@ export type MiniViewState = {
 
 export type MiniView = {
   element: HTMLElement;
+  toolsSlot: HTMLElement;
   update(view: MiniViewState): void;
   showNotice(text: string | null): void;
 };
@@ -333,6 +340,9 @@ export function createMiniView(options: MiniViewOptions): MiniView {
   });
   setHidden(heavyDetails, true);
 
+  const toolsSlot = el("div", { className: "tally-mini__tools" });
+  setHidden(toolsSlot, true);
+
   const mainPage = el("div", {
     className: "tally-mini__page",
     children: [
@@ -346,6 +356,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       cacheDetails.element,
       heavyDetails,
       controlsRow,
+      toolsSlot,
       noticeEl,
     ],
   });
@@ -377,6 +388,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
     "showHeavySteps",
     "showAlerts",
     "showControls",
+    "showToolsPanel",
+    "showFullSettings",
   ];
   const sectionCheckboxes = new Map<
     MiniBooleanPrefKey,
@@ -559,6 +572,8 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       showHeavySteps: "mini.section.heavySteps",
       showAlerts: "mini.section.alerts",
       showControls: "mini.section.controls",
+      showToolsPanel: "mini.section.toolsPanel",
+      showFullSettings: "mini.section.fullSettings",
     };
     for (const key of sectionKeys) {
       const pair = sectionCheckboxes.get(key);
@@ -598,6 +613,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       setHidden(cacheDetails.element, true);
       setHidden(heavyDetails, true);
       setHidden(controlsRow, true);
+      setHidden(toolsSlot, true);
       return;
     }
 
@@ -794,12 +810,20 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       refreshBtn.title = t(locale, "controls.refresh");
       refreshBtn.setAttribute("aria-label", t(locale, "controls.refresh"));
     }
+
+    // Optional upstream tools bar (Handoff, What-If, Corpus, Timeline, Hygiene, 8 groups, Efficiency)
+    // and/or collapsible Context Tally settings drawer.
+    const showToolsSlot = prefs.showToolsPanel || prefs.showFullSettings;
+    setHidden(toolsSlot, !showToolsSlot);
+    toolsSlot.classList.toggle("tally-mini__tools--no-actions", !prefs.showToolsPanel);
+    toolsSlot.classList.toggle("tally-mini__tools--no-settings", !prefs.showFullSettings);
   }
 
   let noticeTimer: number | null = null;
 
   return {
     element,
+    toolsSlot,
     update(view: MiniViewState): void {
       lastView = view;
       renderView(view);
