@@ -31,12 +31,13 @@ tools: show_context_usage, refresh_context_usage, save_view_settings
                                skill_tax | taxonomy)
        build_handoff_summary   (app-only, on-demand; no tool-schema tokens)
        get_corpus_overview     (app-only, on-demand; writes the index only when opened)
+       open_mini_window        (app-only, on-demand; opens floating mini companion)
 ```
 
-All six tools — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
-`get_context_diagnostics`, `build_handoff_summary` and `get_corpus_overview` — are
-**app-only** (`visibility: ["app"]`): the model never sees them, so their **tool schemas
-cost 0 prompt tokens**. The MCP server header itself is a separate, measured `mcp_servers`
+All seven tools — `show_context_usage`, `refresh_context_usage`, `save_view_settings`,
+`get_context_diagnostics`, `build_handoff_summary`, `get_corpus_overview` and
+`open_mini_window` — are **app-only** (`visibility: ["app"]`): the model never sees them,
+so their **tool schemas cost 0 prompt tokens**. The MCP server header itself is a separate, measured `mcp_servers`
 group (`type 4`); the payload exposes it as `serverHeaderTokens` and
 `scripts/measure-server-tokens.mjs` prints it for one database. `build_handoff_summary`
 and `get_corpus_overview` are invoked strictly on demand by an explicit user action and
@@ -177,11 +178,47 @@ compaction begins.
 The compact `inline` card hides these diagnostic blocks and keeps background polling
 disabled.
 
-### Three surfaces from one bundle
+### Floating mini window (v0.9.0)
+- **Open on demand** from the compact picture-in-picture icon in the top-right corner of
+  the Context Tally header (`open_mini_window`, app-only, **0 prompt tokens**), or
+  standalone via `npx context-tally --mini` (`--no-open`, `--theme=dark|light`,
+  `--conversation=<id>`).
+- **Compact two-page UI** built from the same Context Tally payload and `--cl-*` tokens:
+  - *Main view:* live connection indicator, active model and step delta (`+X`),
+    `Compaction / Native` scale toggle, `% used` + `tokens / limit`, stacked bar or compact
+    `20×5` dot grid, five-category breakdown with Exact/Est. badges, alerts, compact cache
+    line, and conversation selector + Pin + Refresh. Active conversation title and the
+    Context Tally icon are shown in the native OS titlebar.
+  - *Settings page (`⚙`):* toggle individual sections on/off (including optional
+    **Context growth** sparkline, full **Cache, compaction & session** card, and **Top-5
+    heaviest steps**), choose Bar/Grid, set **Always on top** (`Antigravity` smart mode,
+    `Always`, or `Off`), and toggle the Windows 11 system window border.
+- **How it works (cross-OS, zero extra dependencies):**
+  - Lazily starts an ephemeral loopback-only HTTP server (`127.0.0.1:0`) protected by a
+    per-session 256-bit token (`X-Context-Tally-Token` / `HttpOnly; SameSite=Strict` cookie)
+    and strict `Host`/`Origin` checks, serving the same `dist/app.html` bundle and reusing
+    the existing tool handlers unchanged. A dedicated Web Worker heartbeat prevents
+    background timer throttling.
+  - **Windows:** opens a Chromium `--app=` window (Edge/Chrome/Brave/Vivaldi/Opera) with
+    an isolated anti-throttle profile under `${PLUGIN_DATA}/mini-profile/<browser>`,
+    DPI-aware bounds, Win32 Smart On-Top (floating only when Antigravity is active),
+    drag-by-background, and optional Windows 11 DWM border hiding (`DWMWA_BORDER_COLOR`).
+  - **macOS:** launches a native Cocoa `NSPanel` + `WKWebView` via built-in
+    `/usr/bin/osascript -l JavaScript` (no Accessibility permissions or external binaries)
+    with `NSFloatingWindowLevel` Smart On-Top across Spaces and drag-by-background, falling
+    back to Chromium `--app=` or `open` if `osascript` is unavailable.
+  - **Linux:** opens a Chromium `--app=` window with an isolated anti-throttle profile,
+    falling back to `xdg-open`.
+  - **Remembered size (all OSes):** user-resized dimensions are saved to
+    `${PLUGIN_DATA}/mini-window.json` using viewport-delta tracking so reopening preserves
+    the chosen size without DPI/frame drift.
+
+### Four surfaces from one bundle
 | Surface | Default | Prompt tokens | Notes |
 | :--- | :--- | :--- | :--- |
 | `aux_pane` (side pane, opened from `+`) | on | **0** | Supports **Attach context summary** |
 | `global` (Plugins tab) | on | **0** | Full-width dashboard; no chat actions |
+| `mini` (floating companion window) | on demand | **0** | Opened via header icon (`open_mini_window`) or `--mini`; remembers size across OSes |
 | `inline` (opt-in card) | off | adds one tool description | Enable in settings, then restart the MCP server and start a new chat. The compact snapshot card is **not** attached to every reply: it renders **on request** in the chat (e.g. *"show context"* → `show_context_inline`) |
 
 In the `inline` surface every interactive panel — `Handoff`, `What-If`, the alert strip
@@ -218,7 +255,7 @@ particular tool.
 | | **Context Tally** (MCP App `ui://`) | **Sidecar + LS RPC monitors** | **CDP / OAuth / proxy monitors** |
 | :--- | :--- | :--- | :--- |
 | Integration standard | Documented MCP App resource + app-only tools | Internal, undocumented Language Server RPC | Browser DevTools Protocol / injected scripts |
-| Local HTTP port | **None** (MCP over stdio) | Usually a localhost HTTP endpoint | Usually a localhost proxy |
+| Local HTTP port | **None by default** (stdio; ephemeral `127.0.0.1:0` with 256-bit token only when mini window is opened) | Usually a localhost HTTP endpoint | Usually a localhost proxy |
 | Internal LS RPC | **No** | Yes | Sometimes |
 | CDP / DOM injection | **No** | No | Yes |
 | OAuth / proxy | **No** | No | Typically yes |
