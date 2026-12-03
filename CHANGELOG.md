@@ -53,6 +53,10 @@ for Windows, macOS and Linux — still **0 prompt tokens**.
 - **Multi-instance window ownership.** The Win32 controller and one-shot helpers
   are bound to the browser process pid, so two Antigravity or `--mini` instances
   with the same chat title no longer focus or close each other's mini window.
+- **Standalone `--mini` profile and state.** Without an explicit `--data-dir`,
+  the CLI now defaults to the plugin data directory, so it uses the isolated
+  browser profile and remembers its size and preferences instead of the
+  user's default browser profile.
 
 ## [0.8.0] - 2026-12-03
 
