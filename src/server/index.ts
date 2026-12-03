@@ -548,6 +548,14 @@ function ensureWin32Controller(): Win32MiniController {
   return miniWin32Controller;
 }
 
+function restartWin32Controller(): void {
+  if (miniWin32Controller !== null) {
+    miniWin32Controller.stop();
+    miniWin32Controller = null;
+  }
+  ensureWin32Controller().start();
+}
+
 function ensureMiniServer(): Promise<MiniServer> {
   if (miniServerPromise === null) {
     const winSupported = process.platform === "win32";
@@ -1235,7 +1243,7 @@ registerAppTool(
     if (result.ok) {
       if (result.launched) {
         miniWindowOwned = true;
-        ensureWin32Controller().start();
+        restartWin32Controller();
       }
       miniServer.setOnTopModeState(process.platform === "win32" ? "smart" : "off");
       miniServer.setFramelessState(process.platform === "win32");
@@ -1295,7 +1303,7 @@ if (miniCli.enabled) {
     if (result.ok) {
       if (result.launched) {
         miniWindowOwned = true;
-        ensureWin32Controller().start();
+        restartWin32Controller();
       }
       miniServer.setOnTopModeState(process.platform === "win32" ? "smart" : "off");
       miniServer.setFramelessState(process.platform === "win32");

@@ -415,7 +415,7 @@ export function createMiniView(options: MiniViewOptions): MiniView {
       payload.nativeWindowTokens > payload.effectiveLimitTokens;
     setHidden(scaleGroup, settingsOpen || !prefs.showScaleSwitch || !hasNativeChoice);
     setText(scaleCompactionBtn, t(locale, "header.scale.compaction"));
-    setText(scaleNativeBtn, t(locale, "header.scale.native"));
+    setText(scaleNativeBtn, t(locale, "mini.scale.native"));
     setPressed(scaleCompactionBtn, view.scale === "compaction");
     setPressed(scaleNativeBtn, view.scale === "native");
 

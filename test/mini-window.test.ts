@@ -408,6 +408,8 @@ describe("mini-window launcher and Win32 controller", () => {
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("GetForegroundWindow"));
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("antigravity"));
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("SetWindowRgn"));
+    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("Chrome_RenderWidgetHostHWND"));
+    assert.ok(WIN32_MINI_CONTROLLER_PS.includes("EnumChildWindows"));
     assert.ok(WIN32_MINI_CONTROLLER_PS.includes("GetAsyncKeyState"));
 
     const written: string[] = [];
