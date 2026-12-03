@@ -12,6 +12,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { formatLogEntry } from "../src/server/log.ts";
+import {
+  buildMiniLaunchSpec,
+  clampMiniDimensions,
+  isMiniLaunchSuppressed,
+  isSafeLoopbackUrl,
+  MINI_ANTI_THROTTLE_ARGS,
+  MINI_WINDOW_TITLE,
+  openMiniWindow,
+  setMiniWindowAlwaysOnTop,
+} from "../src/server/mini-window.ts";
 import { prepareMiniProfileDir } from "../src/server/storage.ts";
 
 const temporaryDirectories: string[] = [];
@@ -115,5 +125,181 @@ describe("mini_window log event", () => {
       code: "opened",
       mode: "app",
     });
+  });
+});
+
+describe("mini-window launcher and Win32 controller", () => {
+  it("accepts only safe loopback HTTP URLs with explicit ports", () => {
+    assert.equal(isSafeLoopbackUrl("http://127.0.0.1:41234/?surface=mini&token=abc"), true);
+    assert.equal(isSafeLoopbackUrl("http://localhost:8080/"), true);
+    assert.equal(isSafeLoopbackUrl("http://[::1]:9000/?surface=mini"), true);
+
+    for (const bad of [
+      "",
+      "https://127.0.0.1:41234/",
+      "http://example.com:8080/",
+      "file:///C:/Windows/System32/cmd.exe",
+      "http://user:pass@127.0.0.1:8080/",
+      "http://127.0.0.1/",
+      "http://127.0.0.1:8080/\n--evil",
+      'http://127.0.0.1:8080/"',
+    ]) {
+      assert.equal(isSafeLoopbackUrl(bad), false, `expected reject for ${bad}`);
+    }
+  });
+
+  it("suppresses OS spawns under test environment or explicit disable flag", () => {
+    assert.equal(isMiniLaunchSuppressed({ CONTEXT_TALLY_DISABLE_OS_POPOUT: "1" }), true);
+    assert.equal(isMiniLaunchSuppressed({ NODE_TEST_CONTEXT: "child-v8" }), true);
+    assert.equal(isMiniLaunchSuppressed({}), true); // running under node --test
+  });
+
+  it("clamps window bounds and builds Chromium --app launch spec", () => {
+    assert.deepEqual(clampMiniDimensions(100, 50), { width: 320, height: 180 });
+    assert.deepEqual(clampMiniDimensions(360, 290), { width: 360, height: 290 });
+
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const spec = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      profileDir: "C:\\tmp\\mini-profile\\edge",
+    });
+    assert.ok(spec);
+    assert.equal(spec.mode, "app");
+    assert.equal(spec.browser, "edge");
+    assert.equal(spec.cmd, edgePath);
+    assert.ok(spec.args.includes("--app=http://127.0.0.1:41234/?surface=mini&token=abc"));
+    assert.ok(spec.args.includes("--window-size=360,290"));
+    assert.ok(spec.args.includes("--user-data-dir=C:\\tmp\\mini-profile\\edge"));
+    for (const flag of MINI_ANTI_THROTTLE_ARGS) {
+      assert.ok(spec.args.includes(flag), `missing anti-throttle flag ${flag}`);
+    }
+
+    const fallback = buildMiniLaunchSpec("http://127.0.0.1:41234/?surface=mini", {
+      platform: "linux",
+      existsSync: () => false,
+    });
+    assert.deepEqual(fallback, {
+      cmd: "xdg-open",
+      args: ["http://127.0.0.1:41234/?surface=mini"],
+      mode: "browser",
+      browser: "default",
+    });
+
+    assert.equal(buildMiniLaunchSpec("https://evil.example/"), null);
+  });
+
+  it("rejects unsafe URLs and respects default test suppression without spawning", async () => {
+    let spawned = false;
+    const bad = await openMiniWindow("https://evil.example/", {
+      spawnFn: () => {
+        spawned = true;
+        return { on() {}, unref() {} } as never;
+      },
+    });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, "invalid_mini_url");
+    assert.equal(spawned, false);
+
+    const suppressed = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      existsSync: () => true,
+    });
+    assert.equal(suppressed.ok, false);
+    assert.equal(suppressed.error, "suppressed_in_test");
+  });
+
+  it("launches Chromium with shell:false, isolated profile, and Win32 configure", async () => {
+    const dataDir = makeTempDir();
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const spawnedCalls: Array<{ cmd: string; args: readonly string[]; opts: Record<string, unknown> }> = [];
+    const execCalls: Array<{ action: string; title: string }> = [];
+
+    const result = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      dataDir,
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: true,
+      alwaysOnTop: true,
+      spawnFn: (cmd, args, opts) => {
+        spawnedCalls.push({ cmd, args, opts: opts as Record<string, unknown> });
+        return { on() {}, unref() {} } as never;
+      },
+      execFileFn: (_file, _args, opts, cb) => {
+        const env = (opts as { env?: Record<string, string> }).env ?? {};
+        const action = env.CONTEXT_TALLY_MINI_WIN_ACTION ?? "";
+        execCalls.push({ action, title: env.CONTEXT_TALLY_MINI_TITLE ?? "" });
+        if (action === "focus") {
+          cb(null, "NOT_FOUND\n", "");
+        } else {
+          cb(null, "CONFIGURED:1\n", "");
+        }
+        return {} as never;
+      },
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.launched, true);
+    assert.equal(result.focusedExisting, false);
+    assert.equal(result.alwaysOnTopSupported, true);
+    assert.equal(result.alwaysOnTop, true);
+    assert.equal(spawnedCalls.length, 1);
+    assert.equal(spawnedCalls[0]?.opts.shell, false);
+    assert.equal(spawnedCalls[0]?.opts.detached, true);
+    assert.ok(
+      spawnedCalls[0]?.args.includes(`--user-data-dir=${path.join(dataDir, "mini-profile", "edge")}`),
+    );
+    assert.equal(execCalls.some((c) => c.action === "configure" && c.title === MINI_WINDOW_TITLE), true);
+  });
+
+  it("focuses an existing mini window without spawning a duplicate", async () => {
+    let spawned = false;
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    const result = await openMiniWindow("http://127.0.0.1:41234/?surface=mini&token=abc", {
+      platform: "win32",
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      focusExisting: true,
+      alwaysOnTop: true,
+      spawnFn: () => {
+        spawned = true;
+        return { on() {}, unref() {} } as never;
+      },
+      execFileFn: (_file, _args, _opts, cb) => {
+        cb(null, "FOCUSED:1\n", "");
+        return {} as never;
+      },
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.launched, false);
+    assert.equal(result.focusedExisting, true);
+    assert.equal(result.alwaysOnTop, true);
+    assert.equal(spawned, false);
+  });
+
+  it("toggles always-on-top on Windows and reports unsupported on non-Windows", async () => {
+    const linux = await setMiniWindowAlwaysOnTop(true, { platform: "linux" });
+    assert.deepEqual(linux, { ok: false, supported: false, alwaysOnTop: false, error: "unsupported_platform" });
+
+    const pinned = await setMiniWindowAlwaysOnTop(true, {
+      platform: "win32",
+      execFileFn: (_f, _a, _o, cb) => {
+        cb(null, "PINNED:1\n", "");
+        return {} as never;
+      },
+    });
+    assert.deepEqual(pinned, { ok: true, supported: true, alwaysOnTop: true });
+
+    const unpinned = await setMiniWindowAlwaysOnTop(false, {
+      platform: "win32",
+      execFileFn: (_f, _a, _o, cb) => {
+        cb(null, "PINNED:0\n", "");
+        return {} as never;
+      },
+    });
+    assert.deepEqual(unpinned, { ok: true, supported: true, alwaysOnTop: false });
   });
 });

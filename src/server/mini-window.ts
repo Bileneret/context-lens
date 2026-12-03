@@ -1,0 +1,747 @@
+/**
+ * Standalone floating mini-window launcher and Windows topmost + DPI-aware
+ * compact bounds controller for Context Tally.
+ *
+ * Security & portability invariants:
+ * - Accepts ONLY loopback HTTP URLs (`http://127.0.0.1:<port>/...`, `localhost`, `[::1]`).
+ * - Never invokes a shell (`shell: false`, `windowsHide: true`).
+ * - Win32 focus / resize / topmost helpers target ONLY Chromium-family windows
+ *   whose title matches `Context Tally Mini`.
+ * - Suppresses real OS spawns under `node --test` or `CONTEXT_TALLY_DISABLE_OS_POPOUT=1`
+ *   unless custom `spawnFn` / `execFileFn` are injected for testing.
+ * - Delegates isolated profile writes to `prepareMiniProfileDir` in `storage.ts`.
+ */
+
+import {
+  execFile,
+  spawn,
+  type ChildProcess,
+  type ExecFileException,
+  type ExecFileOptionsWithStringEncoding,
+  type SpawnOptions,
+} from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { prepareMiniProfileDir } from "./storage.ts";
+
+export const MINI_WINDOW_TITLE = "Context Tally Mini";
+export const DEFAULT_MINI_WIDTH = 360;
+export const DEFAULT_MINI_HEIGHT = 290;
+
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export const MINI_ANTI_THROTTLE_ARGS: readonly string[] = Object.freeze([
+  "--disable-background-timer-throttling",
+  "--disable-renderer-backgrounding",
+  "--disable-backgrounding-occluded-windows",
+  "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
+  "--disable-background-mode",
+  "--disable-session-crashed-bubble",
+  "--no-first-run",
+  "--no-default-browser-check",
+  "--disable-extensions",
+]);
+
+export type MiniSpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcess;
+
+export type MiniExecFileFn = (
+  file: string,
+  args: readonly string[],
+  options: ExecFileOptionsWithStringEncoding,
+  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+) => ChildProcess;
+
+export type MiniLaunchSpec = {
+  cmd: string;
+  args: string[];
+  mode: "app" | "browser";
+  browser: string;
+  profileDir?: string;
+};
+
+export type MiniWindowResult = {
+  ok: boolean;
+  launched: boolean;
+  focusedExisting: boolean;
+  mode: "app" | "browser" | "none";
+  browser: string;
+  alwaysOnTopSupported: boolean;
+  alwaysOnTop: boolean;
+  configured?: boolean;
+  error?: string;
+};
+
+export function isSafeLoopbackUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 512 || /[\r\n\t\0"'<>\\`]/.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) return false;
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isMiniLaunchSuppressed(env: NodeJS.ProcessEnv = process.env): boolean {
+  const hasTestContext = (target: NodeJS.ProcessEnv | undefined): boolean =>
+    typeof target?.NODE_TEST_CONTEXT === "string" && target.NODE_TEST_CONTEXT.trim() !== "";
+  return Boolean(
+    env.CONTEXT_TALLY_DISABLE_OS_POPOUT === "1" ||
+      process.env.CONTEXT_TALLY_DISABLE_OS_POPOUT === "1" ||
+      hasTestContext(env) ||
+      hasTestContext(process.env) ||
+      (Array.isArray(process.execArgv) && process.execArgv.includes("--test")),
+  );
+}
+
+export function clampMiniDimensions(
+  width = DEFAULT_MINI_WIDTH,
+  height = DEFAULT_MINI_HEIGHT,
+): { width: number; height: number } {
+  const safeW = Number.isFinite(Number(width))
+    ? Math.min(960, Math.max(320, Math.floor(Number(width))))
+    : DEFAULT_MINI_WIDTH;
+  const safeH = Number.isFinite(Number(height))
+    ? Math.min(1200, Math.max(180, Math.floor(Number(height))))
+    : DEFAULT_MINI_HEIGHT;
+  return { width: safeW, height: safeH };
+}
+
+export function findChromiumAppBrowser(opts: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  existsSync?: (p: string) => boolean;
+} = {}): { executable: string; kind: string } | null {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const existsSyncFn = opts.existsSync ?? fs.existsSync;
+
+  const candidates: Array<{ kind: string; file: string }> = [];
+  if (platform === "win32") {
+    const pf = env.ProgramFiles || "C:\\Program Files";
+    const pf86 = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const localApp = env.LOCALAPPDATA || "";
+    candidates.push(
+      { kind: "edge", file: path.win32.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe") },
+      { kind: "edge", file: path.win32.join(pf, "Microsoft", "Edge", "Application", "msedge.exe") },
+      ...(localApp
+        ? [{ kind: "edge", file: path.win32.join(localApp, "Microsoft", "Edge", "Application", "msedge.exe") }]
+        : []),
+      { kind: "chrome", file: path.win32.join(pf, "Google", "Chrome", "Application", "chrome.exe") },
+      { kind: "chrome", file: path.win32.join(pf86, "Google", "Chrome", "Application", "chrome.exe") },
+      ...(localApp
+        ? [{ kind: "chrome", file: path.win32.join(localApp, "Google", "Chrome", "Application", "chrome.exe") }]
+        : []),
+    );
+  } else if (platform === "darwin") {
+    candidates.push(
+      { kind: "chrome", file: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+      { kind: "edge", file: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" },
+      { kind: "brave", file: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" },
+    );
+  } else {
+    candidates.push(
+      { kind: "chrome", file: "/usr/bin/google-chrome" },
+      { kind: "chrome", file: "/usr/bin/google-chrome-stable" },
+      { kind: "chromium", file: "/usr/bin/chromium" },
+      { kind: "chromium", file: "/usr/bin/chromium-browser" },
+      { kind: "edge", file: "/usr/bin/microsoft-edge" },
+    );
+  }
+
+  for (const item of candidates) {
+    try {
+      if (item.file && existsSyncFn(item.file)) {
+        return { executable: item.file, kind: item.kind };
+      }
+    } catch {
+      // Unreadable path: try next browser candidate.
+    }
+  }
+  return null;
+}
+
+function isSafeProfilePath(rawPath: string | null | undefined, platform: NodeJS.Platform): boolean {
+  if (typeof rawPath !== "string") return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > 360 || trimmed.startsWith("-") || /[\0\r\n"'<>`]/.test(trimmed)) {
+    return false;
+  }
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  return pathMod.isAbsolute(trimmed);
+}
+
+export function buildMiniLaunchSpec(
+  url: string,
+  opts: {
+    width?: number;
+    height?: number;
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    existsSync?: (p: string) => boolean;
+    profileDir?: string | null;
+  } = {},
+): MiniLaunchSpec | null {
+  if (!isSafeLoopbackUrl(url)) return null;
+
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const existsSyncFn = opts.existsSync ?? fs.existsSync;
+  const { width: safeW, height: safeH } = clampMiniDimensions(opts.width, opts.height);
+
+  const browser = findChromiumAppBrowser({ platform, env, existsSync: existsSyncFn });
+  if (browser) {
+    const cleanProfile = isSafeProfilePath(opts.profileDir, platform)
+      ? opts.profileDir!.trim()
+      : "";
+    const args = [
+      `--app=${url}`,
+      `--window-size=${safeW},${safeH}`,
+      ...(cleanProfile ? [`--user-data-dir=${cleanProfile}`] : []),
+      ...MINI_ANTI_THROTTLE_ARGS,
+    ];
+    return {
+      cmd: browser.executable,
+      args,
+      mode: "app",
+      browser: browser.kind,
+      ...(cleanProfile ? { profileDir: cleanProfile } : {}),
+    };
+  }
+
+  if (platform === "win32") {
+    return { cmd: "explorer.exe", args: [url], mode: "browser", browser: "default" };
+  }
+  if (platform === "darwin") {
+    return { cmd: "open", args: [url], mode: "browser", browser: "default" };
+  }
+  return { cmd: "xdg-open", args: [url], mode: "browser", browser: "default" };
+}
+
+export const WIN32_MINI_WINDOW_HELPER_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$targetTitle = $env:CONTEXT_TALLY_MINI_TITLE",
+  "$action = $env:CONTEXT_TALLY_MINI_WIN_ACTION",
+  "$wantPin = $env:CONTEXT_TALLY_MINI_PIN -eq '1'",
+  "$wantDedupe = $env:CONTEXT_TALLY_MINI_DEDUPE -eq '1'",
+  "$exactOnly = $env:CONTEXT_TALLY_MINI_EXACT_ONLY -eq '1'",
+  "$excludeRaw = $env:CONTEXT_TALLY_MINI_EXCLUDE_HWNDS",
+  "$reqW = 360; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_WIDTH, [ref]$reqW)",
+  "$reqH = 290; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_HEIGHT, [ref]$reqH)",
+  "$waitMs = 0; [void][int]::TryParse($env:CONTEXT_TALLY_MINI_WAIT_MS, [ref]$waitMs)",
+  "if ($reqW -lt 320) { $reqW = 320 }",
+  "if ($reqH -lt 180) { $reqH = 180 }",
+  "if ($waitMs -lt 0) { $waitMs = 0 }",
+  "if ($waitMs -gt 10000) { $waitMs = 10000 }",
+  "if ([string]::IsNullOrWhiteSpace($targetTitle)) { Write-Output 'NOT_FOUND'; exit 0 }",
+  "Add-Type -TypeDefinition @'",
+  "using System;",
+  "using System.Collections.Generic;",
+  "using System.Diagnostics;",
+  "using System.Runtime.InteropServices;",
+  "using System.Text;",
+  "[StructLayout(LayoutKind.Sequential)]",
+  "public struct CtMiniRect { public int Left, Top, Right, Bottom; }",
+  "[StructLayout(LayoutKind.Sequential)]",
+  "public struct CtMiniMonitorInfo {",
+  "  public int cbSize;",
+  "  public CtMiniRect rcMonitor;",
+  "  public CtMiniRect rcWork;",
+  "  public uint dwFlags;",
+  "}",
+  "public static class CtMiniWin32 {",
+  "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
+  "  [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);",
+  "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);",
+  "  [DllImport(\"user32.dll\")] public static extern bool IsWindow(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);",
+  "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);",
+  "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern bool IsZoomed(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);",
+  "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);",
+  "  [DllImport(\"user32.dll\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);",
+  "  [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out CtMiniRect lpRect);",
+  "  [DllImport(\"user32.dll\")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);",
+  "  [DllImport(\"user32.dll\")] public static extern uint GetDpiForWindow(IntPtr hWnd);",
+  "  [DllImport(\"user32.dll\")] public static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint dwFlags);",
+  "  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref CtMiniMonitorInfo lpmi);",
+  "  [DllImport(\"user32.dll\")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out CtMiniRect pvParam, uint fWinIni);",
+  "  public static void EnableDpiAwareness() {",
+  "    try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {}",
+  "  }",
+  "  public static bool IsTopMost(IntPtr hWnd) {",
+  "    return (GetWindowLong(hWnd, -20) & 0x0008) != 0;",
+  "  }",
+  "  public static uint GetSafeDpi(IntPtr hWnd) {",
+  "    try { uint d = GetDpiForWindow(hWnd); return d >= 96 ? d : 96; } catch { return 96; }",
+  "  }",
+  "  public static CtMiniRect GetWorkArea(IntPtr hWnd) {",
+  "    IntPtr mon = MonitorFromWindow(hWnd, 2);",
+  "    if (mon != IntPtr.Zero) {",
+  "      var mi = new CtMiniMonitorInfo();",
+  "      mi.cbSize = Marshal.SizeOf(typeof(CtMiniMonitorInfo));",
+  "      if (GetMonitorInfo(mon, ref mi)) return mi.rcWork;",
+  "    }",
+  "    CtMiniRect fallback = new CtMiniRect();",
+  "    SystemParametersInfo(0x0030, 0, out fallback, 0);",
+  "    return fallback;",
+  "  }",
+  "  public static HashSet<long> ParseHwndSet(string raw) {",
+  "    var set = new HashSet<long>();",
+  "    if (string.IsNullOrWhiteSpace(raw)) return set;",
+  "    foreach (var part in raw.Split(new char[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)) {",
+  "      long v = 0;",
+  "      if (long.TryParse(part.Trim(), out v) && v > 0) set.Add(v);",
+  "    }",
+  "    return set;",
+  "  }",
+  "  public static IntPtr[] FindMiniWindows(string expectedTitle, bool exactOnly, string excludeCsv) {",
+  "    var excluded = ParseHwndSet(excludeCsv);",
+  "    var exactMatches = new List<IntPtr>();",
+  "    var fallbackMatches = new List<IntPtr>();",
+  "    string cleanExpected = (expectedTitle ?? \"\").Trim();",
+  "    EnumWindows((hWnd, lParam) => {",
+  "      if (!IsWindowVisible(hWnd)) return true;",
+  "      if (excluded.Contains(hWnd.ToInt64())) return true;",
+  "      var sb = new StringBuilder(512);",
+  "      int len = GetWindowText(hWnd, sb, sb.Capacity);",
+  "      if (len <= 0) return true;",
+  "      string title = sb.ToString();",
+  "      bool isExact = string.Equals(title.Trim(), cleanExpected, StringComparison.OrdinalIgnoreCase);",
+  "      if (!isExact) {",
+  "        if (exactOnly) return true;",
+  "        if (title.IndexOf(cleanExpected, StringComparison.OrdinalIgnoreCase) < 0) return true;",
+  "      }",
+  "      uint pid = 0;",
+  "      GetWindowThreadProcessId(hWnd, out pid);",
+  "      try {",
+  "        string proc = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();",
+  "        if (proc != \"msedge\" && proc != \"chrome\" && proc != \"chromium\" && proc != \"brave\" && proc != \"vivaldi\" && proc != \"opera\" && proc != \"arc\") return true;",
+  "      } catch { return true; }",
+  "      if (isExact) exactMatches.Add(hWnd);",
+  "      else fallbackMatches.Add(hWnd);",
+  "      return true;",
+  "    }, IntPtr.Zero);",
+  "    if (exactMatches.Count > 0) return exactMatches.ToArray();",
+  "    return exactOnly ? new IntPtr[0] : fallbackMatches.ToArray();",
+  "  }",
+  "  public static void RequestClose(IntPtr hWnd) {",
+  "    try { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {}",
+  "  }",
+  "}",
+  "'@",
+  "[CtMiniWin32]::EnableDpiAwareness()",
+  "if ($action -eq 'close') {",
+  "  $targets = @([CtMiniWin32]::FindMiniWindows($targetTitle, $true, $excludeRaw))",
+  "  if ($targets.Length -eq 0) { Write-Output 'NONE'; exit 0 }",
+  "  foreach ($tw in $targets) { [CtMiniWin32]::RequestClose($tw) }",
+  "  $closeDeadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(200, $waitMs))",
+  "  while ([DateTime]::UtcNow -lt $closeDeadline) {",
+  "    $alive = @($targets | Where-Object { [CtMiniWin32]::IsWindow($_) -and [CtMiniWin32]::IsWindowVisible($_) })",
+  "    if ($alive.Length -eq 0) { Write-Output ('CLOSED:' + $targets.Length); exit 0 }",
+  "    Start-Sleep -Milliseconds 50",
+  "  }",
+  "  $still = @($targets | Where-Object { [CtMiniWin32]::IsWindow($_) -and [CtMiniWin32]::IsWindowVisible($_) } | ForEach-Object { $_.ToInt64().ToString() })",
+  "  if ($still.Length -eq 0) { Write-Output ('CLOSED:' + $targets.Length) } else { Write-Output ('STILL_OPEN:' + ($still -join ',')) }",
+  "  exit 0",
+  "}",
+  "$deadline = [DateTime]::UtcNow.AddMilliseconds($waitMs)",
+  "$foundWins = @([CtMiniWin32]::FindMiniWindows($targetTitle, $exactOnly, $excludeRaw))",
+  "while ($foundWins.Length -eq 0 -and [DateTime]::UtcNow -lt $deadline) {",
+  "  Start-Sleep -Milliseconds 100",
+  "  $foundWins = @([CtMiniWin32]::FindMiniWindows($targetTitle, $exactOnly, $excludeRaw))",
+  "}",
+  "if ($foundWins.Length -eq 0) { Write-Output 'NOT_FOUND'; exit 0 }",
+  "$hWnd = $foundWins[0]",
+  "if ($wantDedupe -and $foundWins.Length -gt 1) {",
+  "  for ($i = 1; $i -lt $foundWins.Length; $i++) { [CtMiniWin32]::RequestClose($foundWins[$i]) }",
+  "}",
+  "$HWND_TOPMOST = [IntPtr](-1)",
+  "$HWND_NOTOPMOST = [IntPtr](-2)",
+  "$SWP_NOMOVE = 0x0002",
+  "$SWP_NOSIZE = 0x0001",
+  "$SWP_NOACTIVATE = 0x0010",
+  "$SWP_SHOWWINDOW = 0x0040",
+  "if ($action -eq 'focus') {",
+  "  if ([CtMiniWin32]::IsIconic($hWnd)) { [void][CtMiniWin32]::ShowWindow($hWnd, 9) }",
+  "  if ($wantPin) { [void][CtMiniWin32]::SetWindowPos($hWnd, $HWND_TOPMOST, 0, 0, 0, 0, $SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_SHOWWINDOW) }",
+  "  [void][CtMiniWin32]::SetForegroundWindow($hWnd)",
+  "  $isTop = if ([CtMiniWin32]::IsTopMost($hWnd)) { '1' } else { '0' }",
+  "  Write-Output ('FOCUSED:' + $isTop)",
+  "  exit 0",
+  "}",
+  "if ($action -eq 'pin') {",
+  "  $insertAfter = if ($wantPin) { $HWND_TOPMOST } else { $HWND_NOTOPMOST }",
+  "  [void][CtMiniWin32]::SetWindowPos($hWnd, $insertAfter, 0, 0, 0, 0, $SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_NOACTIVATE -bor $SWP_SHOWWINDOW)",
+  "  $isTop = if ([CtMiniWin32]::IsTopMost($hWnd)) { '1' } else { '0' }",
+  "  Write-Output ('PINNED:' + $isTop)",
+  "  exit 0",
+  "}",
+  "if ([CtMiniWin32]::IsIconic($hWnd) -or [CtMiniWin32]::IsZoomed($hWnd)) { [void][CtMiniWin32]::ShowWindow($hWnd, 9) }",
+  "$dpi = [CtMiniWin32]::GetSafeDpi($hWnd)",
+  "$scale = $dpi / 96.0",
+  "$physW = [int][Math]::Round($reqW * $scale)",
+  "$physH = [int][Math]::Round($reqH * $scale)",
+  "$work = [CtMiniWin32]::GetWorkArea($hWnd)",
+  "$margin = [int][Math]::Round(24 * $scale)",
+  "$x = [Math]::Max($work.Left + $margin, $work.Right - $physW - $margin)",
+  "$y = [Math]::Max($work.Top + $margin, $work.Bottom - $physH - $margin)",
+  "$insertAfter = if ($wantPin) { $HWND_TOPMOST } else { $HWND_NOTOPMOST }",
+  "[void][CtMiniWin32]::SetWindowPos($hWnd, $insertAfter, $x, $y, $physW, $physH, $SWP_SHOWWINDOW)",
+  "$isTop = if ([CtMiniWin32]::IsTopMost($hWnd)) { '1' } else { '0' }",
+  "Write-Output ('CONFIGURED:' + $isTop)",
+].join("\n");
+
+function runWin32MiniHelper(opts: {
+  action: "focus" | "pin" | "configure" | "close";
+  title?: string;
+  width?: number;
+  height?: number;
+  alwaysOnTop?: boolean;
+  waitMs?: number;
+  dedupe?: boolean;
+  exactTitleOnly?: boolean;
+  excludeHwnds?: readonly string[];
+  platform?: NodeJS.Platform;
+  execFileFn?: MiniExecFileFn;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ ok: boolean; stdout: string; error?: string }> {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const execFileFn = opts.execFileFn ?? (execFile as unknown as MiniExecFileFn);
+  if (platform !== "win32") {
+    return Promise.resolve({ ok: false, stdout: "", error: "unsupported_platform" });
+  }
+  if (!opts.execFileFn && isMiniLaunchSuppressed(env)) {
+    return Promise.resolve({ ok: false, stdout: "", error: "suppressed_in_test" });
+  }
+
+  const { width: safeW, height: safeH } = clampMiniDimensions(opts.width, opts.height);
+  const safeWait = Math.min(10_000, Math.max(0, Math.floor(opts.waitMs ?? 0)));
+  const childEnv: NodeJS.ProcessEnv = {
+    ...env,
+    CONTEXT_TALLY_MINI_TITLE: opts.title ?? MINI_WINDOW_TITLE,
+    CONTEXT_TALLY_MINI_WIN_ACTION: opts.action,
+    CONTEXT_TALLY_MINI_PIN: opts.alwaysOnTop ? "1" : "0",
+    CONTEXT_TALLY_MINI_DEDUPE: opts.dedupe ? "1" : "0",
+    CONTEXT_TALLY_MINI_EXACT_ONLY: opts.exactTitleOnly ? "1" : "0",
+    CONTEXT_TALLY_MINI_EXCLUDE_HWNDS: (opts.excludeHwnds ?? []).join(","),
+    CONTEXT_TALLY_MINI_WIDTH: String(safeW),
+    CONTEXT_TALLY_MINI_HEIGHT: String(safeH),
+    CONTEXT_TALLY_MINI_WAIT_MS: String(safeWait),
+  };
+
+  return new Promise((resolve) => {
+    try {
+      execFileFn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WIN32_MINI_WINDOW_HELPER_PS],
+        {
+          encoding: "utf8",
+          timeout: Math.max(8_000, safeWait + 5_000),
+          windowsHide: true,
+          env: childEnv,
+        },
+        (error, stdout) => {
+          if (error) {
+            resolve({ ok: false, stdout: String(stdout || ""), error: error.message || "win32_helper_failed" });
+            return;
+          }
+          resolve({ ok: true, stdout: String(stdout || "").trim() });
+        },
+      );
+    } catch (error) {
+      resolve({
+        ok: false,
+        stdout: "",
+        error: error instanceof Error ? error.message : "win32_helper_failed",
+      });
+    }
+  });
+}
+
+export async function focusExistingMiniWindow(opts: {
+  title?: string;
+  alwaysOnTop?: boolean;
+  platform?: NodeJS.Platform;
+  execFileFn?: MiniExecFileFn;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<{ ok: boolean; found: boolean; pinned: boolean }> {
+  const res = await runWin32MiniHelper({
+    ...opts,
+    action: "focus",
+    exactTitleOnly: true,
+    waitMs: 0,
+  });
+  if (!res.ok) return { ok: false, found: false, pinned: false };
+  const match = /^FOCUSED:([01])$/.exec(res.stdout);
+  if (!match) return { ok: false, found: false, pinned: false };
+  return { ok: true, found: true, pinned: match[1] === "1" };
+}
+
+export async function closeExistingMiniWindows(opts: {
+  title?: string;
+  platform?: NodeJS.Platform;
+  execFileFn?: MiniExecFileFn;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<{ ok: boolean; closed: number; stillOpenHwnds: string[] }> {
+  const res = await runWin32MiniHelper({
+    ...opts,
+    action: "close",
+    exactTitleOnly: true,
+    waitMs: 1_500,
+  });
+  if (!res.ok) return { ok: false, closed: 0, stillOpenHwnds: [] };
+  if (res.stdout === "NONE") return { ok: true, closed: 0, stillOpenHwnds: [] };
+  const closedMatch = /^CLOSED:(\d+)$/.exec(res.stdout);
+  if (closedMatch) {
+    return { ok: true, closed: Number.parseInt(closedMatch[1] ?? "0", 10), stillOpenHwnds: [] };
+  }
+  const stillMatch = /^STILL_OPEN:(.+)$/.exec(res.stdout);
+  if (stillMatch) {
+    const hwnds = (stillMatch[1] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s));
+    return { ok: false, closed: 0, stillOpenHwnds: hwnds };
+  }
+  return { ok: false, closed: 0, stillOpenHwnds: [] };
+}
+
+export async function configureMiniWindow(opts: {
+  title?: string;
+  width?: number;
+  height?: number;
+  alwaysOnTop?: boolean;
+  excludeHwnds?: readonly string[];
+  dedupe?: boolean;
+  exactTitleOnly?: boolean;
+  platform?: NodeJS.Platform;
+  execFileFn?: MiniExecFileFn;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<{ ok: boolean; found: boolean; pinned: boolean }> {
+  const res = await runWin32MiniHelper({
+    ...opts,
+    action: "configure",
+    waitMs: 6_500,
+  });
+  if (!res.ok) return { ok: false, found: false, pinned: false };
+  const match = /^CONFIGURED:([01])$/.exec(res.stdout);
+  if (!match) return { ok: false, found: false, pinned: false };
+  return { ok: true, found: true, pinned: match[1] === "1" };
+}
+
+export async function setMiniWindowAlwaysOnTop(
+  alwaysOnTop: boolean,
+  opts: {
+    title?: string;
+    platform?: NodeJS.Platform;
+    execFileFn?: MiniExecFileFn;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+): Promise<{ ok: boolean; supported: boolean; alwaysOnTop: boolean; error?: string }> {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32") {
+    return { ok: false, supported: false, alwaysOnTop: false, error: "unsupported_platform" };
+  }
+  const res = await runWin32MiniHelper({
+    ...opts,
+    action: "pin",
+    alwaysOnTop: Boolean(alwaysOnTop),
+    waitMs: 1_500,
+  });
+  if (!res.ok) {
+    return { ok: false, supported: true, alwaysOnTop: false, error: res.error ?? "pin_failed" };
+  }
+  const match = /^PINNED:([01])$/.exec(res.stdout);
+  if (!match) {
+    return { ok: false, supported: true, alwaysOnTop: false, error: "window_not_found" };
+  }
+  return { ok: true, supported: true, alwaysOnTop: match[1] === "1" };
+}
+
+export async function openMiniWindow(
+  url: string,
+  opts: {
+    dataDir?: string | null;
+    width?: number;
+    height?: number;
+    alwaysOnTop?: boolean;
+    focusExisting?: boolean;
+    closeStale?: boolean;
+    title?: string;
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    existsSync?: (p: string) => boolean;
+    spawnFn?: MiniSpawnFn;
+    execFileFn?: MiniExecFileFn;
+  } = {},
+): Promise<MiniWindowResult> {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const alwaysOnTopSupported = platform === "win32";
+  const wantPin = opts.alwaysOnTop !== false;
+  const title = opts.title ?? MINI_WINDOW_TITLE;
+
+  if (!isSafeLoopbackUrl(url)) {
+    return {
+      ok: false,
+      launched: false,
+      focusedExisting: false,
+      mode: "none",
+      browser: "none",
+      alwaysOnTopSupported,
+      alwaysOnTop: false,
+      error: "invalid_mini_url",
+    };
+  }
+
+  if (!opts.spawnFn && isMiniLaunchSuppressed(env)) {
+    return {
+      ok: false,
+      launched: false,
+      focusedExisting: false,
+      mode: "none",
+      browser: "none",
+      alwaysOnTopSupported,
+      alwaysOnTop: false,
+      error: "suppressed_in_test",
+    };
+  }
+
+  const { width: safeW, height: safeH } = clampMiniDimensions(opts.width, opts.height);
+
+  if (alwaysOnTopSupported && opts.focusExisting !== false) {
+    const existing = await focusExistingMiniWindow({
+      title,
+      alwaysOnTop: wantPin,
+      platform,
+      execFileFn: opts.execFileFn,
+      env,
+    });
+    if (existing.ok && existing.found) {
+      return {
+        ok: true,
+        launched: false,
+        focusedExisting: true,
+        mode: "app",
+        browser: "existing",
+        alwaysOnTopSupported,
+        alwaysOnTop: existing.pinned,
+      };
+    }
+  }
+
+  let excludeHwnds: string[] = [];
+  if (alwaysOnTopSupported && opts.closeStale === true) {
+    const closeRes = await closeExistingMiniWindows({
+      title,
+      platform,
+      execFileFn: opts.execFileFn,
+      env,
+    });
+    excludeHwnds = closeRes.stillOpenHwnds;
+  }
+
+  const detectedBrowser = findChromiumAppBrowser({
+    platform,
+    env,
+    existsSync: opts.existsSync,
+  });
+
+  let profileDir: string | null = null;
+  if (detectedBrowser && opts.dataDir && excludeHwnds.length === 0) {
+    const prep = prepareMiniProfileDir(opts.dataDir, detectedBrowser.kind);
+    if (prep.ok) profileDir = prep.profileDir;
+  }
+
+  const spec = buildMiniLaunchSpec(url, {
+    width: safeW,
+    height: safeH,
+    platform,
+    env,
+    existsSync: opts.existsSync,
+    profileDir,
+  });
+
+  if (!spec) {
+    return {
+      ok: false,
+      launched: false,
+      focusedExisting: false,
+      mode: "none",
+      browser: "none",
+      alwaysOnTopSupported,
+      alwaysOnTop: false,
+      error: "invalid_mini_url",
+    };
+  }
+
+  const spawnFn = opts.spawnFn ?? (spawn as unknown as MiniSpawnFn);
+  try {
+    const child = spawnFn(spec.cmd, spec.args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: spec.mode !== "app",
+      shell: false,
+    });
+    child?.on?.("error", () => {});
+    child?.unref?.();
+
+    let configured = false;
+    let appliedPin = false;
+    if (alwaysOnTopSupported) {
+      const cfg = await configureMiniWindow({
+        title,
+        width: safeW,
+        height: safeH,
+        alwaysOnTop: wantPin,
+        excludeHwnds,
+        dedupe: true,
+        exactTitleOnly: spec.mode === "app",
+        platform,
+        execFileFn: opts.execFileFn,
+        env,
+      });
+      configured = cfg.ok;
+      appliedPin = cfg.ok && cfg.pinned;
+    }
+
+    return {
+      ok: true,
+      launched: true,
+      focusedExisting: false,
+      mode: spec.mode,
+      browser: spec.browser,
+      alwaysOnTopSupported,
+      alwaysOnTop: appliedPin,
+      configured,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      launched: false,
+      focusedExisting: false,
+      mode: spec.mode,
+      browser: spec.browser,
+      alwaysOnTopSupported,
+      alwaysOnTop: false,
+      error: error instanceof Error ? error.message : "mini_launch_failed",
+    };
+  }
+}
